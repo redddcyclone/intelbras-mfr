@@ -39,3 +39,7 @@ The validation workflow builds separate HA and Z2M archives and exposes them as 
 ## Publishing a beta
 
 The maintainer explicitly requests a beta by committing `.github/release-request.json` with a full validated main commit SHA, successful validation run ID, matching version tag, `prerelease: true`, and a versioned notes file. The release workflow verifies the candidate's CI, archived source bytes, checksums, and exact inventory before creating a draft and publishing it as a prerelease. It refuses existing releases and tags, never overwrites assets, and does not use a personal token. For a new beta, update the request only after review and successful candidate CI. The existing `tools/package.py --release-check` remains the separate full-release human-review gate; beta publication does not assert all of its gates passed. The initial beta is authorized by the maintainer, with the remaining physical and privacy-review limitations documented in the release notes and validation record.
+
+## Development maintenance
+
+The merged experimental branch was retired after confirming its complete ancestry in `main`. The one-time deletion workflow is removed. Incremental deployment is now manual-only: use it when maintaining an existing development installation with a known installed commit SHA. Normal public installations use the Marketplace and matching Z2M release package. Validation and beta publication remain active. The last release request is retained as a publication record; ordinary code or documentation changes do not request a new release.

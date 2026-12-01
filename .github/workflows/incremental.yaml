@@ -1,10 +1,5 @@
 name: Incremental deployment
 on:
-  push:
-    paths:
-      - 'custom_components/intelbras_mfr/**'
-      - 'zigbee2mqtt/**'
-      - '.github/workflows/incremental.yaml'
   workflow_dispatch:
     inputs:
       base:
@@ -23,7 +18,6 @@ jobs:
       - name: Prepare incremental deployment
         id: delta
         env:
-          BEFORE: ${{ github.event.before }}
           MANUAL_BASE: ${{ inputs.base }}
           HEAD_SHA: ${{ github.sha }}
         run: |
@@ -37,7 +31,7 @@ jobs:
           def git(*args):
               return subprocess.check_output(['git', *args])
           head = os.environ['HEAD_SHA']
-          base = os.environ.get('MANUAL_BASE') or os.environ.get('BEFORE')
+          base = os.environ.get('MANUAL_BASE')
           if not re.fullmatch(r'[0-9a-f]{40}', base or '') or base == '0' * 40:
               raise SystemExit('Use workflow_dispatch with the installed commit SHA.')
           if subprocess.run(['git', 'merge-base', '--is-ancestor', base, head]).returncode:
@@ -45,13 +39,6 @@ jobs:
           def changes():
               return git('diff', '--name-only', '--no-renames', '-z', base, head, '--', *roots).split(b'\0')[:-1]
           paths = changes()
-          if not paths and not os.environ.get('MANUAL_BASE'):
-              # A workflow-only update can regenerate the most recent deployment delta.
-              last = git('log', '-1', '--format=%H', head, '--', *roots).decode().strip()
-              if not last:
-                  raise SystemExit('No deployment change found.')
-              base = git('rev-parse', last + '^').decode().strip()
-              paths = changes()
           if not paths:
               raise SystemExit('No deployment files changed.')
           deleted = git('diff', '--name-only', '--no-renames', '--diff-filter=D', '-z', base, head, '--', *roots)
