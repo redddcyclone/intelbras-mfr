@@ -1,0 +1,35 @@
+name: Retire merged experimental branch
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/retire-experimental.yaml'
+permissions:
+  contents: write
+concurrency:
+  group: retire-experimental-ember
+  cancel-in-progress: false
+jobs:
+  retire:
+    if: github.repository == 'redddcyclone/intelbras-mfr' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify merged branch and delete only the approved ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch='experimental/ember'
+          expected='0d16af9dc719f50ca177e8f10f5ca268a31eaed6'
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha)
+          test "$current" = "$expected"
+          git merge-base --is-ancestor "$expected" HEAD
+          # Delete with a lease: reject any branch update after the approved SHA.
+          git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push \
+            --force-with-lease="refs/heads/$branch:$expected" origin ":refs/heads/$branch"
+          echo "Retired $branch; all its commits remain in main."
