@@ -1,0 +1,90 @@
+name: Publish beta release
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/release-request.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: intelbras-mfr-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'redddcyclone/intelbras-mfr'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate explicitly requested candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          r = json.loads(Path('.github/release-request.json').read_text())
+          assert set(r) == {'target_sha','validation_run','tag','prerelease','notes'}
+          assert re.fullmatch(r'[a-f0-9]{40}', r['target_sha'])
+          assert re.fullmatch(r'v\d+\.\d+\.\d+', r['tag'])
+          assert type(r['validation_run']) is int and r['validation_run'] > 0
+          assert r['prerelease'] is True, 'Only explicitly requested beta releases are supported'
+          assert r['notes'] == 'docs/release-notes/' + r['tag'] + '.md'
+          assert Path(r['notes']).is_file()
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              for k,v in [('TARGET_SHA',r['target_sha']),('VALIDATION_RUN',r['validation_run']),('TAG',r['tag']),('VERSION',r['tag'][1:]),('NOTES_FILE',r['notes'])]:
+                  f.write(f'{k}={v}\n')
+          PY
+          target=$(jq -r .target_sha .github/release-request.json)
+          run=$(jq -r .validation_run .github/release-request.json)
+          tag=$(jq -r .tag .github/release-request.json)
+          git merge-base --is-ancestor "$target" HEAD
+          git show "$target:custom_components/intelbras_mfr/manifest.json" | jq -e --arg v "$tag" '.version == ($v | ltrimstr("v"))'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/validation.json"
+          jq -e --arg sha "$target" '.head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/validate.yaml" and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/validation.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" | jq -e '[.jobs[] | select(.name == "local" or .name == "hassfest" or .name == "hacs") | select(.conclusion == "success") | .name] | sort == ["hacs","hassfest","local"]'
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release already exists; review it without overwriting assets."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "::error::Tag already exists; refusing to move it."
+            exit 1
+          else
+            status=$?
+            test "$status" -eq 2
+          fi
+      - name: Verify exact candidate archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$VALIDATION_RUN" --repo "$GITHUB_REPOSITORY" --name "intelbras-mfr-candidate-$TARGET_SHA" --dir "$RUNNER_TEMP/release-assets"
+          git worktree add --detach "$RUNNER_TEMP/release-source" "$TARGET_SHA"
+          python3 tools/verify_release_archives.py "$RUNNER_TEMP/release-source" "$RUNNER_TEMP/release-assets" "$VERSION"
+      - name: Publish approved beta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/release-assets"
+          gh release create "$TAG" "$dir/intelbras_mfr-$VERSION-ha.zip" "$dir/intelbras_mfr-$VERSION-z2m.zip" "$dir/SHA256SUMS" \
+            --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --title "Intelbras MFR $TAG (Beta)" \
+            --notes-file "$NOTES_FILE" --prerelease --latest=false --draft
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets \
+            | jq -e --arg sha "$TARGET_SHA" --arg v "$VERSION" '.isDraft and .isPrerelease and .targetCommitish == $sha and ([.assets[].name] | sort) == (["SHA256SUMS",("intelbras_mfr-"+$v+"-ha.zip"),("intelbras_mfr-"+$v+"-z2m.zip")] | sort)'
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$TARGET_SHA"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,isPrerelease,assets \
+            | jq -e 'select(.isDraft == false and .isPrerelease == true and (.assets | length) == 3)'

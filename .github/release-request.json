@@ -1,0 +1,7 @@
+{
+  "target_sha": "667d70aa60c85e524a3552125599465b5e00c14c",
+  "validation_run": 46770210898,
+  "tag": "v0.1.0",
+  "prerelease": true,
+  "notes": "docs/release-notes/v0.1.0.md"
+}
