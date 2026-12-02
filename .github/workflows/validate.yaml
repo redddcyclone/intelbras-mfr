@@ -18,7 +18,7 @@ jobs:
           node-version: '22'
       - run: python tools/test_temporary_retry.py
       - run: python tools/test_remote_access.py
-      - run: node --test tools/test_remote_access_events.mjs tools/test_page_readiness.mjs
+      - run: node --test tools/test_remote_access_events.mjs tools/test_page_readiness.mjs tools/test_native_mqtt_guard.mjs
       - run: python tools/package.py --build
       - name: Generate checksums
         working-directory: dist
