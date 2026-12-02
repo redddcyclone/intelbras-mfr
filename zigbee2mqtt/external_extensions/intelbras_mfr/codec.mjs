@@ -192,13 +192,23 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     } catch {
         return {decoded: null, reason: 'cbc_padding_invalid'};
     }
-    if (clear.length < 7) return {decoded: null, reason: 'clear_frame_too_short'};
+    if (clear.length < 7) {
+        // Experimental MFR 1001 only. Never return the short plaintext itself.
+        const diagnostic = modelId === 'gfj5esbz' ? {
+            clear_bytes:clear.length,
+            // Report a candidate protocol header only if its length is self-consistent.
+            header_candidate:clear.length >= 3 && clear.readUInt16BE(1) === clear.length-3
+                ? clear[0] : null,
+        } : undefined;
+        return {decoded: null, reason: 'clear_frame_too_short', ...(diagnostic ? {diagnostic} : {})};
+    }
     const fmt = clear[0];
     if (fmt === 0x23) {
         // Parse bounded TLV-style notification fields.
         const declared = clear.readUInt16BE(1);
         const end = declared + 3;
-        if (end < 8 || end + 9 !== clear.length) {
+        const trailer = modelId === 'gfj5esbz' ? 0 : 9;
+        if (end < 8 || end + trailer !== clear.length) {
             return {decoded: null, reason: 'tlv_envelope_length_mismatch'};
         }
         const tlvTypes=[];
@@ -268,7 +278,7 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     const bodyLength = clear.readUInt16BE(5);
     const declared = 7 + bodyLength;
     if (clear.readUInt16BE(1) !== bodyLength + 4 ||
-        clear.length !== declared + (fmt === 0x05 ? 9 : 0)) {
+        clear.length !== declared + (fmt === 0x05 && modelId !== 'gfj5esbz' ? 9 : 0)) {
         return {decoded: null, reason: 'frame_envelope_length_mismatch'};
     }
     const type=clear[3], aux=clear[4];

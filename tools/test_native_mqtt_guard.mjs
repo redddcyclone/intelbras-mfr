@@ -263,3 +263,58 @@ test('native authorization expires while waiting in transport queue',async t=>{
     assertNoTx(f);
     assert.equal(f.ext.basicInFlight,false);
 });
+
+
+// MFR 1001 experimental diagnostics, synthetic frames only.
+import {createHash, createCipheriv} from 'node:crypto';
+import {codec} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
+import {ZStackTransport} from '../zigbee2mqtt/external_extensions/intelbras_mfr/zstack.mjs';
+function syntheticInbound(modelId,clear) {
+    const key=createHash('sha256').update(Buffer.from(ieeeAddr.slice(2),'hex').reverse()).digest();
+    const iv=createHash('sha256').update(modelId,'ascii').digest().subarray(0,16);
+    const cipher=createCipheriv('aes-256-cbc',key,iv);
+    return Buffer.concat([Buffer.from([1]),cipher.update(clear),cipher.final()]);
+}
+function syntheticDecode(modelId,clear) {
+    return codec.decodeInboundDiagnostic({ieeeAddr,modelId,data:syntheticInbound(modelId,clear)});
+}
+test('MFR1001 RX05 without trailer is accepted only for experimental model',()=>{
+    const clear=Buffer.from([5,0,5,0x2f,4,0,1,1]);
+    assert.equal(syntheticDecode('gfj5esbz',clear).decoded?.type,0x2f);
+    assert.equal(syntheticDecode('4UYLTLTE',clear).decoded,null);
+    const withTrailer=Buffer.concat([clear,Buffer.alloc(9)]);
+    assert.equal(syntheticDecode('4UYLTLTE',withTrailer).decoded?.type,0x2f);
+    assert.equal(syntheticDecode('gfj5esbz',withTrailer).decoded,null);
+});
+test('MFR1001 RX23 without trailer is model-specific',()=>{
+    const clear=Buffer.from([0x23,0,10,0,0,0,0,0,8,0,0,1,0]);
+    assert.equal(syntheticDecode('gfj5esbz',clear).decoded?.events[0].lock_state,'locked');
+    assert.equal(syntheticDecode('4UYLTLTE',clear).decoded,null);
+    assert.equal(syntheticDecode('4UYLTLTE',Buffer.concat([clear,Buffer.alloc(9)])).decoded?.events[0].lock_state,'locked');
+});
+test('short frames remain rejected and only bounded header metadata is returned for MFR1001',()=>{
+    const result=syntheticDecode('gfj5esbz',Buffer.from([0x24,0,2,0xab,0xcd]));
+    assert.deepEqual(result,{decoded:null,reason:'clear_frame_too_short',diagnostic:{clear_bytes:5,header_candidate:0x24}});
+    assert.deepEqual(syntheticDecode('4UYLTLTE',Buffer.from([0x24,0,2,0xab,0xcd])),{decoded:null,reason:'clear_frame_too_short'});
+    assert.equal(syntheticDecode('gfj5esbz',Buffer.from([1,2])).diagnostic.header_candidate,null);
+});
+test('ZStack UART confirm diagnostics are observational, scoped to tracked IDs, and not delivery callbacks',async()=>{
+    const adapter=new ZStackAdapter(), logs=[], confirmations=[];
+    const tr=new ZStackTransport(adapter,{debug:x=>logs.push(x)},{isLive:()=>true,acceptsSource:()=>true,onRx(){},onConfirm:x=>confirmations.push(x)});
+    await tr.start();
+    try {
+        await tr.sendFrame({destination:networkAddress,sourceEndpoint:1,transactionId:7,data:Buffer.alloc(5),requestAck:true,diagnostic:true});
+        const raw=Buffer.from([0xfe,3,0x44,0x80,0,1,7,0]);raw[7]=raw.subarray(1,7).reduce((a,b)=>a^b,0);
+        adapter.znp.transport.emit('data',raw.subarray(0,4));
+        adapter.znp.transport.emit('data',raw.subarray(4));
+        assert.ok(logs.some(x=>x.includes('origin=uart txId=7')));
+        assert.equal(confirmations.length,0);
+        adapter.znp.emit('received',{subsystem:4,command:{name:'dataConfirm'},payload:{endpoint:1,transid:7,status:0}});
+        assert.ok(logs.some(x=>x.includes('origin=parsed txId=7')));
+        assert.equal(confirmations.length,1);
+        await tr.sendFrame({destination:networkAddress,sourceEndpoint:1,transactionId:7,data:Buffer.alloc(5),requestAck:true});
+        const n=logs.length;
+        adapter.znp.transport.emit('data',raw);
+        assert.equal(logs.length,n);
+    } finally {await tr.stop();}
+});

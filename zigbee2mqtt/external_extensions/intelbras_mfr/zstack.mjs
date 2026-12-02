@@ -24,6 +24,15 @@ class ZStackTransport {
         this.rawDataListener = bytes => this.onZnpTransportData(bytes);
         this.znpRxBuffer = Buffer.alloc(0);
         this.zdoRegistered = false;
+        // Bounded, non-secret observational metadata; never used to deliver confirmations.
+        this.diagnosticRequests = new Map();
+    }
+
+    diagnosticConfirm(origin, endpoint, transactionId, status) {
+        if (![endpoint,transactionId,status].every(n=>Number.isInteger(n)&&n>=0&&n<=255)) return;
+        const request=this.diagnosticRequests.get(transactionId);
+        if (!request || Date.now()-request.at>30000) return;
+        this.logger.debug?.(`[MFR1001-DIAG] AF confirm origin=${origin} txId=${transactionId} endpoint=${endpoint} expectedEndpoint=${request.endpoint} status=${status} ageMs=${Date.now()-request.at} (ID match only)`);
     }
 
     async start() {
@@ -52,6 +61,7 @@ class ZStackTransport {
             }
         }
         this.zdoRegistered = false;
+        this.diagnosticRequests.clear();
         this.znpRxBuffer = Buffer.alloc(0);
     }
 
@@ -59,13 +69,23 @@ class ZStackTransport {
     checkReady() { this.adapter.checkInterpanLock(); }
     nextTransactionId() { return this.adapter.nextTransactionID(); }
 
-    async sendFrame({destination, sourceEndpoint, transactionId, data, requestAck = false}) {
+    async sendFrame({destination, sourceEndpoint, transactionId, data, requestAck = false, diagnostic = false}) {
+        // Clear stale attribution on reuse even if this request is not diagnostic.
+        this.diagnosticRequests.delete(transactionId);
+        if (diagnostic) {
+            const now=Date.now();
+            for (const [id,r] of this.diagnosticRequests) if (now-r.at>30000) this.diagnosticRequests.delete(id);
+            if (this.diagnosticRequests.size>=256) this.diagnosticRequests.delete(this.diagnosticRequests.keys().next().value);
+            this.diagnosticRequests.set(transactionId,{endpoint:sourceEndpoint,at:now});
+            this.logger.debug?.(`[MFR1001-DIAG] AF request txId=${transactionId} endpoint=${sourceEndpoint} ack=${requestAck} apsBytes=${data.length}`);
+        }
         const response = await this.adapter.znp.request(AF, 'dataRequest', {
             dstaddr:destination, destendpoint:0, srcendpoint:sourceEndpoint,
             clusterid:CLUSTER, transid:transactionId, options:requestAck ? AF_ACK_REQUEST : 0,
             radius:30, len:data.length, data,
         });
         const status = response?.payload?.status;
+        if (diagnostic) this.logger.debug?.(`[MFR1001-DIAG] AF SRSP txId=${transactionId} status=${Number.isInteger(status)?status:'unknown'}`);
         // Preserve the published receipt identifier for existing consumers.
         return {accepted:status === 0, evidence:status === 0 ? 'znp_srsp_0' : null,
             detail:`SRSP status=${status ?? 'unknown'}`};
@@ -75,6 +95,7 @@ class ZStackTransport {
         if (!this.isLive() || !obj) return;
         const p = obj.payload || {};
         if (obj.subsystem === AF && obj.command?.name === 'dataConfirm') {
+            this.diagnosticConfirm('parsed',p.endpoint,p.transid,p.status);
             this.onConfirm({sourceEndpoint:p.endpoint, transactionId:p.transid,
                 outcome:p.status === 0 ? 'confirmed' : p.status === 0xf0 ? 'expired' : 'failed',
                 detail:`AF_DATA_CONFIRM status=${p.status}`});
@@ -107,6 +128,10 @@ class ZStackTransport {
             let xor = 0;
             for (let i = 1; i < end; i++) xor ^= b[i];
             if (xor !== 0) { this.znpRxBuffer = this.znpRxBuffer.subarray(1); continue; }
+            // AF_DATA_CONFIRM AREQ 0x44/0x80: status, endpoint, transaction ID.
+            // Inspect only; normal parsed callback remains the sole delivery path.
+            if (b[2] === 0x44 && b[3] === 0x80 && len === 3)
+                this.diagnosticConfirm('uart',b[5],b[6],b[4]);
             if (b[2] === ZNP_ZDO_AREQ && b[3] === ZNP_MSG_CB_INCOMING && len >= 9) {
                 this.onZdoMsgCbIncomingRaw(b.subarray(4, 4 + len));
             }

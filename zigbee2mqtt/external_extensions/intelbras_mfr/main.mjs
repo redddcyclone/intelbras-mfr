@@ -720,7 +720,9 @@ export default class IntelbrasMFRAPS {
                     token:at>=ambiguousUntil&&this.explicitTxInFlight===1 ? remoteOperationId : null};
                 this.remoteAttempt=remoteAttempt;
             }
-            const receipt = await this.transport.sendFrame({destination:currentShort, sourceEndpoint:0, transactionId, data});
+            const diagnostic=authorizedModelId==='gfj5esbz';
+            if (diagnostic) this.logger.debug?.(`[MFR1001-DIAG] TX operation=${operation} txId=${transactionId} apsBytes=${data.length} sequence=${data[0]}`);
+            const receipt = await this.transport.sendFrame({destination:currentShort, sourceEndpoint:0, transactionId, data, diagnostic});
             if (!receipt.accepted) fail(`local transport refused request: ${receipt.detail}`);
             return {transactionId, evidence:receipt.evidence};
         });
@@ -1139,7 +1141,7 @@ export default class IntelbrasMFRAPS {
                 job.transactionId = transactionId;
                 // Register before sending; delivery confirmation might arrive early.
                 this.defaultRspConfirms.set(transactionId, job);
-                const receipt = await this.transport.sendFrame({destination:job.sourceNwk, sourceEndpoint:1, transactionId, data, requestAck:true});
+                const receipt = await this.transport.sendFrame({destination:job.sourceNwk, sourceEndpoint:1, transactionId, data, requestAck:true, diagnostic:deviceModelId(dev)==='gfj5esbz'});
                 if (!receipt.accepted) {
                     throw new Error(receipt.detail);
                 }
@@ -1206,11 +1208,11 @@ export default class IntelbrasMFRAPS {
         const activeDevice = activeIeee && this.controller?.getDeviceByIeeeAddr?.(activeIeee);
         if (!isMfrDevice(activeDevice) || deviceModelId(activeDevice) !== this.selectedLockModelId ||
             sourceNwk !== activeDevice.networkAddress) return;
-        let decoded=null, reason='codec_missing';
+        let decoded=null, reason='codec_missing', diagnostic=null;
         try {
             if (typeof this.codec?.decodeInboundDiagnostic === 'function') {
                 const r=this.codec.decodeInboundDiagnostic({ieeeAddr: activeIeee, modelId:deviceModelId(activeDevice), data: aps});
-                decoded=r.decoded; reason=r.reason;
+                decoded=r.decoded; reason=r.reason; diagnostic=r.diagnostic;
             } else if (typeof this.codec?.decodeInbound === 'function') {
                 decoded=this.codec.decodeInbound({ieeeAddr: activeIeee, modelId:deviceModelId(activeDevice), data: aps});
                 reason=decoded ? 'ok' : 'legacy_decoder_rejected';
@@ -1224,6 +1226,11 @@ export default class IntelbrasMFRAPS {
         const now=Date.now();
         const recentTx=!!this.lastTx && this.lastTx.short === sourceNwk &&
             now >= this.lastTx.at && now-this.lastTx.at <= 120000;
+        if (deviceModelId(activeDevice)==='gfj5esbz') {
+            const short=diagnostic ? ` clearBytes=${diagnostic.clear_bytes} headerCandidate=${diagnostic.header_candidate===null?'unknown':hexByte(diagnostic.header_candidate)}` : '';
+            const previous=recentTx ? ` lastOperation=${this.lastTx.operation} lastTxId=${this.lastTx.transactionId} ageMs=${now-this.lastTx.at}` : ' lastOperation=none';
+            this.logger.debug?.(`[MFR1001-DIAG] RX seq=${responseSequence??extra.zdo_sequence??'unknown'} apsBytes=${aps.length} reason=${reason}${short}${previous} (temporal proximity only)`);
+        }
         let confirmedOperation=null;
         let confirmedOperationId=null;
         let controlResult=null;
