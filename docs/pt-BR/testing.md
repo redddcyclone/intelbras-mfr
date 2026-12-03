@@ -18,3 +18,7 @@ Use o converter e a pasta completa da extensão da mesma revisão. Faça backup 
 Os quatro modelos compartilham o mesmo código do converter. Os limites de credenciais, formato de PIN temporário, volume e comandos proprietários foram definidos com base na MFR 3000 V. Não presuma que esses valores ou operações sejam válidos em outros modelos. Informe eventuais diferenças sem tentar preencher a capacidade da fechadura para descobri-la.
 
 Não envie PINs, chaves, payloads, backups, logs de depuração integrais, endereços IEEE ou dados pessoais. Mantenha acesso alternativo e supervisão física. Não teste cadastro, exclusão ou revogação antes de reconciliar credenciais preexistentes. Não use a integração como único meio de acesso. Abra uma issue com informações do ambiente e passos reproduzíveis, sem dados sensíveis.
+
+## Referência técnica
+
+Consulte [Protocolo proprietário: trailer RX da MFR 3000 V](protocolo.md) para o formato de mensagens e os limites da evidência das capturas históricas.

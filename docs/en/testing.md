@@ -18,3 +18,7 @@ Use the complete converter and extension directory from the same revision. Back 
 All four models share the same converter implementation. Credential limits, temporary PIN format, volume and proprietary commands are based on the MFR 3000 V. Do not assume these values or operations are valid for other models. Report differences without attempting to fill the lock to determine its capacity.
 
 Do not share PINs, keys, payloads, backups, complete debug logs, IEEE addresses or personal data. Keep independent entry and physical supervision. Do not test enrollment, deletion or revocation until existing credentials have been reconciled. Do not rely on the integration as your only means of access. Open an issue with environment details and reproducible steps, without sensitive information.
+
+## Technical reference
+
+See [Proprietary protocol: MFR 3000 V RX trailer](protocol.md) for message framing and the limitations of historical capture evidence.
