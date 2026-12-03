@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import timezone
 from pathlib import Path
 
-from .access_classifier import METHODS, parse_time
+from .access_classifier import METHODS, history_description, parse_time
 from .const import DOMAIN
 from .account_link import account_badge
 
@@ -156,8 +156,7 @@ class AccessHistory:
         more = len(rows) > PAGE_SIZE
         rows = rows[:PAGE_SIZE]
         for row in rows:
-            if row['method'] == 'inside' and row['description'] == 'Botão interno':
-                row['description'] = METHODS['inside']
+            row['description'] = history_description(row['method'], row['description'])
             row['emergency'] = bool(row['emergency'])
             name = row.get('ha_account_name')
             row['ha_account_badge'] = account_badge(name) if name else ''

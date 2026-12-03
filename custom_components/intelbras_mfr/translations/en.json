@@ -216,7 +216,7 @@
           "event_type": {
             "name": "Access type",
             "state": {
-              "inside": "Lock opened from inside",
+              "inside": "Door opened from inside",
               "fingerprint": "Fingerprint",
               "pin": "Personal PIN",
               "temporary_pin": "Temporary PIN",

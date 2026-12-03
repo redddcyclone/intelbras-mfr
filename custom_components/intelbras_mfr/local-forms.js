@@ -295,7 +295,7 @@ const registryPrefix=(d,fields,h)=>{
     _headingDescription(r){
       const desc=typeof r.description==='string'?r.description:'';
       if(!english(this._h))return desc;
-      const fixed={inside:{'Fechadura aberta por dentro':'Lock opened from inside','Botão interno':'Lock opened from inside'},remote:{'Abertura remota':'Remote unlock'},administrator_pin:{'Senha de administrador':'Administrator PIN'},unknown:{'Método não identificado':'Unknown access method'}};
+      const fixed={inside:{'Porta aberta por dentro':'Door opened from inside','Fechadura aberta por dentro':'Door opened from inside','Botão interno':'Door opened from inside'},remote:{'Abertura remota':'Remote unlock'},administrator_pin:{'Senha de administrador':'Administrator PIN'},unknown:{'Método não identificado':'Unknown access method'}};
       if(fixed[r.method]&&Object.hasOwn(fixed[r.method],desc))return fixed[r.method][desc];
       if(r.method==='temporary_pin'){
         if(r.identification==='identified')return desc.replace(/^Senha temporária · (Uso único|Programada) · /,(_,mode)=>'Temporary password · '+(mode==='Uso único'?'One-time':'Scheduled')+' · ');

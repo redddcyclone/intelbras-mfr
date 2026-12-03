@@ -1,10 +1,17 @@
 """Receive-only access classification."""
 from datetime import datetime, timezone
 
-METHODS = {'remote': 'Abertura remota', 'inside': 'Fechadura aberta por dentro', 'pin': 'PIN',
+METHODS = {'remote': 'Abertura remota', 'inside': 'Porta aberta por dentro', 'pin': 'PIN',
            'fingerprint': 'Digital', 'bio': 'Digital', 'biometric': 'Digital',
            'personal_pin': 'PIN', 'administrator_pin': 'Senha de administrador'}
 KINDS = {'pin': 'pin', 'personal_pin': 'pin', 'fingerprint': 'bio', 'bio': 'bio', 'biometric': 'bio'}
+
+
+def history_description(method, description):
+    """Normalize legacy inside-opening labels for presentation without rewriting the journal."""
+    if method == 'inside' and description in ('Botão interno', 'Fechadura aberta por dentro'):
+        return METHODS['inside']
+    return description
 
 
 def positive(value):

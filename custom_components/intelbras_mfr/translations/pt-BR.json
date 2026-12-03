@@ -216,7 +216,7 @@
           "event_type": {
             "name": "Tipo de acesso",
             "state": {
-              "inside": "Fechadura aberta por dentro",
+              "inside": "Porta aberta por dentro",
               "fingerprint": "Biometria",
               "pin": "Senha pessoal",
               "temporary_pin": "Senha temporária",
