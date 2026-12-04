@@ -3,7 +3,7 @@ from .const import DOMAIN
 
 # Only the physically validated HA model is admitted. Z2M definitions alone
 # do not establish support for administrative operations.
-SUPPORTED_MODELS = {"4UYLTLTE": "MFR 3000 V"}
+SUPPORTED_MODELS = {"4UYLTLTE": "MFR 3000 V", "gfj5esbz": "MFR 1001"}
 DEFAULT_MODEL_ID = "4UYLTLTE"
 
 def model_name(router=None):

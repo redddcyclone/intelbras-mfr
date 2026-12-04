@@ -198,7 +198,8 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
         // Parse bounded TLV-style notification fields.
         const declared = clear.readUInt16BE(1);
         const end = declared + 3;
-        if (end < 8 || end + 9 !== clear.length) {
+        const tlvTrailer = modelId === 'gfj5esbz' ? 0 : 9;
+        if (end < 8 || end + tlvTrailer !== clear.length) {
             return {decoded: null, reason: 'tlv_envelope_length_mismatch'};
         }
         const tlvTypes=[];
@@ -268,7 +269,7 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     const bodyLength = clear.readUInt16BE(5);
     const declared = 7 + bodyLength;
     if (clear.readUInt16BE(1) !== bodyLength + 4 ||
-        clear.length !== declared + (fmt === 0x05 ? 9 : 0)) {
+        clear.length !== declared + (fmt === 0x05 && modelId !== 'gfj5esbz' ? 9 : 0)) {
         return {decoded: null, reason: 'frame_envelope_length_mismatch'};
     }
     const type=clear[3], aux=clear[4];
