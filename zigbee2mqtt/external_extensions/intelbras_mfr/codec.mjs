@@ -24,6 +24,7 @@ function encrypt({ieeeAddr, modelId, clear, sequence}) {
         throw new Error('Unexpected lock IEEE');
     }
     if (!MFR_MODELS.has(modelId)) throw new Error('Unexpected lock Model ID');
+    if (modelId === 'LC0001') fail('MFR 7000 phase 1 is receive-only');
     const macLE = Buffer.from(ieeeAddr.slice(2), 'hex').reverse();
     const key = createHash('sha256').update(macLE).digest();
     const iv = createHash('sha256').update(Buffer.from(modelId,'ascii')).digest().subarray(0,16);
@@ -174,11 +175,69 @@ function volumeClear(v) {
  * The caller never treats the presence of a reply as successful enrollment.
  */
 /* Publish structured metadata only. Structural validation is not cryptographic authentication or proof of application success. */
+// LC0001 phase 1: explicit model-specific, receive-only grammar from issue #4.
+// No CBC fallback, no extrapolation to unobserved administrative or alarm fields.
+// References are opaque observations, not canonical credential IDs.
+function decodeMfr7000(data) {
+    const reject=reason=>({decoded:null,reason});
+    if (!Buffer.isBuffer(data) || data.length<4 || data.length>128)
+        return reject('mfr7000_invalid_aps_length');
+    const format=data[1], length=data.readUInt16BE(2), body=data.subarray(4);
+    if (length!==body.length) return reject('mfr7000_length_mismatch');
+    const result={format,type:null,aux:null,bodyLength:length,tlvTypes:[],events:[],
+        userId:null,credentialId:null,kind:null,statusByte:null,step:null,detailByte:null,
+        clockLocalSeconds:null,volumeReported:null,batteryReported:null};
+    const ok=()=>({decoded:result,reason:'ok'});
+    if (format===0x24 && length===0) {
+        result.events.push({event:'heartbeat'});return ok();
+    }
+    // All observed RX23 frames had a five-zero-byte prefix and exactly one TLV.
+    // Do not invent a clock interpretation or silently accept new layouts.
+    if (format===0x23) {
+        if (length<9 || !body.subarray(0,5).equals(Buffer.alloc(5)))
+            return reject('mfr7000_rx23_prefix');
+        const dp=body[5], aux=body[6], n=body.readUInt16BE(7), v=body.subarray(9);
+        if(n!==v.length) return reject('mfr7000_tlv_length_mismatch');
+        result.bodyLength=length-5;
+        result.tlvTypes=[dp];
+        const method={1:'fingerprint',2:'pin',5:'rfid',7:'inside'}[dp];
+        if (method && aux===2 && n===4) {
+            result.events.push({event:'access',method,...(method==='inside'?{}:{access_ref_be32:v.readUInt32BE(0)})});
+            return ok();
+        }
+        if(dp===8 && aux===1 && n===1 && [0,1].includes(v[0])){
+            result.events.push({event:'lock_state',lock_source:'dp08',lock_state:v[0]?'unlocked':'locked',lock_state_raw:v[0]});
+            return ok();
+        }
+        return reject('mfr7000_unverified_dp');
+    }
+    if(format===0x05 && length>=4) {
+        const type=body[0],aux=body[1],n=body.readUInt16BE(2),v=body.subarray(4);
+        if(n!==v.length)return reject('mfr7000_body_length_mismatch');
+        Object.assign(result,{type,aux,bodyLength:n});
+        if(type===0x2f&&aux===4&&n===1&&[0,1].includes(v[0])){
+            result.events.push({event:'lock_state',lock_source:'state2f',lock_state:v[0]?'locked':'unlocked',lock_state_raw:v[0]});return ok();
+        }
+        if(type===0x39&&aux===1&&n===1&&[0,1].includes(v[0])){
+            result.events.push({event:'state_correlation',value:v[0]});return ok();
+        }
+        if(type===0x0a&&aux===2&&n===4&&v.readUInt32BE(0)<=100){
+            result.events.push({event:'battery_candidate',value:v.readUInt32BE(0)});return ok();
+        }
+        if(type===0x09&&aux===4&&n===1&&v[0]===1){
+            result.events.push({event:'incorrect_pin',code:1});return ok();
+        }
+        return reject('mfr7000_unverified_type');
+    }
+    return reject('mfr7000_unverified_format');
+}
+
 function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     if (typeof ieeeAddr !== 'string' || !normalizedIeee(ieeeAddr)) {
         return {decoded: null, reason: 'wrong_ieee'};
     }
     if (!MFR_MODELS.has(modelId)) return {decoded: null, reason: 'wrong_model'};
+    if (modelId === 'LC0001') return decodeMfr7000(data);
     if (!Buffer.isBuffer(data) || data.length < 17 || (data.length - 1) % 16 !== 0) {
         return {decoded: null, reason: 'invalid_aps_length'};
     }

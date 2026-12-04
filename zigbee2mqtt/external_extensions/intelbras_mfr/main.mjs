@@ -159,6 +159,10 @@ export default class IntelbrasMFRAPS {
             this.armedUntil = 0;
             fail('IEEE does not match active compatible lock');
         }
+        if (this.selectedLockModelId === 'LC0001') {
+            this.armedUntil=0;
+            fail('MFR 7000 phase 1 is receive-only');
+        }
         return this.selectedLockModelId;
     }
 
@@ -166,6 +170,7 @@ export default class IntelbrasMFRAPS {
         const {controller, transport} = resolveTransport(this.zigbee, this.logger, {
             isLive: () => this.live,
             acceptsSource: sourceNwk => this.acceptsSource(sourceNwk),
+            modelForSource: sourceNwk => this.acceptsSource(sourceNwk) ? this.selectedLockModelId : null,
             onRx: frame => this.onTransportRx(frame),
             onConfirm: confirmation => this.onTransportConfirm(confirmation),
         });
@@ -182,6 +187,7 @@ export default class IntelbrasMFRAPS {
                 if (this.basicInFlight) fail('native control in progress');
                 if (!this.live || !this.targetIeee || normalizedIeee(ieeeAddr) !== this.targetIeee)
                     fail('arm requires the active compatible lock');
+                if (this.selectedLockModelId === 'LC0001') fail('MFR 7000 phase 1 is receive-only');
                 this.armLocal(); return {armed: true};
             },
             disarm: async () => { this.armedUntil=0; return {armed:false}; },
@@ -286,7 +292,7 @@ export default class IntelbrasMFRAPS {
         if (!this.live || !this.accessOutbox.usable) return;
         this.accessOutbox.prune();
         const base=this.confirmationBase(), ieee=this.targetIeee, model=this.selectedLockModelId;
-        if (!base || !ieee || !this.mqtt?.isConnected?.()) return;
+        if (!base || !ieee || model==='LC0001' || !this.mqtt?.isConnected?.()) return;
         const rows=[...this.accessOutbox.rows.entries()].sort((a,b) =>
             Date.parse(a[1].event.observed_at)-Date.parse(b[1].event.observed_at));
         let count=0;
@@ -307,7 +313,8 @@ export default class IntelbrasMFRAPS {
     }
 
     publishAccess(event) {
-        this.accessOutbox.add(event,this.selectedLockModelId,this.confirmationBase());
+        // Experimental passive events have no HA Registry/recovery consumer yet.
+        if (this.selectedLockModelId !== 'LC0001') this.accessOutbox.add(event,this.selectedLockModelId,this.confirmationBase());
         // Keep the existing live event contract, even when local storage fails.
         try {
             Promise.resolve(this.mqtt?.publish?.('intelbras_mfr/events', JSON.stringify(event),
@@ -320,6 +327,7 @@ export default class IntelbrasMFRAPS {
         const base=this.confirmationBase();
         if (!base) return;
         const ieee=this.targetIeee, model=this.selectedLockModelId;
+        if (model==='LC0001') return;
         this.confirmationOutbox.prune(base,ieee,model);
         if (!ieee || !this.confirmationOutbox.usable || !this.mqtt?.isConnected?.()) return;
         for (const [key,row] of this.confirmationOutbox.rows) {
@@ -607,7 +615,7 @@ export default class IntelbrasMFRAPS {
     }
 
     basicControlsEnabled(ieeeAddr) {
-        return !!ieeeAddr && this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr_basic_controls === true;
+        return this.selectedLockModelId !== 'LC0001' && !!ieeeAddr && this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr_basic_controls === true;
     }
 
     checkBasicTarget(ieeeAddr, networkAddress) {
@@ -903,7 +911,8 @@ export default class IntelbrasMFRAPS {
                 published.lock_state=evt.lock_state;
                 changed=true;
             } else if (evt.event === 'access' &&
-                       ['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'].includes(evt.method)) {
+                       (['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'].includes(evt.method) ||
+                        (this.selectedLockModelId==='LC0001' && evt.method==='rfid'))) {
                 // Count explicit access reports once; absorb a bounded late report only when it matches the recent inferred access.
                 if (evt.method === 'remote') {
                     const tx=this.lastTx;
@@ -1004,7 +1013,7 @@ export default class IntelbrasMFRAPS {
                 }
                 return;
             }
-            if (device.options?.mfr_basic_controls === true && payload.mfr_lock_state != null) {
+            if (this.selectedLockModelId !== 'LC0001' && device.options?.mfr_basic_controls === true && payload.mfr_lock_state != null) {
                 const position=payload.mfr_lock_state;
                 payload.state=position === 'locked' ? 'LOCK' : position === 'unlocked' ? 'UNLOCK' : null;
                 payload.lock_state=position === 'jammed' ? 'not_fully_locked' : position;
@@ -1040,13 +1049,17 @@ export default class IntelbrasMFRAPS {
     }
 
     onTransportRx({source, sourceNwk, aps, metadata:extra = {}, responseSequence = null}) {
+        if (!this.acceptsSource(sourceNwk)) return;
+        const trial=this.selectedLockModelId==='LC0001';
+        // Only the verified Ember EP0 route is enabled for this model in phase 1.
+        if(trial && (source!=='EMBER_ZDO_RAW' || responseSequence===null))return;
         if (responseSequence === null) {
             this.emitDecodedRx(source, sourceNwk, aps, extra);
             return;
         }
         // IMPORTANT: A repeated RX must be ACKed again. The `seenRx` map is
         // deduplication of HA events ONLY, not of radio confirmations.
-        this.scheduleMcaDefaultResponse(sourceNwk, responseSequence);
+        if (!trial) this.scheduleMcaDefaultResponse(sourceNwk, responseSequence);
         // Some locks repeat the *identical* ZDO frame, with unchanged sequence and
         // ciphertext. Suppress duplicates only within 6 seconds, per actual bytes.
         const rxKey = createHash('sha256').update(aps).digest('hex');
@@ -1064,7 +1077,7 @@ export default class IntelbrasMFRAPS {
 
     /* Coalesce repeated incoming messages while their default response is pending. Explicit commands and access events are unaffected. */
     scheduleMcaDefaultResponse(sourceNwk, sequence) {
-        if (!AUTO_ZCL_DEFAULT_RESPONSE || !this.live) return;
+        if (!AUTO_ZCL_DEFAULT_RESPONSE || !this.live || !this.acceptsSource(sourceNwk) || this.selectedLockModelId==='LC0001') return;
         const key = `${sourceNwk}:${sequence}`;
         const existing = this.defaultRspPendingByKey.get(key);
         if (existing) {
@@ -1134,7 +1147,7 @@ export default class IntelbrasMFRAPS {
                 if (!this.live || job.completed) throw new Error('extension stopped');
                 this.transport.checkReady();
                 const dev = this.controller?.getDeviceByIeeeAddr?.(this.targetIeee);
-                if (!dev || dev.networkAddress !== job.sourceNwk) throw new Error('device NWK changed');
+                if (!dev || dev.networkAddress !== job.sourceNwk || deviceModelId(dev)==='LC0001') throw new Error('device NWK changed or receive-only model');
                 const transactionId = this.transport.nextTransactionId();
                 job.transactionId = transactionId;
                 // Register before sending; delivery confirmation might arrive early.
@@ -1201,11 +1214,37 @@ export default class IntelbrasMFRAPS {
         }
     }
 
+    // Keep experimental diagnostic observations separate from legacy alarm, clock,
+    // administrative and low-battery pipelines. Only physical access/position events
+    // use the shared passive publisher. No automatic proprietary radio traffic.
+    emitMfr7000Rx(source,sourceNwk,aps) {
+        const observedAt=new Date().toISOString();
+        const {decoded,reason}=this.codec.decodeInboundDiagnostic({ieeeAddr:this.targetIeee,modelId:'LC0001',data:aps});
+        const context={ieee_addr:this.targetIeee,model_id:'LC0001',observed_at:observedAt};
+        this.publishRx({...context,received_at:observedAt,source,source_nwk:sourceNwk,cluster_id:CLUSTER,
+            aps_bytes:aps.length,plaintext_parsed:!!decoded,cbc_parsed:false,authenticated_decoded:false,
+            application_confirmed:false,decode_reason:reason,zdo_sequence:aps[0],
+            ...(decoded?{format:hexByte(decoded.format),body_bytes:decoded.bodyLength,
+                ...(decoded.type===null?{}:{type:hexByte(decoded.type),aux:hexByte(decoded.aux)}),
+                tlv_types:decoded.tlvTypes.map(hexByte),events:decoded.events}:{})});
+        this.logger.debug?.('[MFR7000-DIAG] RX seq='+aps[0]+' bytes='+aps.length+' '+(decoded?'format='+hexByte(decoded.format)+' events='+decoded.events.map(e=>e.event).join(','):'rejected '+reason));
+        if(!decoded)return;
+        for(const event of decoded.events){
+            if(event.event==='access'||event.event==='lock_state')continue;
+            this.mqtt?.publish?.('intelbras_mfr/mfr7000_observation',JSON.stringify({...context,...event}),{clientOptions:{retain:false}});
+        }
+        this.publishHaEvents({events:decoded.events.filter(e=>e.event==='access'||e.event==='lock_state')},observedAt);
+    }
+
     emitDecodedRx(source, sourceNwk, aps, extra = {}, responseSequence = null) {
         const activeIeee = this.targetIeee;
         const activeDevice = activeIeee && this.controller?.getDeviceByIeeeAddr?.(activeIeee);
         if (!isMfrDevice(activeDevice) || deviceModelId(activeDevice) !== this.selectedLockModelId ||
             sourceNwk !== activeDevice.networkAddress) return;
+        if (deviceModelId(activeDevice)==='LC0001') {
+            if(source==='EMBER_ZDO_RAW')this.emitMfr7000Rx(source,sourceNwk,aps);
+            return;
+        }
         let decoded=null, reason='codec_missing';
         try {
             if (typeof this.codec?.decodeInboundDiagnostic === 'function') {

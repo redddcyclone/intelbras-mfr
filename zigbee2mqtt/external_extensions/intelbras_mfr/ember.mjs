@@ -20,7 +20,7 @@ const statusText = status => Number.isInteger(status) ? `0x${status.toString(16)
  * APS payloads; no second serial connection or runtime adapter patches.
  */
 export class EmberTransport {
-    constructor(adapter, logger, {isLive, acceptsSource, onRx, onConfirm}) {
+    constructor(adapter, logger, {isLive, acceptsSource, modelForSource=()=>null, onRx, onConfirm}) {
         if (adapter?.constructor?.name !== 'EmberAdapter' ||
             typeof adapter.queue?.execute !== 'function' || typeof adapter.checkInterpanLock !== 'function' ||
             typeof adapter.ezsp?.on !== 'function' || typeof adapter.ezsp?.removeListener !== 'function' ||
@@ -33,6 +33,7 @@ export class EmberTransport {
         this.logger = logger;
         this.isLive = isLive;
         this.acceptsSource = acceptsSource;
+        this.modelForSource = modelForSource;
         this.onRx = onRx;
         this.onConfirm = onConfirm;
         this.running = false;
@@ -88,12 +89,14 @@ export class EmberTransport {
             frame?.clusterId !== CLUSTER || frame.sourceEndpoint !== 0 ||
             frame.destinationEndpoint !== (zdo ? 0 : 1) ||
             frame.profileId !== (zdo ? PROFILE_ZDO : PROFILE_HA) ||
-            (frame.options & APS_FRAGMENT) || !validPayload(data) || !this.acceptsSource(sender)) return;
+            (frame.options & APS_FRAGMENT) || !this.acceptsSource(sender)) return;
+        const trial=this.modelForSource(sender)==='LC0001';
+        if(trial ? (!zdo || !Buffer.isBuffer(data) || data.length<4 || data.length>MAX_PAYLOAD) : !validPayload(data))return;
         try {
             if (zdo) {
                 // EZSP includes the sequence byte in messageContents already.
                 this.onRx({source:'EMBER_ZDO_RAW', sourceNwk:sender, aps:Buffer.from(data),
-                    responseSequence:data[0], metadata:{zdo_sequence:data[0], zdo_ciphertext_bytes:data.length-1}});
+                    responseSequence:data[0], metadata:{zdo_sequence:data[0], ...(trial?{zdo_plaintext_bytes:data.length-1}:{zdo_ciphertext_bytes:data.length-1})}});
             } else {
                 // Preserve the non-ZDO passive path, without synthesizing an ACK.
                 this.onRx({source:'EMBER_APS_RAW', sourceNwk:sender, aps:Buffer.from(data)});
@@ -104,6 +107,7 @@ export class EmberTransport {
     }
 
     async sendFrame({destination, sourceEndpoint, transactionId, data, requestAck = false}) {
+        if(this.modelForSource(destination)==='LC0001')fail('MFR 7000 phase 1 is receive-only');
         if (!this.running || !this.isLive() || !validNwk(destination) || !this.acceptsSource(destination) ||
             !Number.isSafeInteger(transactionId) ||
             !((sourceEndpoint === 0 && !requestAck && validPayload(data)) ||

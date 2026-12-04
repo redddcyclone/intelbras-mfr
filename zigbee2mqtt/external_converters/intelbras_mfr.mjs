@@ -271,6 +271,7 @@ function publicName(expose, name) {
     return expose;
 }
 function definition(modelID, model) {
+    const trial=modelID==='LC0001';
     return {
         fingerprint: [{modelID, manufacturerName: 'REXENSE'}],
         model, vendor: 'Intelbras',
@@ -280,24 +281,24 @@ function definition(modelID, model) {
         ...(modelID === '4UYLTLTE' ? {icon: 'device_icons/mfr3000v.png'} : {}),
         description: 'Zigbee smart lock with fingerprint and PIN access',
         fromZigbee: [lastMessageRssi, batteryPercentage],
-        toZigbee: [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
-        options: [e.binary('mfr_basic_controls', ea.SET, true, false)
+        toZigbee: trial ? [] : [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
+        options: trial ? [] : [e.binary('mfr_basic_controls', ea.SET, true, false)
             .withLabel('Basic Zigbee2MQTT controls')
             .withDescription('Enable only after restricting frontend and MQTT access to trusted users. Disabled by default.')],
         // Keep administrative operations private to the existing MQTT contract.
         // Exposes are presentation, not access control.
         exposes: (_device, options) => [
-            ...(options?.mfr_basic_controls === true ? [
+            ...(!trial && options?.mfr_basic_controls === true ? [
                 e.lock().setAccess('state', ea.STATE_SET),
             ] : [publicName(e.enum('mfr_lock_state', ea.STATE, ['locked','unlocked','jammed'])
                 .withLabel('Lock state')
                 .withDescription('Last reported lock position; does not indicate whether the door is open or closed.'), 'lock_state')]),
             e.battery().withLabel('Battery')
                 .withDescription('Last reported battery percentage.'),
-            publicName(e.numeric('mfr_volume_reported', options?.mfr_basic_controls === true ? ea.STATE_SET : ea.STATE).withValueMin(0).withValueMax(5).withValueStep(1)
+            ...(!trial ? [publicName(e.numeric('mfr_volume_reported', options?.mfr_basic_controls === true ? ea.STATE_SET : ea.STATE).withValueMin(0).withValueMax(5).withValueStep(1)
                 .withLabel('Volume')
-                .withDescription('Last confirmed sound volume (0–5).'), 'volume'),
-            publicName(e.enum('mfr_last_access_method', ea.STATE, ['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'])
+                .withDescription('Last confirmed sound volume (0–5).'), 'volume')] : []),
+            publicName(e.enum('mfr_last_access_method', ea.STATE, trial ? ['inside','fingerprint','pin','rfid'] : ['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'])
                 .withLabel('Last access method')
                 .withDescription('Method used for the last recorded access.'), 'last_access_method'),
             publicName(e.numeric('mfr_last_message_rssi', ea.STATE).withUnit('dBm').withValueMin(-128).withValueMax(0)
@@ -309,8 +310,8 @@ function definition(modelID, model) {
     };
 }
 
-// Same implementation and command contract for all definitions. Only MFR 3000 V
-// has been validated on hardware; compatibility of the others is unverified.
+// MFR 7000 is explicitly passive in this experimental branch. MFR 3000 V
+// remains the only physically validated complete implementation.
 export default [
     definition('4UYLTLTE', 'MFR 3000 V'),
     definition('gfj5esbz', 'MFR 1001'),
