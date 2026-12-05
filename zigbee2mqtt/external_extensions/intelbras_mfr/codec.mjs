@@ -226,7 +226,7 @@ function decodeMfr7000(data) {
         if(type===0x2f&&aux===4&&n===1&&[0,1].includes(v[0])){
             result.events.push({event:'lock_state',lock_source:'state2f',lock_state:v[0]?'locked':'unlocked',lock_state_raw:v[0]});return ok();
         }
-        if(type===0xd3&&aux===0&&n===1&&v[0]<=5){
+        if(type===0xd3&&aux===4&&n===1&&v[0]<=5){
             result.volumeReported=v[0];result.events.push({event:'volume_report',volume:v[0]});return ok();
         }
         if(type===0x39&&aux===1&&n===1&&[0,1].includes(v[0])){

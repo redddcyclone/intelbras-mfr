@@ -205,7 +205,7 @@ for(const mode of ['plaintext','aes_cbc']) {
         if(mode==='plaintext')assert.equal(data.subarray(1).toString('hex'),'040005d304000103');
         assert.equal(f.native.length,0);
         f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
-        f.rx('44050005d300000103');
+        f.rx('44050005d304000103');
         await f.ext.nativePublishTail;
         const reports=f.pub.filter(x=>x.topic==='intelbras_mfr/mfr7000_volume_trial').map(x=>x.data);
         assert.deepEqual(reports.map(x=>x.event),['submitting','transport_accepted','delivery_callback','volume_echo_observed']);
