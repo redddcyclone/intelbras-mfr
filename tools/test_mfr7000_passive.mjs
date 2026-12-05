@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {codec,encodeMfr7000Volume} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
@@ -116,7 +116,7 @@ test('malformed length, trailer, aux, unverified fields and other model plaintex
     for(const hex of ['432400','43240001','4324000100','6b23000a00000000000801000101'+'00'.repeat(9),
         '6b23000a00000000000801000201','6b23000a00000000000802000101','6b23000a01000000000801000101',
         '6b23000a00000000000801000102','6d0500052f04000102','1c0500050904000100','1c0500050904000104',
-        '6e0500080a02000400000065','6e0500080a02000300000064','00050005d304000103']){
+        '6e0500080a02000400000065','6e0500080a02000300000064','00050005d300000103','00050005d304000106','00050005d304000203']){
         assert.equal(decode(hex).decoded,null,hex);
     }
     for(const model of ['4UYLTLTE','gfj5esbz','w1ulysrx'])assert.equal(decode(samples[0],model).decoded,null);
@@ -226,4 +226,48 @@ test('invalid mode or volume, wrong target, and disabled option never submit',as
     f.entity.options.mfr7000_volume_trial=false;
     await assert.rejects(f.ext.bridge.mfr7000VolumeTrial(args));
     assert.equal(f.adapter.frames.length,0);
+});
+
+// Test the real converter's dispatch and expose definitions without installing Z2M.
+// The dependency stub checks declared metadata, not the physical frontend rendering.
+test('volume trial exposes two SET-only controls exclusively when opted in',async()=>{
+    const source=await readFile(new URL('../zigbee2mqtt/external_converters/intelbras_mfr.mjs',import.meta.url),'utf8');
+    const importLine="import {presets as e, access as ea} from 'zigbee-herdsman-converters/lib/exposes';";
+    assert.ok(source.includes(importLine));
+    // Use a fluent, self-returning proxy for expose builder methods.
+    const mock=`
+const ea={STATE:1,SET:2,STATE_SET:3};
+const e=new Proxy({}, {get:(_target,type)=>(property,access,values)=>{
+    const obj={type,property,name:property,access,values};
+    const proxy=new Proxy(obj,{get:(target,k)=>k in target?target[k]:(...args)=>{target[k+'Args']=args;return proxy;}});
+    return proxy;
+}});
+`;
+    const {default:defs}=await import('data:text/javascript;base64,'+Buffer.from(source.replace(importLine,mock)).toString('base64'));
+    const mfr=defs.find(d=>d.fingerprint[0].modelID==='LC0001');
+    const enabled={mfr7000_volume_trial:true};
+    const props=['mfr7000_volume_plaintext','mfr7000_volume_aes_cbc'];
+    assert.ok(mfr.exposes(null,{}).every(x=>!props.includes(x.property)));
+    const controls=mfr.exposes(null,enabled).filter(x=>props.includes(x.property));
+    assert.deepEqual(controls.map(x=>x.property),props);
+    for(const control of controls){
+        assert.equal(control.access,2);
+        assert.deepEqual(control.values,['0','1','2','3','4','5']);
+    }
+    const previous=globalThis.__INTELBRAS_MFR_APS_BRIDGE__;
+    const calls=[];
+    globalThis.__INTELBRAS_MFR_APS_BRIDGE__={mfr7000VolumeTrial:async args=>{calls.push(args);return {transportAccepted:true}}};
+    try{
+        const converter=mfr.toZigbee.find(x=>x.key.includes(props[0]));
+        const meta={device:{ieeeAddr,networkAddress},options:enabled};
+        assert.equal(await converter.convertSet(null,props[0],'3',meta),undefined);
+        assert.equal(await converter.convertSet(null,props[1],'2',meta),undefined);
+        assert.deepEqual(calls.map(x=>[x.mode,x.volume]),[['plaintext',3],['aes_cbc',2]]);
+        await assert.rejects(converter.convertSet(null,props[0],'6',meta));
+        await assert.rejects(converter.convertSet(null,props[1],'2',{...meta,options:{}}));
+        assert.equal(calls.length,2);
+        for(const other of defs.filter(x=>x!==mfr)){
+            assert.ok(other.exposes(null,enabled).every(x=>!props.includes(x.property)));
+        }
+    }finally{globalThis.__INTELBRAS_MFR_APS_BRIDGE__=previous;}
 });
