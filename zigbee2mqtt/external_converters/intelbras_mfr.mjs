@@ -270,6 +270,19 @@ function publicName(expose, name) {
     expose.name = name;
     return expose;
 }
+// Explicit model-specific probe. No automatic transport fallback and no other writes.
+const mfr7000VolumeTrial={key:['mfr7000_volume_trial'],convertSet:async(_entity,_key,value,meta)=>{
+    if(value==null||value==='')return;
+    if(meta?.options?.mfr7000_volume_trial!==true)throw Error('MFR: volume trial disabled');
+    if(!value||typeof value!=='object'||Array.isArray(value)||
+        Object.keys(value).length!==2||!['plaintext','aes_cbc'].includes(value.mode)||
+        !Number.isInteger(value.volume)||value.volume<0||value.volume>5)
+        throw Error('MFR: explicit mode and integer volume 0..5 required');
+    const result=await getBridge().mfr7000VolumeTrial({...assertTarget(meta),mode:value.mode,volume:value.volume});
+    if(result?.transportAccepted!==true)throw Error('MFR: trial not accepted locally');
+}};
+const ignoreMfr7000ZclState={cluster:'closuresDoorLock',type:['attributeReport','readResponse'],convert:()=>undefined};
+
 function definition(modelID, model) {
     const trial=modelID==='LC0001';
     return {
@@ -280,9 +293,11 @@ function definition(modelID, model) {
         meta: {overrideHaDiscoveryPayload: (payload) => { payload.enabled_by_default = false; }},
         ...(modelID === '4UYLTLTE' ? {icon: 'device_icons/mfr3000v.png'} : {}),
         description: 'Zigbee smart lock with fingerprint and PIN access',
-        fromZigbee: [lastMessageRssi, batteryPercentage],
-        toZigbee: trial ? [] : [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
-        options: trial ? [] : [e.binary('mfr_basic_controls', ea.SET, true, false)
+        fromZigbee: [lastMessageRssi, batteryPercentage,...(trial?[ignoreMfr7000ZclState]:[])],
+        toZigbee: trial ? [mfr7000VolumeTrial] : [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
+        options: trial ? [e.binary('mfr7000_volume_trial',ea.SET,true,false)
+            .withLabel('Experimental volume trial')
+            .withDescription('Enable only for controlled volume probes; disable after testing.')] : [e.binary('mfr_basic_controls', ea.SET, true, false)
             .withLabel('Basic Zigbee2MQTT controls')
             .withDescription('Enable only after restricting frontend and MQTT access to trusted users. Disabled by default.')],
         // Keep administrative operations private to the existing MQTT contract.
@@ -295,9 +310,9 @@ function definition(modelID, model) {
                 .withDescription('Last reported lock position; does not indicate whether the door is open or closed.'), 'lock_state')]),
             e.battery().withLabel('Battery')
                 .withDescription('Last reported battery percentage.'),
-            ...(!trial ? [publicName(e.numeric('mfr_volume_reported', options?.mfr_basic_controls === true ? ea.STATE_SET : ea.STATE).withValueMin(0).withValueMax(5).withValueStep(1)
+            publicName(e.numeric('mfr_volume_reported', !trial && options?.mfr_basic_controls === true ? ea.STATE_SET : ea.STATE).withValueMin(0).withValueMax(5).withValueStep(1)
                 .withLabel('Volume')
-                .withDescription('Last confirmed sound volume (0–5).'), 'volume')] : []),
+                .withDescription(trial ? 'Last observed experimental volume report (0–5).' : 'Last confirmed sound volume (0–5).'), 'volume'),
             publicName(e.enum('mfr_last_access_method', ea.STATE, trial ? ['inside','fingerprint','pin','rfid'] : ['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'])
                 .withLabel('Last access method')
                 .withDescription('Method used for the last recorded access.'), 'last_access_method'),
@@ -310,7 +325,7 @@ function definition(modelID, model) {
     };
 }
 
-// MFR 7000 is explicitly passive in this experimental branch. MFR 3000 V
+// MFR 7000 is passive except for the explicitly opted-in volume trial in this branch. MFR 3000 V
 // remains the only physically validated complete implementation.
 export default [
     definition('4UYLTLTE', 'MFR 3000 V'),

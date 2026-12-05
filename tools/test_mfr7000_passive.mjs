@@ -4,7 +4,7 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {codec} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
+import {codec,encodeMfr7000Volume} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
 import MFR from '../zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs';
 
 // Public issue #4, pedroprio: exact 78 non-heartbeat samples (no IEEE, PINs or keys).
@@ -147,7 +147,7 @@ async function fixture(t){
     await ext.start();
     const frame={profileId:0,clusterId:0xfa0,sourceEndpoint:0,destinationEndpoint:0,options:0};
     const rx=(hex,overrides={},sender=networkAddress)=>adapter.ezsp.emit('zdoResponse',{...frame,...overrides},sender,Buffer.from(hex,'hex'));
-    return {ext,adapter,rx,pub,native,dev};
+    return {ext,adapter,rx,pub,native,dev,entity};
 }
 test('real extension + Ember callback: 78 frames, heartbeat, dedup, no radio TX or false alarm/battery/RTC',async t=>{
     const f=await fixture(t);
@@ -169,7 +169,8 @@ test('real extension + Ember callback: 78 frames, heartbeat, dedup, no radio TX 
     assert.equal(obs.filter(x=>x.data.event==='battery_candidate').length,17);
     assert.equal(f.native.at(-1).mfr_lock_state,'locked');
     assert.ok(f.native.some(x=>x.mfr_last_access_method==='rfid'));
-    assert.ok(f.native.every(x=>!('state' in x)&&!('battery' in x)));
+    assert.ok(f.native.every(x=>!('battery' in x)));
+    assert.ok(f.native.filter(x=>x.mfr_lock_state).every(x=>x.lock_state===x.mfr_lock_state && x.state===(x.mfr_lock_state==='locked'?'LOCK':'UNLOCK')));
     assert.ok(!f.pub.some(x=>/security_alert|battery_reported|clock_observation|registry_confirmed/.test(x.topic)));
     assert.equal(f.ext.accessOutbox.rows.size,0);
     assert.equal(f.ext.defaultRspStats.scheduled,0);
@@ -181,7 +182,48 @@ test('even stale enabled native option and explicit arm/direct transport cannot 
     await assert.rejects(f.ext.bridge.sendBasic({ieeeAddr,networkAddress,key:'state',value:'UNLOCK'}));
     await assert.rejects(f.ext.bridge.setVolume({ieeeAddr,networkAddress,volume:3}),/receive-only/);
     await assert.rejects(f.ext.transport.sendFrame({destination:networkAddress,sourceEndpoint:0,transactionId:1,data:Buffer.alloc(17)}),/receive-only/);
+    await assert.rejects(f.ext.bridge.mfr7000VolumeTrial({ieeeAddr,networkAddress,volume:3,mode:'plaintext'}),/requires enabled option/);
     f.ext.scheduleMcaDefaultResponse(networkAddress,1);
     assert.equal(f.ext.defaultRspStats.scheduled,0);
+    assert.equal(f.adapter.frames.length,0);
+});
+
+// TX probes are synthetic, use the exact fixed volume encoder, and never actuate locks.
+for(const mode of ['plaintext','aes_cbc']) {
+    test('explicit '+mode+' volume probe sends once and observes separate delivery/echo',async t=>{
+        const f=await fixture(t);
+        f.entity.options.mfr7000_volume_trial=true;
+        const args={ieeeAddr,networkAddress,mode,volume:3};
+        const result=await f.ext.bridge.mfr7000VolumeTrial(args);
+        assert.deepEqual(result,{transportAccepted:true,applicationConfirmed:false});
+        assert.equal(f.adapter.frames.length,1);
+        const [type,destination,frame,tag,data]=f.adapter.frames[0];
+        assert.equal(type,0);assert.equal(destination,networkAddress);
+        assert.equal(frame.sourceEndpoint,0);assert.equal(frame.destinationEndpoint,0);
+        assert.equal(frame.profileId,0);assert.equal(frame.clusterId,0xfa0);
+        assert.ok(tag>=128&&tag<=255);assert.equal(data.length,mode==='plaintext'?9:17);
+        if(mode==='plaintext')assert.equal(data.subarray(1).toString('hex'),'040005d304000103');
+        assert.equal(f.native.length,0);
+        f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+        f.rx('44050005d300000103');
+        await f.ext.nativePublishTail;
+        const reports=f.pub.filter(x=>x.topic==='intelbras_mfr/mfr7000_volume_trial').map(x=>x.data);
+        assert.deepEqual(reports.map(x=>x.event),['submitting','transport_accepted','delivery_callback','volume_echo_observed']);
+        assert.equal(reports.at(-1).matches_request,true);
+        assert.ok(reports.every(x=>x.application_confirmed===false));
+        assert.equal(f.native.at(-1).mfr_volume_reported,3);
+        await assert.rejects(f.ext.bridge.mfr7000VolumeTrial(args),/wait 45 seconds/);
+        await assert.rejects(f.ext.bridge.remoteUnlock({ieeeAddr,networkAddress}),/receive-only/);
+        assert.equal(f.adapter.frames.length,1);
+    });
+}
+test('invalid mode or volume, wrong target, and disabled option never submit',async t=>{
+    const f=await fixture(t);
+    const args={ieeeAddr,networkAddress,mode:'plaintext',volume:3};
+    f.entity.options.mfr7000_volume_trial=true;
+    for(const changes of [{mode:'auto'},{volume:6},{networkAddress:networkAddress+1},{ieeeAddr:'0x0000000000000000'}])
+        await assert.rejects(f.ext.bridge.mfr7000VolumeTrial({...args,...changes}));
+    f.entity.options.mfr7000_volume_trial=false;
+    await assert.rejects(f.ext.bridge.mfr7000VolumeTrial(args));
     assert.equal(f.adapter.frames.length,0);
 });

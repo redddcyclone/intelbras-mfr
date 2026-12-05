@@ -100,6 +100,8 @@ export default class IntelbrasMFRAPS {
             last_access_ref_be32:null, last_access_credential_id:null};
         this.selectedLockIeee = null;
         this.selectedLockModelId = null;
+        this.mfr7000VolumeInFlight=false;
+        this.mfr7000VolumeAttempt=null;
         this.warnedAmbiguous = false;
     }
 
@@ -127,6 +129,7 @@ export default class IntelbrasMFRAPS {
             // A different device MUST NOT inherit arm, operation correlation,
             // ACK queue, biometric events or cached actuator observations.
             this.armedUntil = 0;
+            this.mfr7000VolumeAttempt=null;
             this.clockTimeZone = null;
             this.clockLastSentAt = null;
             this.lastTx = null;
@@ -192,6 +195,7 @@ export default class IntelbrasMFRAPS {
             },
             disarm: async () => { this.armedUntil=0; return {armed:false}; },
             sendBasic: async request => this.sendBasic(request),
+            mfr7000VolumeTrial: async request => this.mfr7000VolumeTrial(request),
             createUser: async ({ieeeAddr, networkAddress, userId: id, operationId=null, profile=null}) => this.sendCoded('createUser', ieeeAddr, networkAddress, id, operationId, profile),
             editUserPolicy: async ({ieeeAddr, networkAddress, userId, profile, operationId}) =>
                 this.sendUserPolicy(ieeeAddr,networkAddress,userId,profile,operationId),
@@ -232,6 +236,7 @@ export default class IntelbrasMFRAPS {
 
     async stop() {
         this.live = false;
+        this.mfr7000VolumeAttempt=null;
         clearInterval(this.recoveryTimer);
         this.recoveryTimer = null;
         this.clearTemporaryConfirmations();
@@ -612,6 +617,53 @@ export default class IntelbrasMFRAPS {
         const handler=listeners.indexOf(this.mqtt.onMessage);
         const end=listeners.indexOf(this.basicMqttExit);
         return listeners[0] === this.basicMqttEnter && handler > 0 && end > handler;
+    }
+
+    // Experimental fixed-operation probe: no retries, no fallback, no generic TX.
+    mfr7000TrialTarget(ieeeAddr,networkAddress) {
+        if(!this.live || this.targetIeee!==normalizedIeee(ieeeAddr) || this.selectedLockModelId!=='LC0001' ||
+            this.transport?.name!=='Ember (experimental)' || !this.acceptsSource(networkAddress) ||
+            this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_volume_trial!==true ||
+            !this.basicMqttGuardReady() || this.basicMqttContext.getStore()?.blocked)
+            fail('MFR 7000 volume trial requires enabled option, active Ember target and fresh MQTT request');
+    }
+
+    mfr7000TrialReport(job,event,extra={}) {
+        const payload={ieee_addr:job.ieeeAddr,model_id:'LC0001',observed_at:new Date().toISOString(),
+            transaction_id:job.transactionId,mode:job.mode,requested_volume:job.volume,event,
+            application_confirmed:false,...extra};
+        this.logger.info?.('[MFR7000-VOLUME] '+JSON.stringify({mode:job.mode,volume:job.volume,event,...extra}));
+        this.mqtt?.publish?.('intelbras_mfr/mfr7000_volume_trial',JSON.stringify(payload),{clientOptions:{retain:false}});
+    }
+
+    async mfr7000VolumeTrial({ieeeAddr,networkAddress,volume,mode}={}) {
+        this.mfr7000TrialTarget(ieeeAddr,networkAddress);
+        if (!Number.isInteger(volume)||volume<0||volume>5||!['plaintext','aes_cbc'].includes(mode))
+            fail('MFR 7000 trial requires explicit mode and integer volume 0..5');
+        if(this.mfr7000VolumeInFlight || (this.mfr7000VolumeAttempt && Date.now()-this.mfr7000VolumeAttempt.at<45000))
+            fail('MFR 7000 trial: wait 45 seconds between individual probes');
+        const deadline=Date.now()+15000;
+        this.mfr7000VolumeInFlight=true;
+        try {
+            return await this.transport.execute(async()=>{
+                this.mfr7000TrialTarget(ieeeAddr,networkAddress);
+                if(Date.now()>=deadline)fail('MFR 7000 trial authorization expired while queued');
+                const job={ieeeAddr,networkAddress,volume,mode,at:Date.now(),transactionId:this.transport.nextTransactionId()};
+                this.mfr7000VolumeAttempt=job;
+                this.mfr7000TrialReport(job,'submitting');
+                let receipt;
+                try {
+                    receipt=await this.transport.sendMfr7000Volume({destination:networkAddress,
+                        transactionId:job.transactionId,ieeeAddr,volume,mode});
+                } catch(error) {
+                    this.mfr7000TrialReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
+                    throw error;
+                }
+                this.mfr7000TrialReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
+                if(!receipt.accepted)fail('MFR 7000 local transport rejected');
+                return {transportAccepted:true,applicationConfirmed:false};
+            });
+        } finally {this.mfr7000VolumeInFlight=false;}
     }
 
     basicControlsEnabled(ieeeAddr) {
@@ -1013,7 +1065,7 @@ export default class IntelbrasMFRAPS {
                 }
                 return;
             }
-            if (this.selectedLockModelId !== 'LC0001' && device.options?.mfr_basic_controls === true && payload.mfr_lock_state != null) {
+            if ((this.selectedLockModelId === 'LC0001' || device.options?.mfr_basic_controls === true) && payload.mfr_lock_state != null) {
                 const position=payload.mfr_lock_state;
                 payload.state=position === 'locked' ? 'LOCK' : position === 'unlocked' ? 'UNLOCK' : null;
                 payload.lock_state=position === 'jammed' ? 'not_fully_locked' : position;
@@ -1034,6 +1086,12 @@ export default class IntelbrasMFRAPS {
     onTransportConfirm(confirmation) {
         const {sourceEndpoint, transactionId, outcome, detail} = confirmation;
         if (!this.live) return;
+        const trial=this.mfr7000VolumeAttempt;
+        if(sourceEndpoint===0 && trial?.transactionId===transactionId && this.targetIeee===trial.ieeeAddr &&
+            this.selectedLockModelId==='LC0001' && this.acceptsSource(trial.networkAddress)) {
+            this.mfr7000TrialReport(trial,'delivery_callback',{outcome,detail});
+            return;
+        }
         // Confirm for our ZCL Default Response on EP1. This is transport
         // only and never proof that the lock processed a business action.
         if (sourceEndpoint === 1 && this.defaultRspConfirms.has(transactionId)) {
@@ -1232,6 +1290,14 @@ export default class IntelbrasMFRAPS {
         for(const event of decoded.events){
             if(event.event==='access'||event.event==='lock_state')continue;
             this.mqtt?.publish?.('intelbras_mfr/mfr7000_observation',JSON.stringify({...context,...event}),{clientOptions:{retain:false}});
+        }
+        for(const event of decoded.events.filter(e=>e.event==='volume_report')) {
+            const job=this.mfr7000VolumeAttempt;
+            if(job && job.ieeeAddr===this.targetIeee && job.networkAddress===sourceNwk && Date.now()-job.at<45000) {
+                this.mfr7000TrialReport(job,'volume_echo_observed',{reported_volume:event.volume,matches_request:event.volume===job.volume});
+            }
+            // A report is observed volume, not proof of a causally related physical change.
+            this.publishHaEvents({events:[event]},observedAt);
         }
         this.publishHaEvents({events:decoded.events.filter(e=>e.event==='access'||e.event==='lock_state')},observedAt);
     }

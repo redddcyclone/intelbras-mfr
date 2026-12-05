@@ -19,12 +19,12 @@ function frame(type, aux, body) {
     body.copy(b, 7);
     return b;
 }
-function encrypt({ieeeAddr, modelId, clear, sequence}) {
+function encrypt({ieeeAddr, modelId, clear, sequence, mfr7000VolumeTrial=false}) {
     if (typeof ieeeAddr !== 'string' || !normalizedIeee(ieeeAddr)) {
         throw new Error('Unexpected lock IEEE');
     }
     if (!MFR_MODELS.has(modelId)) throw new Error('Unexpected lock Model ID');
-    if (modelId === 'LC0001') fail('MFR 7000 phase 1 is receive-only');
+    if (modelId === 'LC0001' && (!mfr7000VolumeTrial || clear.length!==8 || !clear.equals(volumeClear(clear[7])))) fail('MFR 7000 generic codec is receive-only');
     const macLE = Buffer.from(ieeeAddr.slice(2), 'hex').reverse();
     const key = createHash('sha256').update(macLE).digest();
     const iv = createHash('sha256').update(Buffer.from(modelId,'ascii')).digest().subarray(0,16);
@@ -166,6 +166,14 @@ function controlClear(value) {
     if (value !== 0 && value !== 1) fail('remote control: only 0=lock or 1=unlock');
     return frame(0x31, 0, Buffer.concat([Buffer.from([value,0,1]),CONTROL_FIELD,Buffer.from([0,1])]));
 }
+// Only this fixed-operation encoder is exported for the volume trial. No arbitrary TX input.
+function encodeMfr7000Volume({ieeeAddr,volume,mode}) {
+    if (!normalizedIeee(ieeeAddr) || !['plaintext','aes_cbc'].includes(mode)) fail('invalid MFR 7000 volume trial');
+    const clear=volumeClear(volume);
+    const sequence=seq=(seq+1)&127;
+    return mode==='plaintext' ? Buffer.concat([Buffer.from([sequence]),clear]) :
+        encrypt({ieeeAddr,modelId:'LC0001',clear,sequence,mfr7000VolumeTrial:true});
+}
 function volumeClear(v) {
     if (!Number.isInteger(v) || v < 0 || v > 5) throw new RangeError('volume 0..5');
     return frame(0xd3,4,Buffer.from([v]));
@@ -217,6 +225,9 @@ function decodeMfr7000(data) {
         Object.assign(result,{type,aux,bodyLength:n});
         if(type===0x2f&&aux===4&&n===1&&[0,1].includes(v[0])){
             result.events.push({event:'lock_state',lock_source:'state2f',lock_state:v[0]?'locked':'unlocked',lock_state_raw:v[0]});return ok();
+        }
+        if(type===0xd3&&aux===0&&n===1&&v[0]<=5){
+            result.volumeReported=v[0];result.events.push({event:'volume_report',volume:v[0]});return ok();
         }
         if(type===0x39&&aux===1&&n===1&&[0,1].includes(v[0])){
             result.events.push({event:'state_correlation',value:v[0]});return ok();
@@ -411,4 +422,4 @@ const codec = {
     remoteControl: ({value,ieeeAddr,modelId}) => encrypt({ieeeAddr,modelId,clear:controlClear(value)}),
 };
 
-export {codec, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};
+export {codec, encodeMfr7000Volume, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};

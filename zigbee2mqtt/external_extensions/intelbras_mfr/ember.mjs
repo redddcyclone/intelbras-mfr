@@ -1,4 +1,5 @@
 import {CLUSTER, MAX_PAYLOAD, fail} from './common.mjs';
+import {encodeMfr7000Volume} from './codec.mjs';
 
 const DIRECT = 0;
 const PROFILE_ZDO = 0x0000;
@@ -39,6 +40,7 @@ export class EmberTransport {
         this.running = false;
         this.transaction = 0;
         this.pending = new Map();
+        this.trialTag=0x7f;
         this.zdoListener = (frame, sender, data) => this.receive(frame, sender, data, true);
         this.apsListener = (type, frame, _lqi, sender, data) => {
             if (type === 0 || type === 1) this.receive(frame, sender, data, false);
@@ -107,10 +109,20 @@ export class EmberTransport {
     }
 
     async sendFrame({destination, sourceEndpoint, transactionId, data, requestAck = false}) {
-        if(this.modelForSource(destination)==='LC0001')fail('MFR 7000 phase 1 is receive-only');
+        if(this.modelForSource(destination)==='LC0001')fail('MFR 7000 generic transport is receive-only');
+        return this.#submit({destination,sourceEndpoint,transactionId,data,requestAck,trial:false});
+    }
+
+    async sendMfr7000Volume({destination,transactionId,ieeeAddr,volume,mode}) {
+        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 volume trial requires selected LC0001');
+        const data=encodeMfr7000Volume({ieeeAddr,volume,mode});
+        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:false,trial:true});
+    }
+
+    async #submit({destination,sourceEndpoint,transactionId,data,requestAck,trial}) {
         if (!this.running || !this.isLive() || !validNwk(destination) || !this.acceptsSource(destination) ||
             !Number.isSafeInteger(transactionId) ||
-            !((sourceEndpoint === 0 && !requestAck && validPayload(data)) ||
+            !((sourceEndpoint === 0 && !requestAck && (validPayload(data) || (trial && data.length===9))) ||
               (sourceEndpoint === 1 && requestAck && Buffer.isBuffer(data) && data.length === 5 &&
                 data[0] === 0x18 && data[2] === 0x0b && data[3] === 0 && data[4] === 0))) {
             fail('invalid Ember frame or inactive target');
@@ -121,7 +133,9 @@ export class EmberTransport {
         // Share herdsman's allocator. Never reuse our own outstanding tag.
         // ZDO has a separate native allocator; callbacks also match the full
         // APS tuple, target and stack-assigned sequence, not just the tag.
-        const tag = this.ezsp.nextSendSequence();
+        // herdsman 11.2.0 reserves 0..127 for native EZSP and ZDO tags.
+        // Allocate only from the application range for this isolated volume trial.
+        const tag = trial ? (this.trialTag=0x80|((this.trialTag+1)&0x7f)) : this.ezsp.nextSendSequence();
         if (!Number.isInteger(tag) || tag < 0 || tag > 0xffff || this.pending.has(tag)) {
             return {accepted:false, evidence:null, detail:'EZSP message tag unavailable'};
         }
