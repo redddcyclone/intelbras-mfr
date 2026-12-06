@@ -103,6 +103,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000VolumeInFlight=false;
         this.mfr7000VolumeAttempt=null;
         this.mfr7000RemoteAttempt=null;
+        this.mfr7000ClockAttempt=null;
         this.warnedAmbiguous = false;
     }
 
@@ -132,6 +133,7 @@ export default class IntelbrasMFRAPS {
             this.armedUntil = 0;
             this.mfr7000VolumeAttempt=null;
             this.mfr7000RemoteAttempt=null;
+            this.mfr7000ClockAttempt=null;
             this.clockTimeZone = null;
             this.clockLastSentAt = null;
             this.lastTx = null;
@@ -199,6 +201,7 @@ export default class IntelbrasMFRAPS {
             sendBasic: async request => this.sendBasic(request),
             mfr7000VolumeTrial: async request => this.mfr7000VolumeTrial(request),
             mfr7000RemoteTrial: async request => this.mfr7000RemoteTrial(request),
+            mfr7000ClockTrial: async request => this.mfr7000ClockTrial(request),
             createUser: async ({ieeeAddr, networkAddress, userId: id, operationId=null, profile=null}) => this.sendCoded('createUser', ieeeAddr, networkAddress, id, operationId, profile),
             editUserPolicy: async ({ieeeAddr, networkAddress, userId, profile, operationId}) =>
                 this.sendUserPolicy(ieeeAddr,networkAddress,userId,profile,operationId),
@@ -241,6 +244,7 @@ export default class IntelbrasMFRAPS {
         this.live = false;
         this.mfr7000VolumeAttempt=null;
         this.mfr7000RemoteAttempt=null;
+        this.mfr7000ClockAttempt=null;
         clearInterval(this.recoveryTimer);
         this.recoveryTimer = null;
         this.clearTemporaryConfirmations();
@@ -673,7 +677,7 @@ export default class IntelbrasMFRAPS {
     // A single shared guard for both trial kinds. Never queue a second action.
     mfr7000TrialBusy() {
         const now=Date.now();
-        return this.mfr7000VolumeInFlight || [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt]
+        return this.mfr7000VolumeInFlight || [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000ClockAttempt]
             .some(job=>job && (now<job.at || now-job.at<45000));
     }
 
@@ -715,6 +719,49 @@ export default class IntelbrasMFRAPS {
                     throw error;
                 }
                 this.mfr7000RemoteReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
+                if(!receipt.accepted)fail('MFR 7000 local transport rejected');
+                return {transportAccepted:true,applicationConfirmed:false};
+            });
+        } finally {this.mfr7000VolumeInFlight=false;}
+    }
+
+    mfr7000ClockTarget(ieeeAddr,networkAddress) {
+        if(!this.live || this.targetIeee!==normalizedIeee(ieeeAddr) || this.selectedLockModelId!=='LC0001' ||
+            this.transport?.name!=='Ember (experimental)' || !this.acceptsSource(networkAddress) ||
+            this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_clock_trial!==true ||
+            !this.basicMqttGuardReady() || this.basicMqttContext.getStore()?.blocked!==false)
+            fail('MFR 7000 clock trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+    }
+
+    mfr7000ClockReport(job,event,extra={}) {
+        const payload={ieee_addr:job.ieeeAddr,model_id:'LC0001',observed_at:new Date().toISOString(),
+            transaction_id:job.transactionId,time_zone:job.timeZone,event,application_confirmed:false,...extra};
+        this.logger.info?.('[MFR7000-CLOCK] '+JSON.stringify(payload));
+        this.mqtt?.publish?.('intelbras_mfr/mfr7000_clock_trial',JSON.stringify(payload),{clientOptions:{retain:false}});
+    }
+
+    async mfr7000ClockTrial({ieeeAddr,networkAddress,timeZone}={}) {
+        this.mfr7000ClockTarget(ieeeAddr,networkAddress);
+        const zone=validatedClockZone(timeZone);
+        if(this.mfr7000TrialBusy())fail('MFR 7000 trial: wait 45 seconds between individual probes');
+        const deadline=Date.now()+15000;
+        this.mfr7000VolumeInFlight=true;
+        try {
+            return await this.transport.execute(async()=>{
+                this.mfr7000ClockTarget(ieeeAddr,networkAddress);
+                if(Date.now()>=deadline)fail('MFR 7000 trial authorization expired while queued');
+                const job={ieeeAddr,networkAddress,timeZone:zone,at:Date.now(),transactionId:this.transport.nextTransactionId()};
+                this.mfr7000ClockAttempt=job;
+                this.mfr7000ClockReport(job,'submitting');
+                let receipt;
+                try {
+                    receipt=await this.transport.sendMfr7000ClockTrial({destination:networkAddress,
+                        transactionId:job.transactionId,ieeeAddr,timeZone:zone});
+                } catch(error) {
+                    this.mfr7000ClockReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
+                    throw error;
+                }
+                this.mfr7000ClockReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
                 if(!receipt.accepted)fail('MFR 7000 local transport rejected');
                 return {transportAccepted:true,applicationConfirmed:false};
             });
@@ -1153,6 +1200,12 @@ export default class IntelbrasMFRAPS {
             this.mfr7000RemoteReport(remote,'delivery_callback',{outcome,detail,aps_ack_requested:true});
             return;
         }
+        const clock=this.mfr7000ClockAttempt;
+        if(sourceEndpoint===0 && clock?.transactionId===transactionId && this.targetIeee===clock.ieeeAddr &&
+            this.selectedLockModelId==='LC0001' && this.acceptsSource(clock.networkAddress)) {
+            this.mfr7000ClockReport(clock,'delivery_callback',{outcome,detail,aps_ack_requested:true});
+            return;
+        }
         // Confirm for our ZCL Default Response on EP1. This is transport
         // only and never proof that the lock processed a business action.
         if (sourceEndpoint === 1 && this.defaultRspConfirms.has(transactionId)) {
@@ -1366,13 +1419,23 @@ export default class IntelbrasMFRAPS {
             for(const event of decoded.events) {
                 if(event.event==='remote_reply_observation'&&event.opcode===0x31)
                     this.mfr7000RemoteReport(remote,'remote_reply_observed',{status:event.status,detail_bytes:event.detail_bytes,
-                        known_success_shape:event.known_success_shape});
+                        known_success_shape:event.known_success_shape,known_refusal_shape:event.known_refusal_shape});
+                if(event.event==='auxiliary_dp16')
+                    this.mfr7000RemoteReport(remote,'remote_result_observed',{value:event.value});
                 if(event.event==='lock_state')
                     this.mfr7000RemoteReport(remote,'actuator_state_observed',{lock_state:event.lock_state,
                         source:event.lock_source,matches_request:event.lock_state===(remote.value===1?'unlocked':'locked')});
                 if(event.event==='access_candidate'&&event.method==='remote')
                     this.mfr7000RemoteReport(remote,'remote_access_observed');
             }
+        }
+        const clock=this.mfr7000ClockAttempt;
+        const now=Date.now();
+        if(clock && clock.ieeeAddr===this.targetIeee && clock.networkAddress===sourceNwk &&
+            now>=clock.at && now-clock.at<180000 && Number.isInteger(decoded.clockUtcSeconds)) {
+            const expected=Math.floor(now/1000);
+            this.mfr7000ClockReport(clock,'clock_observation',{clock_utc_epoch:decoded.clockUtcSeconds,
+                expected_utc_epoch:expected,drift_seconds:decoded.clockUtcSeconds-expected});
         }
         this.publishHaEvents({events:decoded.events.filter(e=>e.event==='access'||e.event==='lock_state')},observedAt);
     }

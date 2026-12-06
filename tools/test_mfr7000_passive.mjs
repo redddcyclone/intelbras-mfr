@@ -4,7 +4,7 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {codec,encodeMfr7000Volume,encodeMfr7000RemoteTrial} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
+import {codec,encodeMfr7000Volume,encodeMfr7000RemoteTrial,encodeMfr7000ClockTrial} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
 import MFR from '../zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs';
 
 // Public issue #4, pedroprio: exact 78 non-heartbeat samples (no IEEE, PINs or keys).
@@ -801,3 +801,63 @@ for(const value of [0,1]){
         assert.equal(f.adapter.frames.length,1);
     });
 }
+
+// The actual rejected RX05/31 and RX23/16 shape from issue #4 (epoch substituted).
+test('remote refusal is diagnostic only; DP16 accepts both boolean values',async t=>{
+    const f=await fixture(t);
+    const args={ieeeAddr,networkAddress,value:1};
+    f.entity.options.mfr7000_remote_trial=true;
+    await f.packet('mfr7000RemoteTrial',args);
+    f.rx('1505000731000003030001');
+    f.rx('1623000a006b15c3601601000100');
+    await f.ext.nativePublishTail;
+    const reports=f.pub.filter(x=>x.topic==='intelbras_mfr/mfr7000_remote_trial').map(x=>x.data);
+    assert.deepEqual(reports.map(x=>x.event),['submitting','transport_accepted','remote_reply_observed','remote_result_observed']);
+    assert.equal(reports[2].known_refusal_shape,true);
+    assert.equal(reports[3].value,0);
+    assert.ok(reports.every(x=>x.application_confirmed===false));
+    assert.equal(f.native.length,0);
+    assert.equal(f.adapter.frames.length,1);
+    assert.equal(decode('1723000a006b15c3601601000101').decoded.events[0].value,1);
+    assert.equal(decode('1723000a006b15c3601601000102').decoded,null);
+});
+test('clock codec encodes UTC and explicit local epoch without AES or trailer',()=>{
+    const nowMs=Date.UTC(2026,11,6,21,0,0);
+    const data=encodeMfr7000ClockTrial({ieeeAddr,timeZone:'America/Sao_Paulo',nowMs});
+    assert.equal(data.length,12);
+    assert.equal(data.subarray(1,4).toString('hex'),'240008');
+    assert.equal(data.readUInt32BE(4),nowMs/1000);
+    assert.equal(data.readUInt32BE(8),nowMs/1000-10800);
+    assert.throws(()=>encodeMfr7000ClockTrial({ieeeAddr,timeZone:'Invalid/Zone',nowMs}));
+    assert.throws(()=>encodeMfr7000ClockTrial({ieeeAddr,timeZone:'UTC',nowMs:0}));
+});
+test('clock trial rejects stale MQTT and invalid zones, observes UTC without claiming sync',async t=>{
+    const f=await fixture(t);
+    const args={ieeeAddr,networkAddress,timeZone:'America/Sao_Paulo'};
+    await assert.rejects(f.packet('mfr7000ClockTrial',args),/requires enabled option/);
+    f.entity.options.mfr7000_clock_trial=true;
+    await assert.rejects(f.ext.bridge.mfr7000ClockTrial(args),/fresh non-retained MQTT/);
+    for(const flags of [{cmd:'publish',retain:true,dup:false},{cmd:'publish',retain:false,dup:true},{cmd:'publish',retain:false}])
+        await assert.rejects(f.packet('mfr7000ClockTrial',args,flags));
+    await assert.rejects(f.packet('mfr7000ClockTrial',{...args,timeZone:'Invalid/Zone'}));
+    await assert.rejects(f.packet('mfr7000ClockTrial',{...args,networkAddress:networkAddress+1}));
+    assert.equal(f.adapter.frames.length,0);
+    assert.deepEqual(await f.packet('mfr7000ClockTrial',args),{transportAccepted:true,applicationConfirmed:false});
+    const [type,destination,frame,tag,data]=f.adapter.frames[0];
+    assert.equal(data.length,12);
+    assert.equal(data.subarray(1,4).toString('hex'),'240008');
+    assert.equal(data.readUInt32BE(4)-data.readUInt32BE(8),10800);
+    assert.equal(frame.options&0x40,0x40);assert.equal(frame.profileId,0);
+    assert.equal(frame.sourceEndpoint,0);assert.equal(frame.destinationEndpoint,0);
+    f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+    const event=Buffer.from('6b23000a00000000000801000101','hex');
+    event.writeUInt32BE(Math.floor(Date.now()/1000),5);
+    f.rx(event.toString('hex'));
+    await f.ext.nativePublishTail;
+    const reports=f.pub.filter(x=>x.topic==='intelbras_mfr/mfr7000_clock_trial').map(x=>x.data);
+    assert.deepEqual(reports.map(x=>x.event),['submitting','transport_accepted','delivery_callback','clock_observation']);
+    assert.ok(Math.abs(reports[3].drift_seconds)<=2);
+    assert.ok(reports.every(x=>x.application_confirmed===false));
+    await assert.rejects(f.packet('mfr7000ClockTrial',args),/wait 45 seconds/);
+    assert.equal(f.adapter.frames.length,1);
+});

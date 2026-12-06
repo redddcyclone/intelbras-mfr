@@ -180,6 +180,12 @@ function encodeMfr7000RemoteTrial({ieeeAddr,value}) {
     const sequence=seq=(seq+1)&127;
     return Buffer.concat([Buffer.from([sequence]),controlClear(value)]);
 }
+// Manual, explicitly zoned time sync; construct at actual queue submission.
+function encodeMfr7000ClockTrial({ieeeAddr,timeZone,nowMs=Date.now()}) {
+    if (!normalizedIeee(ieeeAddr)) fail('invalid MFR 7000 clock trial target');
+    const clock=zoneClock(nowMs,validatedClockZone(timeZone));
+    return Buffer.concat([Buffer.from([seq=(seq+1)&127]),clockSyncClear(clock)]);
+}
 function volumeClear(v) {
     if (!Number.isInteger(v) || v < 0 || v > 5) throw new RangeError('volume 0..5');
     return frame(0xd3,4,Buffer.from([v]));
@@ -228,7 +234,7 @@ function decodeMfr7000(data) {
             result.events.push({event:'access_candidate',method:({3:'temporary_pin',4:'dynamic_pin',0x29:'remote'})[dp],access_ref_be32:v.readUInt32BE(0)});
             return ok();
         }
-        if(dp===0x16&&aux===1&&n===1&&v[0]===1){
+        if(dp===0x16&&aux===1&&n===1&&[0,1].includes(v[0])){
             result.events.push({event:'auxiliary_dp16',value:v[0]});return ok();
         }
         return reject('mfr7000_unverified_dp');
@@ -267,7 +273,7 @@ function decodeMfr7000(data) {
         }
         if(type===0x31&&aux===0&&n===3){
             result.events.push({event:'remote_reply_observation',opcode:type,status:v[0],detail_bytes:[v[1],v[2]],
-                known_success_shape:v.equals(Buffer.from([0,0,1]))});return ok();
+                known_success_shape:v.equals(Buffer.from([0,0,1])), known_refusal_shape:v.equals(Buffer.from([3,0,1]))});return ok();
         }
         return reject('mfr7000_unverified_type');
     }
@@ -456,4 +462,4 @@ const codec = {
     remoteControl: ({value,ieeeAddr,modelId}) => encrypt({ieeeAddr,modelId,clear:controlClear(value)}),
 };
 
-export {codec, encodeMfr7000Volume, encodeMfr7000RemoteTrial, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};
+export {codec, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};

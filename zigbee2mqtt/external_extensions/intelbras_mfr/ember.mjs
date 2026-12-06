@@ -1,5 +1,5 @@
 import {CLUSTER, MAX_PAYLOAD, fail} from './common.mjs';
-import {encodeMfr7000Volume, encodeMfr7000RemoteTrial} from './codec.mjs';
+import {encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial} from './codec.mjs';
 
 const DIRECT = 0;
 const PROFILE_ZDO = 0x0000;
@@ -125,12 +125,20 @@ export class EmberTransport {
         return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'remote'});
     }
 
+    async sendMfr7000ClockTrial({destination,transactionId,ieeeAddr,timeZone}) {
+        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 clock trial requires selected LC0001');
+        const data=encodeMfr7000ClockTrial({ieeeAddr,timeZone});
+        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'clock'});
+    }
+
     async #submit({destination,sourceEndpoint,transactionId,data,requestAck,trial}) {
         if (!this.running || !this.isLive() || !validNwk(destination) || !this.acceptsSource(destination) ||
             !Number.isSafeInteger(transactionId) ||
             !(trial ? (sourceEndpoint===0 && requestAck && Buffer.isBuffer(data) &&
                 (trial==='remote' ? (data.length===21 && data.subarray(1,8).equals(Buffer.from('0400113100000d','hex')) &&
                     [0,1].includes(data[8]) && data.subarray(9).equals(Buffer.from('000100000000000000000001','hex'))) :
+                    trial==='clock' ? (data.length===12 && data.subarray(1,4).equals(Buffer.from('240008','hex')) &&
+                    Math.abs(data.readUInt32BE(4)-data.readUInt32BE(8))<=14*3600) :
                     (trial===true && data.length===9 && data.subarray(1,8).equals(Buffer.from('04000513040001','hex')) && data[8]<=3))) :
                 ((sourceEndpoint === 0 && !requestAck && validPayload(data)) ||
                  (sourceEndpoint === 1 && requestAck && Buffer.isBuffer(data) && data.length === 5 &&

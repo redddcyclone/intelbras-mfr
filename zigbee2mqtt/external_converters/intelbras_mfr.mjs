@@ -292,6 +292,15 @@ const mfr7000RemoteTrial={key:['mfr7000_remote_trial_action'],convertSet:async(_
     if(result?.transportAccepted!==true)throw Error('MFR: remote trial not accepted locally');
     // Explicit MQTT only. No optimistic state.
 }};
+const mfr7000ClockTrial={key:['mfr7000_clock_trial_tz'],convertSet:async(_entity,key,value,meta)=>{
+    if(key!=='mfr7000_clock_trial_tz'||typeof value!=='string'||value.length>64||
+        !/^[A-Za-z0-9_+./-]+$/.test(value))throw Error('MFR: expected IANA time zone');
+    if(meta?.options?.mfr7000_clock_trial!==true)throw Error('MFR: clock trial disabled');
+    try { new Intl.DateTimeFormat('en-US',{timeZone:value}); }
+    catch { throw Error('MFR: unknown time zone'); }
+    const result=await getBridge().mfr7000ClockTrial({...assertTarget(meta),timeZone:value});
+    if(result?.transportAccepted!==true)throw Error('MFR: clock trial not accepted locally');
+}};
 const ignoreMfr7000ZclState={cluster:'closuresDoorLock',type:['attributeReport','readResponse'],convert:()=>undefined};
 
 function definition(modelID, model) {
@@ -305,13 +314,16 @@ function definition(modelID, model) {
         ...(modelID === '4UYLTLTE' ? {icon: 'device_icons/mfr3000v.png'} : {}),
         description: 'Zigbee smart lock with fingerprint and PIN access',
         fromZigbee: [lastMessageRssi, batteryPercentage,...(trial?[ignoreMfr7000ZclState]:[])],
-        toZigbee: trial ? [mfr7000VolumeTrial,mfr7000RemoteTrial] : [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
+        toZigbee: trial ? [mfr7000VolumeTrial,mfr7000RemoteTrial,mfr7000ClockTrial] : [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
         options: trial ? [e.binary('mfr7000_volume_trial',ea.SET,true,false)
             .withLabel('Experimental volume trial')
             .withDescription('Enable only for controlled volume probes; disable after testing.'),
             e.binary('mfr7000_remote_trial',ea.SET,true,false)
                 .withLabel('Experimental remote trial')
-                .withDescription('MQTT-only controlled test on your own lock, while physically present. Disable after testing.')] : [e.binary('mfr_basic_controls', ea.SET, true, false)
+                .withDescription('MQTT-only controlled test on your own lock, while physically present. Disable after testing.'),
+            e.binary('mfr7000_clock_trial',ea.SET,true,false)
+                .withLabel('Experimental clock trial')
+                .withDescription('Manual MQTT time sync with explicit installation IANA time zone; disable after testing.')] : [e.binary('mfr_basic_controls', ea.SET, true, false)
             .withLabel('Basic Zigbee2MQTT controls')
             .withDescription('Enable only after restricting frontend and MQTT access to trusted users. Disabled by default.')],
         // Keep administrative operations private to the existing MQTT contract.
@@ -344,7 +356,7 @@ function definition(modelID, model) {
     };
 }
 
-// MFR 7000 is passive except for explicitly opted-in volume and remote trials in this branch. MFR 3000 V
+// MFR 7000 is passive except for explicitly opted-in volume, remote and clock trials in this branch. MFR 3000 V
 // remains the only physically validated complete implementation.
 export default [
     definition('4UYLTLTE', 'MFR 3000 V'),
