@@ -149,10 +149,10 @@ export class EmberTransport {
                     [0,1].includes(data[8]) && data.subarray(9).equals(Buffer.from('000100000000000000000001','hex'))) :
                     trial==='auth_register' ? (data.length===29 && data.subarray(1,11).equals(Buffer.from('04001930000015010001','hex')) &&
                     data.readUInt32BE(15)-data.readUInt32BE(11)===MFR7000_AUTH_TRIAL_SECONDS &&
-                    data.readUInt16BE(19)===0xffff && /^\\d{8}$/.test(data.subarray(21).toString('ascii'))) :
+                    data.readUInt16BE(19)===0xffff && /^\d{8}$/.test(data.subarray(21).toString('ascii'))) :
                     trial==='auth_control' ? (data.length===21 && data.subarray(1,8).equals(Buffer.from('0400113100000d','hex')) &&
                     [0,1].includes(data[8]) && data.readUInt16BE(9)===1 && data.readUInt16BE(19)===1 &&
-                    /^\\d{8}$/.test(data.subarray(11,19).toString('ascii'))) :
+                    /^\d{8}$/.test(data.subarray(11,19).toString('ascii'))) :
                     trial==='clock' ? (data.length===12 && data.subarray(1,4).equals(Buffer.from('240008','hex')) &&
                     Math.abs(data.readUInt32BE(4)-data.readUInt32BE(8))<=14*3600) :
                     (trial===true && data.length===9 && data.subarray(1,8).equals(Buffer.from('04000513040001','hex')) && data[8]<=3))) :
