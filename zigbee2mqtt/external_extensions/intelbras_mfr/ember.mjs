@@ -1,5 +1,5 @@
 import {CLUSTER, MAX_PAYLOAD, fail} from './common.mjs';
-import {encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial} from './codec.mjs';
+import {encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
 
 const DIRECT = 0;
 const PROFILE_ZDO = 0x0000;
@@ -131,12 +131,28 @@ export class EmberTransport {
         return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'clock'});
     }
 
+    async sendMfr7000AuthorizationTrial({destination,transactionId,ieeeAddr,record,value}) {
+        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 authorization trial requires selected LC0001');
+        const now=Math.floor(Date.now()/1000);
+        if(!record||record.start>now||record.end<=now)fail('authorization trial record unavailable or expired');
+        const register=value===null;
+        const data=register ? encodeMfr7000AuthorizationTrial({ieeeAddr,...record}) :
+            encodeMfr7000AuthorizedControl({ieeeAddr,code:record.code,value});
+        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:register?'auth_register':'auth_control'});
+    }
+
     async #submit({destination,sourceEndpoint,transactionId,data,requestAck,trial}) {
         if (!this.running || !this.isLive() || !validNwk(destination) || !this.acceptsSource(destination) ||
             !Number.isSafeInteger(transactionId) ||
             !(trial ? (sourceEndpoint===0 && requestAck && Buffer.isBuffer(data) &&
                 (trial==='remote' ? (data.length===21 && data.subarray(1,8).equals(Buffer.from('0400113100000d','hex')) &&
                     [0,1].includes(data[8]) && data.subarray(9).equals(Buffer.from('000100000000000000000001','hex'))) :
+                    trial==='auth_register' ? (data.length===29 && data.subarray(1,11).equals(Buffer.from('04001930000015010001','hex')) &&
+                    data.readUInt32BE(15)-data.readUInt32BE(11)===MFR7000_AUTH_TRIAL_SECONDS &&
+                    data.readUInt16BE(19)===0xffff && /^\\d{8}$/.test(data.subarray(21).toString('ascii'))) :
+                    trial==='auth_control' ? (data.length===21 && data.subarray(1,8).equals(Buffer.from('0400113100000d','hex')) &&
+                    [0,1].includes(data[8]) && data.readUInt16BE(9)===1 && data.readUInt16BE(19)===1 &&
+                    /^\\d{8}$/.test(data.subarray(11,19).toString('ascii'))) :
                     trial==='clock' ? (data.length===12 && data.subarray(1,4).equals(Buffer.from('240008','hex')) &&
                     Math.abs(data.readUInt32BE(4)-data.readUInt32BE(8))<=14*3600) :
                     (trial===true && data.length===9 && data.subarray(1,8).equals(Buffer.from('04000513040001','hex')) && data[8]<=3))) :

@@ -180,6 +180,27 @@ function encodeMfr7000RemoteTrial({ieeeAddr,value}) {
     const sequence=seq=(seq+1)&127;
     return Buffer.concat([Buffer.from([sequence]),controlClear(value)]);
 }
+// Only ephemeral, locally generated authorization trial records are passed here.
+// No production credential storage, no caller-supplied MQTT secret.
+const MFR7000_AUTH_TRIAL_SECONDS=1800;
+function trialCode(code) {
+    if(typeof code!=='string'||!/^\d{8}$/.test(code))fail('invalid authorization trial record');
+    return Buffer.from(code,'ascii');
+}
+function encodeMfr7000AuthorizationTrial({ieeeAddr,code,start,end}) {
+    if(!normalizedIeee(ieeeAddr)||!Number.isInteger(start)||!Number.isInteger(end)||
+        start<1577836800||end>4102444800||end-start!==MFR7000_AUTH_TRIAL_SECONDS)
+        fail('invalid authorization trial validity');
+    const body=Buffer.alloc(21);
+    body.set([1,0,1]);body.writeUInt32BE(start,3);body.writeUInt32BE(end,7);
+    body.writeUInt16BE(0xffff,11);trialCode(code).copy(body,13);
+    return Buffer.concat([Buffer.from([seq=(seq+1)&127]),frame(0x30,0,body)]);
+}
+function encodeMfr7000AuthorizedControl({ieeeAddr,code,value}) {
+    if(!normalizedIeee(ieeeAddr)||![0,1].includes(value))fail('invalid authorized trial action');
+    const body=Buffer.concat([Buffer.from([value,0,1]),trialCode(code),Buffer.from([0,1])]);
+    return Buffer.concat([Buffer.from([seq=(seq+1)&127]),frame(0x31,0,body)]);
+}
 // Manual, explicitly zoned time sync; construct at actual queue submission.
 function encodeMfr7000ClockTrial({ieeeAddr,timeZone,nowMs=Date.now()}) {
     if (!normalizedIeee(ieeeAddr)) fail('invalid MFR 7000 clock trial target');
@@ -462,4 +483,4 @@ const codec = {
     remoteControl: ({value,ieeeAddr,modelId}) => encrypt({ieeeAddr,modelId,clear:controlClear(value)}),
 };
 
-export {codec, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};
+export {codec, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};

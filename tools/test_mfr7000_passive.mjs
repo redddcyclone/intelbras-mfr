@@ -4,7 +4,7 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {codec,encodeMfr7000Volume,encodeMfr7000RemoteTrial,encodeMfr7000ClockTrial} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
+import {codec,encodeMfr7000Volume,encodeMfr7000RemoteTrial,encodeMfr7000ClockTrial,encodeMfr7000AuthorizationTrial,encodeMfr7000AuthorizedControl} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
 import MFR from '../zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs';
 
 // Public issue #4, pedroprio: exact 78 non-heartbeat samples (no IEEE, PINs or keys).
@@ -860,4 +860,49 @@ test('clock trial rejects stale MQTT and invalid zones, observes UTC without cla
     assert.ok(reports.every(x=>x.application_confirmed===false));
     await assert.rejects(f.packet('mfr7000ClockTrial',args),/wait 45 seconds/);
     assert.equal(f.adapter.frames.length,1);
+});
+
+// Synthetic in-memory credentials; never real hardware, network or owner secrets.
+test('authorization trial isolates two generated records, requires registration evidence and does not expose codes',async t=>{
+    const f=await fixture(t);
+    const args={ieeeAddr,networkAddress};
+    const send=(action,flags)=>f.packet('mfr7000AuthorizationTrial',{...args,action},flags);
+    await assert.rejects(send('REGISTER_A'),/requires enabled option/);
+    f.entity.options.mfr7000_authorization_trial=true;
+    await assert.rejects(send('REGISTER_A',{cmd:'publish',retain:true,dup:false}));
+    await assert.rejects(send('REGISTER_B'),/register and validate A/);
+    await assert.rejects(send('UNLOCK_A'),/unexpired locally registered/);
+    assert.equal(f.adapter.frames.length,0);
+    const register=async slot=>{
+        await send('REGISTER_'+slot);
+        const [type,destination,frame,tag,data]=f.adapter.frames.at(-1);
+        assert.equal(data.length,29);
+        assert.equal(data.subarray(1,11).toString('hex'),'04001930000015010001');
+        assert.equal(data.readUInt32BE(15)-data.readUInt32BE(11),1800);
+        assert.equal(frame.options&0x40,0x40);
+        const code=data.subarray(21).toString('ascii');
+        assert.match(code,/^\d{8}$/);
+        f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+        f.rx((slot==='A'?'51':'52')+'05000730000003000001');
+        f.ext.mfr7000AuthorizationAttempt.at-=46000; // simulate elapsed guard
+        return code;
+    };
+    const a=await register('A');
+    await send('UNLOCK_A');
+    assert.equal(f.adapter.frames.at(-1)[4].subarray(11,19).toString('ascii'),a);
+    f.ext.mfr7000AuthorizationAttempt.at-=46000;
+    const b=await register('B');
+    assert.notEqual(a,b);
+    for(const [slot,code] of [['A',a],['B',b]]){
+        await send('LOCK_'+slot);
+        assert.equal(f.adapter.frames.at(-1)[4].subarray(11,19).toString('ascii'),code);
+        f.ext.mfr7000AuthorizationAttempt.at-=46000;
+    }
+    await assert.rejects(send('REGISTER_A'),/already attempted/);
+    const record=f.ext.mfr7000AuthorizationRecords.get('A');
+    record.end=0;
+    await assert.rejects(send('UNLOCK_A'),/unexpired/);
+    const logs=JSON.stringify(f.pub);
+    assert.ok(!logs.includes(a)&&!logs.includes(b));
+    assert.equal(f.adapter.frames.length,5);
 });
