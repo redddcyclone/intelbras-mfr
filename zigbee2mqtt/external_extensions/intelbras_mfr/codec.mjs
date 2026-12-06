@@ -173,6 +173,13 @@ function encodeMfr7000Volume({ieeeAddr,volume,mode}) {
     const sequence=seq=(seq+1)&127;
     return Buffer.concat([Buffer.from([sequence]),frame(0x13,4,Buffer.from([volume]))]);
 }
+// Fixed remote-control trial only. Never accepts a caller-supplied credential
+// or registers one. No automatic fallback on refusal.
+function encodeMfr7000RemoteTrial({ieeeAddr,value}) {
+    if (!normalizedIeee(ieeeAddr) || ![0,1].includes(value)) fail('invalid MFR 7000 remote trial');
+    const sequence=seq=(seq+1)&127;
+    return Buffer.concat([Buffer.from([sequence]),controlClear(value)]);
+}
 function volumeClear(v) {
     if (!Number.isInteger(v) || v < 0 || v > 5) throw new RangeError('volume 0..5');
     return frame(0xd3,4,Buffer.from([v]));
@@ -255,8 +262,12 @@ function decodeMfr7000(data) {
         if([0x18,0x19,0x1a].includes(type)&&aux===0&&n===7&&[0,0x20].includes(v[0])&&v.readUInt16BE(2)===1){
             result.events.push({event:'temporary_pin_observation',opcode:type,reference:v.readUInt16BE(0),slot_ref:v.readUInt16BE(4),status:v[6]});return ok();
         }
-        if([0x30,0x31].includes(type)&&aux===0&&n===3&&v[1]===0&&v[2]===1){
+        if(type===0x30&&aux===0&&n===3&&v[1]===0&&v[2]===1){
             result.events.push({event:'remote_reply_observation',opcode:type,status:v[0]});return ok();
+        }
+        if(type===0x31&&aux===0&&n===3){
+            result.events.push({event:'remote_reply_observation',opcode:type,status:v[0],detail_bytes:[v[1],v[2]],
+                known_success_shape:v.equals(Buffer.from([0,0,1]))});return ok();
         }
         return reject('mfr7000_unverified_type');
     }
@@ -445,4 +456,4 @@ const codec = {
     remoteControl: ({value,ieeeAddr,modelId}) => encrypt({ieeeAddr,modelId,clear:controlClear(value)}),
 };
 
-export {codec, encodeMfr7000Volume, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};
+export {codec, encodeMfr7000Volume, encodeMfr7000RemoteTrial, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};

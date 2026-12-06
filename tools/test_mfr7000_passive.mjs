@@ -4,7 +4,7 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {codec,encodeMfr7000Volume} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
+import {codec,encodeMfr7000Volume,encodeMfr7000RemoteTrial} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
 import MFR from '../zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs';
 
 // Public issue #4, pedroprio: exact 78 non-heartbeat samples (no IEEE, PINs or keys).
@@ -137,7 +137,8 @@ async function fixture(t){
     const adapter=new EmberAdapter(),dev={ieeeAddr,networkAddress,modelID:modelId,manufacturerName:'REXENSE'};
     const entity={options:{mfr_basic_controls:true}},client=new EventEmitter(),pub=[],native=[];
     const controller={adapter,getDevices:()=>[dev],getDeviceByIeeeAddr:a=>a===ieeeAddr?dev:null};
-    const mqtt={client,onMessage(){},publish(topic,payload,options){pub.push({topic,data:JSON.parse(payload),options})},isConnected:()=>true};
+    let lastRequest;
+    const mqtt={client,onMessage(_topic,payload){const {method,args}=JSON.parse(payload.toString());lastRequest=ext.bridge[method](args);},publish(topic,payload,options){pub.push({topic,data:JSON.parse(payload),options})},isConnected:()=>true};
     client.on('message',mqtt.onMessage);
     const ext=new MFR({zhController:controller,resolveEntity:()=>entity},mqtt,null,(_e,p)=>native.push(p),null,null,null,null,
         {get:()=>({mqtt:{base_topic:'trial'}})},{debug(){},info(){},warn(){}});
@@ -147,7 +148,11 @@ async function fixture(t){
     await ext.start();
     const frame={profileId:0,clusterId:0xfa0,sourceEndpoint:0,destinationEndpoint:0,options:0};
     const rx=(hex,overrides={},sender=networkAddress)=>adapter.ezsp.emit('zdoResponse',{...frame,...overrides},sender,Buffer.from(hex,'hex'));
-    return {ext,adapter,rx,pub,native,dev,entity};
+    const packet=(method,args,flags={cmd:'publish',retain:false,dup:false})=>{
+        client.emit('message','trial/lock/set',Buffer.from(JSON.stringify({method,args})),flags);
+        return lastRequest;
+    };
+    return {ext,adapter,rx,pub,native,dev,entity,packet};
 }
 test('real extension + Ember callback: 78 frames, heartbeat, dedup, no radio TX or false alarm/battery/RTC',async t=>{
     const f=await fixture(t);
@@ -748,3 +753,51 @@ test('MFR 7000 exact four volume levels; old AES probe and out-of-range values r
     for(const volume of [-1,4,5,1.5,'1'])assert.throws(()=>encodeMfr7000Volume({ieeeAddr,volume,mode:'plaintext'}));
     assert.throws(()=>encodeMfr7000Volume({ieeeAddr,volume:1,mode:'aes_cbc'}));
 });
+
+test('MFR 7000 remote trial requires fresh MQTT, explicit option, exact target and valid action',async t=>{
+    const f=await fixture(t);
+    const args={ieeeAddr,networkAddress,value:0};
+    await assert.rejects(f.packet('mfr7000RemoteTrial',args),/requires enabled option/);
+    f.entity.options.mfr7000_remote_trial=true;
+    await assert.rejects(f.ext.bridge.mfr7000RemoteTrial(args),/fresh non-retained MQTT/);
+    for(const flags of [{cmd:'publish',retain:true,dup:false},{cmd:'publish',retain:false,dup:true},{cmd:'publish',retain:false}]){
+        await assert.rejects(f.packet('mfr7000RemoteTrial',args,flags),/fresh non-retained MQTT/);
+    }
+    for(const changes of [{value:2},{value:'0'},{networkAddress:networkAddress+1},{ieeeAddr:'0x0000000000000000'}])
+        await assert.rejects(f.packet('mfr7000RemoteTrial',{...args,...changes}));
+    assert.equal(f.adapter.frames.length,0);
+});
+for(const value of [0,1]){
+    test('explicit remote trial '+value+' sends one fixed frame and keeps confirmation distinct',async t=>{
+        const f=await fixture(t);
+        f.entity.options.mfr7000_remote_trial=true;
+        f.entity.options.mfr7000_volume_trial=true;
+        const args={ieeeAddr,networkAddress,value};
+        assert.deepEqual(await f.packet('mfr7000RemoteTrial',args),{transportAccepted:true,applicationConfirmed:false});
+        assert.equal(f.adapter.frames.length,1);
+        const [type,destination,frame,tag,data]=f.adapter.frames[0];
+        assert.equal(data.length,21);
+        assert.deepEqual(data,Buffer.concat([data.subarray(0,1),encodeMfr7000RemoteTrial(args).subarray(1)]));
+        assert.equal(frame.profileId,0);assert.equal(frame.clusterId,0xfa0);
+        assert.equal(frame.sourceEndpoint,0);assert.equal(frame.destinationEndpoint,0);
+        assert.equal(frame.options&0x40,0x40);assert.equal(destination,networkAddress);
+        assert.equal(f.native.length,0);
+        f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+        f.rx('4405000730000003000001'); // other opcode is not a 31 reply
+        f.rx('4505000731000003030001');
+        f.rx('4605000731000003000001');
+        f.rx('4723000a0000000000080100010'+value);
+        await f.ext.nativePublishTail;
+        const reports=f.pub.filter(x=>x.topic==='intelbras_mfr/mfr7000_remote_trial').map(x=>x.data);
+        assert.deepEqual(reports.map(x=>x.event),['submitting','transport_accepted','delivery_callback','remote_reply_observed','remote_reply_observed','actuator_state_observed']);
+        assert.equal(reports[3].known_success_shape,false);
+        assert.equal(reports[4].known_success_shape,true);
+        assert.equal(reports[5].matches_request,true);
+        assert.ok(reports.every(x=>x.application_confirmed===false));
+        assert.equal(f.native.at(-1).mfr_lock_state,value===1?'unlocked':'locked');
+        await assert.rejects(f.packet('mfr7000RemoteTrial',{...args,value:1-value}),/wait 45 seconds/);
+        await assert.rejects(f.ext.bridge.mfr7000VolumeTrial({ieeeAddr,networkAddress,mode:'plaintext',volume:1}),/wait 45 seconds/);
+        await assert.rejects(f.ext.bridge.remoteUnlock({ieeeAddr,networkAddress}),/receive-only/);
+        assert.equal(f.adapter.frames.length,1);
+    });
+}
