@@ -273,14 +273,13 @@ function publicName(expose, name) {
 // Explicit model-specific probe. No automatic transport fallback and no other writes.
 const mfr7000VolumeModes=Object.freeze({
     mfr7000_volume_plaintext:'plaintext',
-    mfr7000_volume_aes_cbc:'aes_cbc',
 });
-const mfr7000VolumeLevels=Object.freeze(['0','1','2','3','4','5']);
+const mfr7000VolumeLevels=Object.freeze(['0','1','2','3']);
 const mfr7000VolumeTrial={key:Object.keys(mfr7000VolumeModes),convertSet:async(_entity,key,value,meta)=>{
     if(value==null||value==='')return;
     if(meta?.options?.mfr7000_volume_trial!==true)throw Error('MFR: volume trial disabled');
     if(!Object.hasOwn(mfr7000VolumeModes,key)||!mfr7000VolumeLevels.includes(value))
-        throw Error('MFR: select an explicit trial control and volume 0..5');
+        throw Error('MFR: select the plaintext trial control and volume 0..3');
     const result=await getBridge().mfr7000VolumeTrial({...assertTarget(meta),mode:mfr7000VolumeModes[key],volume:Number(value)});
     if(result?.transportAccepted!==true)throw Error('MFR: trial not accepted locally');
     // SET-only action: never echo the requested value as observed device state.
@@ -314,16 +313,13 @@ function definition(modelID, model) {
                 .withDescription('Last reported lock position; does not indicate whether the door is open or closed.'), 'lock_state')]),
             e.battery().withLabel('Battery')
                 .withDescription('Last reported battery percentage.'),
-            publicName(e.numeric('mfr_volume_reported', !trial && options?.mfr_basic_controls === true ? ea.STATE_SET : ea.STATE).withValueMin(0).withValueMax(5).withValueStep(1)
+            publicName(e.numeric('mfr_volume_reported', !trial && options?.mfr_basic_controls === true ? ea.STATE_SET : ea.STATE).withValueMin(0).withValueMax(trial ? 3 : 5).withValueStep(1)
                 .withLabel('Volume')
-                .withDescription(trial ? 'Last observed experimental volume report (0–5).' : 'Last confirmed sound volume (0–5).'), 'volume'),
+                .withDescription(trial ? 'Last observed experimental volume report (0–3).' : 'Last confirmed sound volume (0–5).'), 'volume'),
             ...(trial && options?.mfr7000_volume_trial===true ? [
                 publicName(e.enum('mfr7000_volume_plaintext',ea.SET,[...mfr7000VolumeLevels])
                     .withLabel('Test volume (plaintext)')
                     .withDescription('Send one plaintext volume probe; wait at least 45 seconds before another.'),'test_volume_plaintext'),
-                publicName(e.enum('mfr7000_volume_aes_cbc',ea.SET,[...mfr7000VolumeLevels])
-                    .withLabel('Test volume (AES-CBC)')
-                    .withDescription('Send one encrypted volume probe; wait at least 45 seconds before another.'),'test_volume_aes_cbc'),
             ] : []),
             publicName(e.enum('mfr_last_access_method', ea.STATE, trial ? ['inside','fingerprint','pin','rfid'] : ['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'])
                 .withLabel('Last access method')

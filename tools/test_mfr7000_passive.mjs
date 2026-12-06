@@ -116,7 +116,7 @@ test('malformed length, trailer, aux, unverified fields and other model plaintex
     for(const hex of ['432400','43240001','4324000100','6b23000a00000000000801000101'+'00'.repeat(9),
         '6b23000a00000000000801000201','6b23000a00000000000802000101','6b23000a01000000000801000101',
         '6b23000a00000000000801000102','6d0500052f04000102','1c0500050904000103','1c0500050904000104',
-        '6e0500080a02000400000065','6e0500080a02000300000064','00050005d300000103','00050005d304000106','00050005d304000203']){
+        '6e0500080a02000400000065','6e0500080a02000300000064','00050005d300000103','00050005d304000106','00050005d304000203','00050005d304000103','000500051304000104']){
         assert.equal(decode(hex).decoded,null,hex);
     }
     for(const model of ['4UYLTLTE','gfj5esbz','w1ulysrx'])assert.equal(decode(samples[0],model).decoded,null);
@@ -189,7 +189,7 @@ test('even stale enabled native option and explicit arm/direct transport cannot 
 });
 
 // TX probes are synthetic, use the exact fixed volume encoder, and never actuate locks.
-for(const mode of ['plaintext','aes_cbc']) {
+for(const mode of ['plaintext']) {
     test('explicit '+mode+' volume probe sends once and observes separate delivery/echo',async t=>{
         const f=await fixture(t);
         f.entity.options.mfr7000_volume_trial=true;
@@ -201,11 +201,13 @@ for(const mode of ['plaintext','aes_cbc']) {
         assert.equal(type,0);assert.equal(destination,networkAddress);
         assert.equal(frame.sourceEndpoint,0);assert.equal(frame.destinationEndpoint,0);
         assert.equal(frame.profileId,0);assert.equal(frame.clusterId,0xfa0);
-        assert.ok(tag>=128&&tag<=255);assert.equal(data.length,mode==='plaintext'?9:17);
-        if(mode==='plaintext')assert.equal(data.subarray(1).toString('hex'),'040005d304000103');
+        assert.ok(tag>=128&&tag<=255);assert.equal(data.length,9);
+        assert.equal(data.subarray(1).toString('hex'),'0400051304000103');
+        assert.equal(frame.options&0x0040,0x0040);
         assert.equal(f.native.length,0);
         f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
-        f.rx('44050005d304000103');
+        f.rx('44050005d304000103'); // obsolete opcode must not count as an echo
+        f.rx('450500051304000103');
         await f.ext.nativePublishTail;
         const reports=f.pub.filter(x=>x.topic==='intelbras_mfr/mfr7000_volume_trial').map(x=>x.data);
         assert.deepEqual(reports.map(x=>x.event),['submitting','transport_accepted','delivery_callback','volume_echo_observed']);
@@ -221,7 +223,7 @@ test('invalid mode or volume, wrong target, and disabled option never submit',as
     const f=await fixture(t);
     const args={ieeeAddr,networkAddress,mode:'plaintext',volume:3};
     f.entity.options.mfr7000_volume_trial=true;
-    for(const changes of [{mode:'auto'},{volume:6},{networkAddress:networkAddress+1},{ieeeAddr:'0x0000000000000000'}])
+    for(const changes of [{mode:'auto'},{mode:'aes_cbc'},{volume:4},{volume:6},{networkAddress:networkAddress+1},{ieeeAddr:'0x0000000000000000'}])
         await assert.rejects(f.ext.bridge.mfr7000VolumeTrial({...args,...changes}));
     f.entity.options.mfr7000_volume_trial=false;
     await assert.rejects(f.ext.bridge.mfr7000VolumeTrial(args));
@@ -230,7 +232,7 @@ test('invalid mode or volume, wrong target, and disabled option never submit',as
 
 // Test the real converter's dispatch and expose definitions without installing Z2M.
 // The dependency stub checks declared metadata, not the physical frontend rendering.
-test('volume trial exposes two SET-only controls exclusively when opted in',async()=>{
+test('volume trial exposes one SET-only control exclusively when opted in',async()=>{
     const source=await readFile(new URL('../zigbee2mqtt/external_converters/intelbras_mfr.mjs',import.meta.url),'utf8');
     const importLine="import {presets as e, access as ea} from 'zigbee-herdsman-converters/lib/exposes';";
     assert.ok(source.includes(importLine));
@@ -246,13 +248,14 @@ const e=new Proxy({}, {get:(_target,type)=>(property,access,values)=>{
     const {default:defs}=await import('data:text/javascript;base64,'+Buffer.from(source.replace(importLine,mock)).toString('base64'));
     const mfr=defs.find(d=>d.fingerprint[0].modelID==='LC0001');
     const enabled={mfr7000_volume_trial:true};
-    const props=['mfr7000_volume_plaintext','mfr7000_volume_aes_cbc'];
+    const props=['mfr7000_volume_plaintext'];
+    assert.ok(mfr.exposes(null,enabled).every(x=>x.property!=='mfr7000_volume_aes_cbc'));
     assert.ok(mfr.exposes(null,{}).every(x=>!props.includes(x.property)));
     const controls=mfr.exposes(null,enabled).filter(x=>props.includes(x.property));
     assert.deepEqual(controls.map(x=>x.property),props);
     for(const control of controls){
         assert.equal(control.access,2);
-        assert.deepEqual(control.values,['0','1','2','3','4','5']);
+        assert.deepEqual(control.values,['0','1','2','3']);
     }
     const previous=globalThis.__INTELBRAS_MFR_APS_BRIDGE__;
     const calls=[];
@@ -261,11 +264,11 @@ const e=new Proxy({}, {get:(_target,type)=>(property,access,values)=>{
         const converter=mfr.toZigbee.find(x=>x.key.includes(props[0]));
         const meta={device:{ieeeAddr,networkAddress},options:enabled};
         assert.equal(await converter.convertSet(null,props[0],'3',meta),undefined);
-        assert.equal(await converter.convertSet(null,props[1],'2',meta),undefined);
-        assert.deepEqual(calls.map(x=>[x.mode,x.volume]),[['plaintext',3],['aes_cbc',2]]);
-        await assert.rejects(converter.convertSet(null,props[0],'6',meta));
-        await assert.rejects(converter.convertSet(null,props[1],'2',{...meta,options:{}}));
-        assert.equal(calls.length,2);
+        await assert.rejects(converter.convertSet(null,'mfr7000_volume_aes_cbc','2',meta));
+        assert.deepEqual(calls.map(x=>[x.mode,x.volume]),[['plaintext',3]]);
+        await assert.rejects(converter.convertSet(null,props[0],'4',meta));
+        await assert.rejects(converter.convertSet(null,props[0],'2',{...meta,options:{}}));
+        assert.equal(calls.length,1);
         for(const other of defs.filter(x=>x!==mfr)){
             assert.ok(other.exposes(null,enabled).every(x=>!props.includes(x.property)));
         }
@@ -733,6 +736,15 @@ test('UTC timestamps and administrative replies do not imply confirmed operation
     assert.equal(r.events[0].event,'access_candidate');
     assert.equal(decode('7f05000d37000009020001000500020100').decoded.events[0].status,0);
     assert.equal(decode('7cc1000100').decoded.events[0].event,'dynamic_pin_observation');
-    assert.equal(decode('440500051304000103').decoded.events[0].event,'volume_candidate');
+    assert.equal(decode('440500051304000103').decoded.events[0].event,'volume_report');
     assert.equal(decode('440500051304000104').decoded,null);
+});
+
+test('MFR 7000 exact four volume levels; old AES probe and out-of-range values rejected',()=>{
+    for(const volume of [0,1,2,3]){
+        const data=encodeMfr7000Volume({ieeeAddr,volume,mode:'plaintext'});
+        assert.equal(data.subarray(1).toString('hex'),'040005130400010'+volume);
+    }
+    for(const volume of [-1,4,5,1.5,'1'])assert.throws(()=>encodeMfr7000Volume({ieeeAddr,volume,mode:'plaintext'}));
+    assert.throws(()=>encodeMfr7000Volume({ieeeAddr,volume:1,mode:'aes_cbc'}));
 });

@@ -116,15 +116,17 @@ export class EmberTransport {
     async sendMfr7000Volume({destination,transactionId,ieeeAddr,volume,mode}) {
         if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 volume trial requires selected LC0001');
         const data=encodeMfr7000Volume({ieeeAddr,volume,mode});
-        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:false,trial:true});
+        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:true});
     }
 
     async #submit({destination,sourceEndpoint,transactionId,data,requestAck,trial}) {
         if (!this.running || !this.isLive() || !validNwk(destination) || !this.acceptsSource(destination) ||
             !Number.isSafeInteger(transactionId) ||
-            !((sourceEndpoint === 0 && !requestAck && (validPayload(data) || (trial && data.length===9))) ||
-              (sourceEndpoint === 1 && requestAck && Buffer.isBuffer(data) && data.length === 5 &&
-                data[0] === 0x18 && data[2] === 0x0b && data[3] === 0 && data[4] === 0))) {
+            !(trial ? (sourceEndpoint===0 && requestAck && Buffer.isBuffer(data) && data.length===9 &&
+                data.subarray(1,8).equals(Buffer.from('04000513040001','hex')) && data[8]<=3) :
+                ((sourceEndpoint === 0 && !requestAck && validPayload(data)) ||
+                 (sourceEndpoint === 1 && requestAck && Buffer.isBuffer(data) && data.length === 5 &&
+                  data[0] === 0x18 && data[2] === 0x0b && data[3] === 0 && data[4] === 0)))) {
             fail('invalid Ember frame or inactive target');
         }
         this.checkReady();

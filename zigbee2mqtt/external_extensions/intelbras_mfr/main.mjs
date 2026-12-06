@@ -638,8 +638,8 @@ export default class IntelbrasMFRAPS {
 
     async mfr7000VolumeTrial({ieeeAddr,networkAddress,volume,mode}={}) {
         this.mfr7000TrialTarget(ieeeAddr,networkAddress);
-        if (!Number.isInteger(volume)||volume<0||volume>5||!['plaintext','aes_cbc'].includes(mode))
-            fail('MFR 7000 trial requires explicit mode and integer volume 0..5');
+        if (!Number.isInteger(volume)||volume<0||volume>3||mode!=='plaintext')
+            fail('MFR 7000 trial requires plaintext and integer volume 0..3');
         if(this.mfr7000VolumeInFlight || (this.mfr7000VolumeAttempt && Date.now()-this.mfr7000VolumeAttempt.at<45000))
             fail('MFR 7000 trial: wait 45 seconds between individual probes');
         const deadline=Date.now()+15000;
@@ -1089,7 +1089,7 @@ export default class IntelbrasMFRAPS {
         const trial=this.mfr7000VolumeAttempt;
         if(sourceEndpoint===0 && trial?.transactionId===transactionId && this.targetIeee===trial.ieeeAddr &&
             this.selectedLockModelId==='LC0001' && this.acceptsSource(trial.networkAddress)) {
-            this.mfr7000TrialReport(trial,'delivery_callback',{outcome,detail});
+            this.mfr7000TrialReport(trial,'delivery_callback',{outcome,detail,aps_ack_requested:true});
             return;
         }
         // Confirm for our ZCL Default Response on EP1. This is transport

@@ -19,12 +19,12 @@ function frame(type, aux, body) {
     body.copy(b, 7);
     return b;
 }
-function encrypt({ieeeAddr, modelId, clear, sequence, mfr7000VolumeTrial=false}) {
+function encrypt({ieeeAddr, modelId, clear, sequence}) {
     if (typeof ieeeAddr !== 'string' || !normalizedIeee(ieeeAddr)) {
         throw new Error('Unexpected lock IEEE');
     }
     if (!MFR_MODELS.has(modelId)) throw new Error('Unexpected lock Model ID');
-    if (modelId === 'LC0001' && (!mfr7000VolumeTrial || clear.length!==8 || !clear.equals(volumeClear(clear[7])))) fail('MFR 7000 generic codec is receive-only');
+    if (modelId === 'LC0001') fail('MFR 7000 generic codec is receive-only');
     const macLE = Buffer.from(ieeeAddr.slice(2), 'hex').reverse();
     const key = createHash('sha256').update(macLE).digest();
     const iv = createHash('sha256').update(Buffer.from(modelId,'ascii')).digest().subarray(0,16);
@@ -168,11 +168,10 @@ function controlClear(value) {
 }
 // Only this fixed-operation encoder is exported for the volume trial. No arbitrary TX input.
 function encodeMfr7000Volume({ieeeAddr,volume,mode}) {
-    if (!normalizedIeee(ieeeAddr) || !['plaintext','aes_cbc'].includes(mode)) fail('invalid MFR 7000 volume trial');
-    const clear=volumeClear(volume);
+    if (!normalizedIeee(ieeeAddr) || mode!=='plaintext' || !Number.isInteger(volume) || volume<0 || volume>3)
+        fail('invalid MFR 7000 volume trial: plaintext and integer 0..3 only');
     const sequence=seq=(seq+1)&127;
-    return mode==='plaintext' ? Buffer.concat([Buffer.from([sequence]),clear]) :
-        encrypt({ieeeAddr,modelId:'LC0001',clear,sequence,mfr7000VolumeTrial:true});
+    return Buffer.concat([Buffer.from([sequence]),frame(0x13,4,Buffer.from([volume]))]);
 }
 function volumeClear(v) {
     if (!Number.isInteger(v) || v < 0 || v > 5) throw new RangeError('volume 0..5');
@@ -234,9 +233,6 @@ function decodeMfr7000(data) {
         if(type===0x2f&&aux===4&&n===1&&[0,1].includes(v[0])){
             result.events.push({event:'lock_state',lock_source:'state2f',lock_state:v[0]?'locked':'unlocked',lock_state_raw:v[0]});return ok();
         }
-        if(type===0xd3&&aux===4&&n===1&&v[0]<=5){
-            result.volumeReported=v[0];result.events.push({event:'volume_report',volume:v[0]});return ok();
-        }
         if(type===0x39&&aux===1&&n===1&&[0,1].includes(v[0])){
             result.events.push({event:'state_correlation',value:v[0]});return ok();
         }
@@ -247,7 +243,7 @@ function decodeMfr7000(data) {
             result.events.push({event:({0:'incorrect_fingerprint',1:'incorrect_pin',2:'incorrect_rfid'})[v[0]],code:v[0]});return ok();
         }
         if(type===0x13&&aux===4&&n===1&&v[0]<=3){
-            result.events.push({event:'volume_candidate',volume:v[0]});return ok();
+            result.volumeReported=v[0];result.events.push({event:'volume_report',volume:v[0]});return ok();
         }
         if(type===0x36&&aux===0&&n===9&&[1,2,3].includes(v[0])&&[0,0xfc,0xfd,0xfe,0xff].includes(v[1])&&v[2]===1){
             result.events.push({event:'enrollment_observation',kind:v[0],stage:v[1],group_ref:v.readUInt16BE(3),slot_ref:v.readUInt16BE(5),progress:v[7],detail:v[8]});return ok();
