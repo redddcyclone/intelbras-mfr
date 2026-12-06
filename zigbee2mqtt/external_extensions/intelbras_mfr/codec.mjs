@@ -183,9 +183,9 @@ function volumeClear(v) {
  * The caller never treats the presence of a reply as successful enrollment.
  */
 /* Publish structured metadata only. Structural validation is not cryptographic authentication or proof of application success. */
-// LC0001 phase 1: explicit model-specific, receive-only grammar from issue #4.
-// No CBC fallback, no extrapolation to unobserved administrative or alarm fields.
-// References are opaque observations, not canonical credential IDs.
+// LC0001: explicit model-specific receive-only grammar from issue #4, sessions A-D.
+// Administrative replies are observations only, not registry confirmation.
+// References remain opaque until correlated with a validated operation.
 function decodeMfr7000(data) {
     const reject=reason=>({decoded:null,reason});
     if (!Buffer.isBuffer(data) || data.length<4 || data.length>128)
@@ -199,11 +199,12 @@ function decodeMfr7000(data) {
     if (format===0x24 && length===0) {
         result.events.push({event:'heartbeat'});return ok();
     }
-    // All observed RX23 frames had a five-zero-byte prefix and exactly one TLV.
-    // Do not invent a clock interpretation or silently accept new layouts.
+    // Issue #4 A-D: reserved zero followed by UTC epoch, or all zeros when unsynced.
     if (format===0x23) {
-        if (length<9 || !body.subarray(0,5).equals(Buffer.alloc(5)))
-            return reject('mfr7000_rx23_prefix');
+        if (length<9 || body[0]!==0) return reject('mfr7000_rx23_prefix');
+        const epoch=body.readUInt32BE(1);
+        if(epoch!==0 && (epoch<1577836800 || epoch>4102444800)) return reject('mfr7000_rx23_prefix');
+        result.clockUtcSeconds=epoch||null;
         const dp=body[5], aux=body[6], n=body.readUInt16BE(7), v=body.subarray(9);
         if(n!==v.length) return reject('mfr7000_tlv_length_mismatch');
         result.bodyLength=length-5;
@@ -216,6 +217,13 @@ function decodeMfr7000(data) {
         if(dp===8 && aux===1 && n===1 && [0,1].includes(v[0])){
             result.events.push({event:'lock_state',lock_source:'dp08',lock_state:v[0]?'unlocked':'locked',lock_state_raw:v[0]});
             return ok();
+        }
+        if([3,4,0x29].includes(dp) && aux===2 && n===4){
+            result.events.push({event:'access_candidate',method:({3:'temporary_pin',4:'dynamic_pin',0x29:'remote'})[dp],access_ref_be32:v.readUInt32BE(0)});
+            return ok();
+        }
+        if(dp===0x16&&aux===1&&n===1&&v[0]===1){
+            result.events.push({event:'auxiliary_dp16',value:v[0]});return ok();
         }
         return reject('mfr7000_unverified_dp');
     }
@@ -235,10 +243,29 @@ function decodeMfr7000(data) {
         if(type===0x0a&&aux===2&&n===4&&v.readUInt32BE(0)<=100){
             result.events.push({event:'battery_candidate',value:v.readUInt32BE(0)});return ok();
         }
-        if(type===0x09&&aux===4&&n===1&&v[0]===1){
-            result.events.push({event:'incorrect_pin',code:1});return ok();
+        if(type===0x09&&aux===4&&n===1&&[0,1,2].includes(v[0])){
+            result.events.push({event:({0:'incorrect_fingerprint',1:'incorrect_pin',2:'incorrect_rfid'})[v[0]],code:v[0]});return ok();
+        }
+        if(type===0x13&&aux===4&&n===1&&v[0]<=3){
+            result.events.push({event:'volume_candidate',volume:v[0]});return ok();
+        }
+        if(type===0x36&&aux===0&&n===9&&[1,2,3].includes(v[0])&&[0,0xfc,0xfd,0xfe,0xff].includes(v[1])&&v[2]===1){
+            result.events.push({event:'enrollment_observation',kind:v[0],stage:v[1],group_ref:v.readUInt16BE(3),slot_ref:v.readUInt16BE(5),progress:v[7],detail:v[8]});return ok();
+        }
+        if(type===0x37&&aux===0&&n===9&&[0,1,2,3].includes(v[0])&&v[1]===0&&v[2]===1&&
+            ((v[0]===0&&v.readUInt16BE(5)===999&&v[7]===0)||(v[0]!==0&&v[7]===1))&&[0,255].includes(v[8])){
+            result.events.push({event:'deletion_observation',kind:v[0],group_ref:v.readUInt16BE(3),slot_ref:v.readUInt16BE(5),status:v[8]});return ok();
+        }
+        if([0x18,0x19,0x1a].includes(type)&&aux===0&&n===7&&[0,0x20].includes(v[0])&&v.readUInt16BE(2)===1){
+            result.events.push({event:'temporary_pin_observation',opcode:type,reference:v.readUInt16BE(0),slot_ref:v.readUInt16BE(4),status:v[6]});return ok();
+        }
+        if([0x30,0x31].includes(type)&&aux===0&&n===3&&v[1]===0&&v[2]===1){
+            result.events.push({event:'remote_reply_observation',opcode:type,status:v[0]});return ok();
         }
         return reject('mfr7000_unverified_type');
+    }
+    if(format===0xc1&&length===1&&body[0]===0){
+        result.events.push({event:'dynamic_pin_observation',status:body[0]});return ok();
     }
     return reject('mfr7000_unverified_format');
 }
