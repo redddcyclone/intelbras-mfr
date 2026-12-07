@@ -1667,7 +1667,7 @@ async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     if ctx is None:
         return True
     if ctx.get("managed_runtime") is not None:
-        if not await hass.config_entries.async_unload_platforms(entry, ["lock", "sensor", "event"]):
+        if not await hass.config_entries.async_unload_platforms(entry, ["lock", "sensor", "event", "switch", "number"]):
             return False
         if ctx.get("remove_managed_services"):
             ctx["remove_managed_services"]()

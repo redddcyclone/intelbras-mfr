@@ -87,6 +87,19 @@ class SecurityAlerts:
             if self._state(COUNTER) not in (None, 'unavailable', 'unknown'):
                 await self._call('input_number', 'increment', {'entity_id': COUNTER})
 
+    async def incorrect_credential(self, ieee, method):
+        """LC0001 reports individual failures; no attribution or threshold inference."""
+        modality = {"fingerprint": "digital", "pin": "PIN", "rfid": "RFID"}.get(method)
+        if modality is None:
+            return
+        async with self._io:
+            if not self._valid(ieee) or self._state(PREF_FAILURES) != "on":
+                return
+            await self._notify("intelbras_mfr_falhas_acesso_" + method,
+                f'{model_name(self.router)} | {text(self.hass, "Tentativa de acesso incorreta")}',
+                text(self.hass, "Tentativa de acesso incorreta por {method}.").format(
+                    method=text(self.hass, modality)) + f'\n\n**{text(self.hass, "Horário")}:** {self._now()}')
+
     async def repeated_failures(self, ieee, record):
         async with self._io:
             if not self._valid(ieee):

@@ -44,7 +44,9 @@ class ManagedTelemetry:
         self.position_at = None
         self.volume_at = None
         self.seen_access = {}
+        self.seen_failures = {}
         self.data = {"router": router, "listeners": set(), "access_event_listeners": set(),
+                     "diagnostics": {}, "diagnostic_listeners": set(),
                      "telemetry": {}, "lock_state": None, "lock_state_source": None,
                      "lock_state_reported_at": None}
 
@@ -56,7 +58,17 @@ class ManagedTelemetry:
             except Exception:
                 logging.getLogger(__name__).warning("MFR: native listener failed")
 
+    def notify_diagnostics(self):
+        import logging
+        for listener in tuple(self.data["diagnostic_listeners"]):
+            try:
+                listener()
+            except Exception:
+                logging.getLogger(__name__).warning("MFR: diagnostic listener failed")
+
     def route_changed(self, *, inventory=False):
+        self.data["diagnostics"].clear()
+        self.notify_diagnostics()
         self.live_since = self.now_ms()
         self.position_at = None
         self.volume_at = None
@@ -143,6 +155,35 @@ class ManagedTelemetry:
                     listener(method)
                 except Exception:
                     logging.getLogger(__name__).warning("MFR: native access listener failed")
+            return method
+
+    def clock(self, payload):
+        from .diagnostics import managed_clock_observation
+        if self._timestamp(payload) is None:
+            return
+        record = managed_clock_observation(payload, self.data["diagnostics"].get("clock_observation"))
+        if record is not None:
+            self.data["diagnostics"]["clock_observation"] = record
+            self.notify_diagnostics()
+
+    def failure(self, payload):
+        """Individual wrong-credential observations, never a repeated-failure count."""
+        result = self._timestamp(payload)
+        fields = {"ieee_addr", "model_id", "observed_at", "event", "code"}
+        if result is None or set(payload) != fields or payload["model_id"] != "LC0001":
+            return None
+        method = {"incorrect_fingerprint": ("fingerprint", 0), "incorrect_pin": ("pin", 1),
+                  "incorrect_rfid": ("rfid", 2)}.get(payload["event"]) if isinstance(payload["event"], str) else None
+        if not method or type(payload["code"]) is not int or payload["code"] != method[1]:
+            return None
+        stamp, _ = result
+        now = self.now_ms()
+        self.seen_failures = {k:v for k,v in self.seen_failures.items() if now-v <= 32000}
+        key = (stamp, method[0])
+        if key in self.seen_failures or len(self.seen_failures) >= 256:
+            return None
+        self.seen_failures[key] = now
+        return method[0]
 
     def volume(self, payload):
         result = self._timestamp(payload)

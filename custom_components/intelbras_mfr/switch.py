@@ -8,12 +8,19 @@ SPECS = {'jammed': 'mdi:lock-alert', 'tamper': 'mdi:shield-home-outline', 'repea
 
 async def async_setup_entry(hass, entry, async_add_entities):
     ctx = hass.data[DOMAIN]
-    entities = [AlertPreferenceSwitch(ctx, entry.entry_id, key, icon) for key, icon in SPECS.items()]
+    managed = ctx.get("managed_runtime") is not None
+    entities = [AlertPreferenceSwitch(ctx, entry.entry_id, key, icon) for key, icon in SPECS.items()
+                if not managed or key in ("repeated_failures", "low_battery")]
     entities.append(AccessNotificationSwitch(ctx, entry.entry_id))
     async_add_entities(entities)
 
 
 class AlertPreferenceSwitch(PreferenceEntity, SwitchEntity):
+    def __init__(self, ctx, entry_id, key, icon):
+        super().__init__(ctx, entry_id, key, icon)
+        if ctx.get("managed_runtime") is not None and key == "repeated_failures":
+            self._attr_translation_key = "alert_incorrect_credential"
+
     @property
     def is_on(self):
         return self.value

@@ -68,6 +68,7 @@ class ManagedCredentialRuntime:
         self._pin_job = None
         self.controls = ManagedControls()
         self.native = ManagedTelemetry(router, lambda: self._now())
+        self._alert_lock = asyncio.Lock()
         self._inventory_lock = asyncio.Lock()
         self._state_unsub = None
         self._state_topic = None
@@ -95,6 +96,8 @@ class ManagedCredentialRuntime:
                 (self.topic(_AUTH_STATUS), self._authorization_status),
                 (self.topic("events"), self._native_event),
                 (self.topic("volume_reported"), self._native_volume),
+                (self.topic("mfr7000_clock_trial"), self._native_clock),
+                (self.topic("mfr7000_observation"), self._native_failure),
             ):
                 self._unsubs.append(await self._subscribe(channel, handler, qos=1))
             self._started = True
@@ -114,9 +117,19 @@ class ManagedCredentialRuntime:
         self.native.notify()
         async with self._inventory_lock:
             self._remove_state_subscription()
+        async with self._alert_lock:
+            for key in ("alert_preferences", "notification_audit"):
+                component = self.native.data.get(key)
+                if component is not None:
+                    await component.close()
         # Drain any mutation already in progress before the entry can reload.
         async with self._lock:
             pass
+
+    def _reset_alert_baseline(self):
+        security = self.native.data.get("security")
+        if security is not None:
+            security.disconnected()
 
     def _remove_state_subscription(self):
         self._state_token = None
@@ -134,6 +147,7 @@ class ManagedCredentialRuntime:
             if before != self.router.transport_generation:
                 self.controls.invalidate()
                 self.native.route_changed(inventory=True)
+                self._reset_alert_baseline()
             self._invalidate_pin_route()
             topic = (f"{self.router.base_topic}/{self.router.friendly_name}"
                      if self.router.ready else None)
@@ -152,7 +166,18 @@ class ManagedCredentialRuntime:
                 try:
                     raw = message.payload
                     if isinstance(raw, str) and len(raw) <= 64000:
-                        self.native.snapshot(json.loads(raw, object_pairs_hook=_unique_object))
+                        payload = json.loads(raw, object_pairs_hook=_unique_object)
+                        self.native.snapshot(payload)
+                        # Native Z2M device snapshots, not proprietary battery candidates.
+                        # Retained snapshots never establish an alert baseline.
+                        from .telemetry import sanitize_telemetry
+                        battery = sanitize_telemetry(payload, model_id="LC0001").get("battery")
+                        if battery is not None and getattr(message, "retain", None) is False:
+                            async with self._alert_lock:
+                                security = self.native.data.get("security")
+                                if (not self._closed and self.native_available()
+                                        and self._state_token is token and security is not None):
+                                    await security.battery_reading(self.router.ieee, battery)
                 except (ValueError, TypeError, RecursionError):
                     return
 
@@ -167,6 +192,7 @@ class ManagedCredentialRuntime:
             if self.router.update_bridge_state(msg.payload):
                 self.controls.invalidate()
                 self.native.route_changed()
+                self._reset_alert_baseline()
             self._invalidate_pin_route()
 
     def broker_state(self, connected):
@@ -174,13 +200,22 @@ class ManagedCredentialRuntime:
             if self.router.update_broker_state(connected):
                 self.controls.invalidate()
                 self.native.route_changed()
+                self._reset_alert_baseline()
             self._invalidate_pin_route()
 
     async def _native_event(self, msg):
         if not self._started or self._closed:
             return
         try:
-            self.native.event(self._decode(msg, "events"))
+            payload = self._decode(msg, "events")
+            method = self.native.event(payload)
+            if method is not None:
+                generation = self.router.transport_generation
+                async with self._alert_lock:
+                    audit = self.native.data.get("notification_audit")
+                    if (self.native_available() and self.router.transport_generation == generation
+                            and audit is not None):
+                        await audit.managed_access(self.router.ieee, method, payload["observed_at"])
         except (ValueError, TypeError, KeyError, RecursionError):
             return
 
@@ -189,6 +224,30 @@ class ManagedCredentialRuntime:
             return
         try:
             self.native.volume(self._decode(msg, "volume_reported"))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return
+
+    async def _native_clock(self, msg):
+        if not self.native_available():
+            return
+        try:
+            require_reconciled(self.persistence.committed, self._now())
+            self.native.clock(self._decode(msg, "mfr7000_clock_trial"))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return
+
+    async def _native_failure(self, msg):
+        if not self.native_available():
+            return
+        try:
+            method = self.native.failure(self._decode(msg, "mfr7000_observation"))
+            generation = self.router.transport_generation
+            if method is not None:
+                async with self._alert_lock:
+                    security = self.native.data.get("security")
+                    if (self.native_available() and self.router.transport_generation == generation
+                            and security is not None):
+                        await security.incorrect_credential(self.router.ieee, method)
         except (ValueError, TypeError, KeyError, RecursionError):
             return
 
@@ -592,6 +651,8 @@ class ManagedCredentialRuntime:
             self._drop_pin_job()
             self._enrollment = None
             self.controls.invalidate()
+            self.native.data["diagnostics"].clear()
+            self.native.notify_diagnostics()
             return prepared
 
     async def verify_reset(self, user_id, *, ieee_addr, expected_generation, preparation_id, confirmation):
@@ -696,9 +757,9 @@ class ManagedCredentialRuntime:
 async def async_setup_managed_entry(hass, entry, cfg):
     """HA composition root for the managed model (admission remains gated).
 
-    Shared lock, telemetry and access platforms are composed here.
-    Model admission, alert preferences, durable access history and dashboard
-    adaptation remain separate release gates.
+    Shared lock, telemetry, clock diagnostic, access and supported preference
+    platforms are composed here. Model admission and durable access history
+    and dashboard adaptation remain separate release gates.
     """
     from homeassistant.components import mqtt
     from homeassistant.core import callback
@@ -738,6 +799,30 @@ async def async_setup_managed_entry(hass, entry, cfg):
         ctx = runtime.native.data
         ctx.update(entry_id=entry.entry_id, persistence=persistence, managed_runtime=runtime,
                    operator_user_ids=operator_ids(cfg.get("operator_user_ids")))
+        from .alert_preferences import AlertPreferences, VerifiedPreferenceStore, DEFAULTS as ALERT_DEFAULTS
+        from .notification_audit import NotificationAudit, valid_audit, DEFAULTS as AUDIT_DEFAULTS
+        from .security import SecurityAlerts
+        active = lambda: hass.data.get(DOMAIN) is ctx and not runtime._closed
+        alert_key = f"{DOMAIN}_alert_preferences"
+        audit_key = f"{DOMAIN}_notification_audit"
+        alert_store = VerifiedPreferenceStore(hass, Store(hass, 1, alert_key,
+                                              private=True, atomic_writes=True), alert_key)
+        audit_store = VerifiedPreferenceStore(hass, Store(hass, 1, audit_key,
+                                              private=True, atomic_writes=True), audit_key, valid_audit)
+        # Seed only a demonstrably fresh installation, never overwrite a missing
+        # file from an existing installation or replace corrupted preferences.
+        if fresh:
+            if await alert_store.async_load() is not None or await audit_store.async_load() is not None:
+                raise ValueError("Unexpected preference storage")
+            await alert_store.async_save(dict(ALERT_DEFAULTS))
+            await audit_store.async_save(dict(AUDIT_DEFAULTS))
+        preferences = AlertPreferences(hass, alert_store, active)
+        audit = NotificationAudit(hass, audit_store, active, router)
+        await preferences.load()
+        await audit.load()
+        security = SecurityAlerts(hass, router, active, preferences, entry_id=lambda: entry.entry_id)
+        security.audit = audit
+        ctx.update(alert_preferences=preferences, notification_audit=audit, security=security)
         @callback
         def on_broker_state(connected):
             runtime.broker_state(connected)
@@ -750,7 +835,7 @@ async def async_setup_managed_entry(hass, entry, cfg):
         from .managed_pin_websocket import register_pin_websocket
         register_pin_websocket(hass)
         platforms_started = True
-        await hass.config_entries.async_forward_entry_setups(entry, ["lock", "sensor", "event"])
+        await hass.config_entries.async_forward_entry_setups(entry, ["lock", "sensor", "event", "switch", "number"])
         entry.async_on_unload(remove_broker)
         async def reload_entry(hass, entry):
             await hass.config_entries.async_reload(entry.entry_id)
@@ -759,7 +844,7 @@ async def async_setup_managed_entry(hass, entry, cfg):
     except BaseException as ex:
         if platforms_started:
             try:
-                await hass.config_entries.async_unload_platforms(entry, ["lock", "sensor", "event"])
+                await hass.config_entries.async_unload_platforms(entry, ["lock", "sensor", "event", "switch", "number"])
             except Exception:
                 _LOGGER.warning("MFR: managed platform rollback incomplete")
         if remove_broker is not None:

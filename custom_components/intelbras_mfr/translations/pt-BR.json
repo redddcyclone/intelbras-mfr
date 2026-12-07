@@ -202,6 +202,9 @@
       },
       "alert_each_access": {
         "name": "Aviso a cada acesso real"
+      },
+      "alert_incorrect_credential": {
+        "name": "Aviso de tentativa de acesso incorreta"
       }
     },
     "number": {

@@ -202,6 +202,9 @@
       },
       "alert_each_access": {
         "name": "Notification for each access"
+      },
+      "alert_incorrect_credential": {
+        "name": "Incorrect access attempt notification"
       }
     },
     "number": {

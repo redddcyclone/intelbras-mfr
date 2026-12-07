@@ -155,6 +155,29 @@ class NotificationAudit:
                     pass
         return True
 
+    async def managed_access(self, ieee, method, observed_at):
+        """Live verified method only, pending durable LC0001 access history."""
+        label = {"fingerprint": "Digital", "pin": "Senha pessoal",
+                 "rfid": "Tag RFID", "inside": "Porta aberta por dentro"}.get(method)
+        if label is None:
+            return
+        async with self._io:
+            if (not self.active() or not self.router.available or self.router.ieee != ieee
+                    or self.values is None or not self.values["each_access"]):
+                return
+            try:
+                at = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+                if at.tzinfo is None:
+                    return
+                observed = at.astimezone(self._zone()).strftime("%d/%m/%Y %H:%M:%S")
+            except (ValueError, TypeError, AttributeError):
+                return
+            t = lambda message: text(self.hass, message)
+            await self._deliver_locked("intelbras_mfr_ultimo_acesso",
+                f'{model_name(self.router)} | {t("Acesso registrado")}',
+                f'**{t(label)}**\n\n**{t("Horário")}:** {observed}',
+                f'Acesso: {label} · {observed}')
+
     def remember(self, context_id, data):
         """Correlate only validated live MQTT input, not arbitrary HA bus events."""
         event = data['payload_json']

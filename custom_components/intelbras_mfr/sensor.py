@@ -29,8 +29,7 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
     ctx = hass.data[DOMAIN]
     entities = [IntelbrasMFRTelemetrySensor(ctx, entry.entry_id, key)
                 for key in SENSOR_SPECS]
-    if ctx.get("managed_runtime") is None:
-        entities += [IntelbrasMFRDiagnosticSensor(ctx, entry.entry_id, key) for key in DIAGNOSTIC_SPECS]
+    entities += [IntelbrasMFRDiagnosticSensor(ctx, entry.entry_id, key) for key in DIAGNOSTIC_SPECS]
     async_add_entities(entities)
 
 
@@ -109,16 +108,24 @@ class IntelbrasMFRDiagnosticSensor(SensorEntity):
 
     @property
     def available(self):
-        return self._ctx["router"].available
+        runtime = self._ctx.get("managed_runtime")
+        return runtime.native_available() if runtime is not None else self._ctx["router"].available
 
     def _reference_zone(self):
+        if self._ctx.get("managed_runtime") is not None:
+            return "UTC"
         clock = self._ctx.get("clock_sync")
         return clock.effective_zone() if clock is not None else None
+
+    def _valid_reference(self, record):
+        if self._ctx.get("managed_runtime") is not None:
+            return bool(record) and record.get("reference") == "utc" and self.available
+        return bool(record) and clock_reference_valid(record, self._reference_zone())
 
     @property
     def native_value(self):
         record = self._ctx["diagnostics"].get(self._key)
-        if not record or not clock_reference_valid(record, self._reference_zone()):
+        if not self._valid_reference(record):
             return None
         return record["drift_seconds"]
 
@@ -128,7 +135,7 @@ class IntelbrasMFRDiagnosticSensor(SensorEntity):
         # discriminator allows Lovelace templates to locate the native entity
         # without guessing its translated or user-customized entity_id.
         # Do not expose a misleading numeric drift in attributes either.
-        valid = bool(record) and clock_reference_valid(record, self._reference_zone())
+        valid = self._valid_reference(record)
         values = dict(record)
         if not valid:
             for key in ("drift_seconds", "within_15_seconds"):

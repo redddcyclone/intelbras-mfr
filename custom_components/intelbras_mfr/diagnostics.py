@@ -58,3 +58,34 @@ def observation(channel, data, previous=None):
         fields = ('code',)
     result = {'observed_at': data['observed_at'], **{k: data[k] for k in fields}}
     return None if result == previous else result
+
+
+def managed_clock_observation(payload, previous=None):
+    """LC0001 reports UTC epoch; do not apply the CBC local-epoch offset."""
+    from .time_zone import require_zone
+    fields = {"ieee_addr", "model_id", "observed_at", "transaction_id",
+              "time_zone", "event", "application_confirmed", "clock_utc_epoch",
+              "expected_utc_epoch", "drift_seconds"}
+    if (type(payload) is not dict or set(payload) not in (fields, fields | {"automatic"})
+            or payload["model_id"] != "LC0001" or payload["event"] != "clock_observation"
+            or payload["application_confirmed"] is not False
+            or ("automatic" in payload and payload["automatic"] is not True)
+            or not _integer(payload, "transaction_id", 0, 255)
+            or not all(_integer(payload, k, 1577836800, 4102444800)
+                       for k in ("clock_utc_epoch", "expected_utc_epoch"))):
+        return None
+    try:
+        require_zone(payload["time_zone"])
+        at = datetime.fromisoformat(payload["observed_at"].replace("Z", "+00:00"))
+        if (at.tzinfo is None or abs(int(at.timestamp()) - payload["expected_utc_epoch"]) > 2
+                or previous and at <= datetime.fromisoformat(previous["observed_at"])):
+            return None
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
+        return None
+    drift = payload["clock_utc_epoch"] - payload["expected_utc_epoch"]
+    if type(payload["drift_seconds"]) is not int or payload["drift_seconds"] != drift:
+        return None
+    return {"observed_at": at.isoformat(), "clock_utc_epoch": payload["clock_utc_epoch"],
+            "expected_utc_epoch": payload["expected_utc_epoch"], "drift_seconds": drift,
+            "within_15_seconds": abs(drift) <= 15, "time_zone": payload["time_zone"],
+            "reference": "utc", "automatic": payload.get("automatic", False)}

@@ -958,5 +958,112 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertEqual(checked,["viewer","operator"])
 
+    async def test_managed_clock_diagnostic_utc_and_route(self):
+        from datetime import datetime, timezone
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000];rt._now=lambda:now[0]
+        topic=rt.topic("mfr7000_clock_trial")
+        message=dict(ieee_addr=IEEE,model_id="LC0001",event="clock_observation",
+            observed_at=datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat(),
+            transaction_id=3,time_zone="America/Sao_Paulo",application_confirmed=False,
+            clock_utc_epoch=now[0]//1000-9,expected_utc_epoch=now[0]//1000,drift_seconds=-9)
+        data=rt.native.data["diagnostics"]
+        for bad in (message | {"drift_seconds":9},message | {"application_confirmed":True},
+                    message | {"time_zone":"invalid/zone"},message | {"expected_utc_epoch":now[0]//1000-10800},
+                    message | {"ieee_addr":"0x0011223344556678"}):
+            await receive(topic,json.dumps(bad))
+        await receive(topic,json.dumps(message),True)
+        self.assertEqual(data,{})
+        await receive(topic,json.dumps(message))
+        self.assertEqual(data["clock_observation"]["drift_seconds"],-9)
+        self.assertEqual(data["clock_observation"]["reference"],"utc")
+        now[0]+=1000
+        await receive(topic,json.dumps(message | {"clock_utc_epoch":now[0]//1000-2,"drift_seconds":-1}))
+        self.assertEqual(data["clock_observation"]["drift_seconds"],-9)
+        rt.broker_state(False)
+        self.assertEqual(data,{})
+        self.assertEqual(sent,[])
+
+    async def test_managed_live_alerts_and_no_candidate_promotion(self):
+        from datetime import datetime, timezone
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        calls=[]
+        async def failed(ieee, method):calls.append(("failure",ieee,method))
+        async def battery(ieee, value):calls.append(("battery",ieee,value))
+        async def access(ieee,method,at):calls.append(("access",ieee,method))
+        async def close():pass
+        rt.native.data["security"]=SimpleNamespace(incorrect_credential=failed,battery_reading=battery,
+                                                    disconnected=lambda:None)
+        rt.native.data["notification_audit"]=SimpleNamespace(managed_access=access,close=close)
+        at=datetime.fromtimestamp(rt._now()/1000,timezone.utc).isoformat()
+        topic=rt.topic("mfr7000_observation")
+        msg=dict(ieee_addr=IEEE,model_id="LC0001",observed_at=at,event="incorrect_rfid",code=2)
+        await receive(topic,json.dumps(msg),True)
+        await receive(topic,json.dumps(msg | {"code":1}))
+        await receive(topic,json.dumps(msg | {"event":"battery_candidate","value":12}))
+        await receive(topic,json.dumps(msg | {"event":"tamper_alarm"}))
+        self.assertEqual(calls,[])
+        await receive(topic,json.dumps(msg))
+        await receive(topic,json.dumps(msg))
+        await receive("lab/z2m/lock",'{"battery":73}',True)
+        await receive("lab/z2m/lock",'{"battery":18}')
+        event=dict(ieee_addr=IEEE,observed_at=at,event="access",method="inside")
+        await receive(rt.topic("events"),json.dumps(event))
+        await receive(rt.topic("events"),json.dumps(event))
+        self.assertEqual(calls,[("failure",IEEE,"rfid"),("battery",IEEE,18),("access",IEEE,"inside")])
+        self.assertEqual(sent,[])
+
+    async def test_managed_reused_preferences_and_notification_delivery(self):
+        from intelbras_mfr.alert_preferences import AlertPreferences, VerifiedPreferenceStore, DEFAULTS
+        from intelbras_mfr.notification_audit import NotificationAudit, valid_audit, DEFAULTS as AUDIT_DEFAULTS
+        from intelbras_mfr.security import SecurityAlerts
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        calls=[]
+        async def call(domain,service,data,blocking=True):
+            calls.append((domain,service,data))
+        self.hass.services=SimpleNamespace(async_call=call)
+        self.hass.config.language="pt-BR"
+        self.hass.config.time_zone="America/Sao_Paulo"
+        class PrefStore(Store):
+            def __init__(self,path,key):
+                super().__init__(path);self.key=key
+            async def async_save(self,data):
+                if self.fail:raise OSError("synthetic failure")
+                _atomic_backup(self.path,json.dumps(dict(key=self.key,version=1,minor_version=1,data=data)).encode())
+        async def make(key,defaults,validator):
+            raw=PrefStore(Path(self.tmp.name)/key,key)
+            verified=VerifiedPreferenceStore(self.hass,raw,key,validator)
+            self.assertIsNone(await verified.async_load())
+            await verified.async_save(dict(defaults))
+            return verified,raw
+        from intelbras_mfr.alert_preferences import valid_snapshot
+        verified,raw=await make("alerts",DEFAULTS,valid_snapshot)
+        audited,_=await make("audit",AUDIT_DEFAULTS,valid_audit)
+        prefs=AlertPreferences(self.hass,verified,lambda:True)
+        audit=NotificationAudit(self.hass,audited,lambda:True,rt.router)
+        await prefs.load();await audit.load()
+        security=SecurityAlerts(self.hass,rt.router,lambda:True,prefs)
+        security.audit=audit
+        await security.incorrect_credential(IEEE,"rfid")
+        self.assertEqual(calls,[])
+        await prefs.set_value("repeated_failures",True)
+        await prefs.set_value("low_battery",True)
+        await audit.set_value("each_access",True)
+        await security.incorrect_credential(IEEE,"rfid")
+        await security.battery_reading(IEEE,73)
+        await security.battery_reading(IEEE,19)
+        await audit.managed_access(IEEE,"rfid","2026-12-07T12:00:00Z")
+        self.assertEqual(len(calls),3)
+        self.assertIn("Tentativa de acesso incorreta",calls[0][2]["title"])
+        self.assertIn("Bateria baixa",calls[1][2]["title"])
+        self.assertIn("Tag RFID",calls[2][2]["message"])
+        self.assertEqual(audit.values["notification_count"],2)
+        reloaded=AlertPreferences(self.hass,verified,lambda:True);await reloaded.load()
+        self.assertTrue(reloaded.values["low_battery"])
+        self.assertEqual(sent,[])
+
 if __name__ == "__main__":
     unittest.main()
