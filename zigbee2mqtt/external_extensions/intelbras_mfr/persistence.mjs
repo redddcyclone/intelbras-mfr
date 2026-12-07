@@ -309,12 +309,14 @@ export {AuthorizationTrialStore, AUTH_TRIAL_FILE,RemoteAuthorizationStore,REMOTE
 const MANAGED_CREDENTIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_credential_evidence.json',import.meta.url));
 function validManagedCredential(row){
     const fields='action,generation,group_id,ieee_addr,kind,operation_id,slot,started_at,state,version';
+    if(row&&Object.hasOwn(row,'cancel_id')&&(row.action!=='enroll'||typeof row.cancel_id!=='string'||!/^[a-f0-9]{32}$/.test(row.cancel_id)||row.cancel_id===row.operation_id))return false;
     if(!row||![fields,fields.replace(',version',',vault,version'),
-        'action,generation,group_id,ieee_addr,kind,operation_id,pending_pin,profile,slot,started_at,state,vault,version'].includes(Object.keys(row).sort().join(','))||
+        'action,generation,group_id,ieee_addr,kind,operation_id,pending_pin,profile,slot,started_at,state,vault,version'].includes(Object.keys(row).filter(k=>k!=='cancel_id').sort().join(','))||
         row.version!==1||typeof row.ieee_addr!=='string'||normalizedIeee(row.ieee_addr)!==row.ieee_addr||
         !Number.isSafeInteger(row.generation)||row.generation<0||typeof row.operation_id!=='string'||!/^[a-f0-9]{32}$/.test(row.operation_id)||
         !Number.isSafeInteger(row.started_at)||row.started_at<1577836800000||
-        !['pending','confirmed','acknowledged','reviewed_no_effect'].includes(row.state))return false;
+        !['pending','confirmed','acknowledged','reviewed_no_effect','reviewed_inactive'].includes(row.state))return false;
+    if(row.state==='reviewed_inactive'&&!['temporal_create','temporal_edit','temporal_delete'].includes(row.action))return false;
     const validPin=(kind,pin)=>typeof pin==='string'&&(kind==='dynamic'?/^[0-9]{8}$/:/^[0-9]{6}$/).test(pin);
     const vault=row.vault??[];
     if(!Array.isArray(vault)||vault.length>256||!vault.every(v=>v&&Object.keys(v).sort().join(',')==='kind,pin,profile,slot'&&
@@ -327,7 +329,7 @@ function validManagedCredential(row){
             (row.action==='temporal_delete'&&row.kind!=='temporary'))return false;
         const pendingCreate=row.action==='temporal_create'&&row.state==='pending';
         if(pendingCreate?!validPin(row.kind,row.pending_pin):row.pending_pin!==null)return false;
-        return row.action==='temporal_create'&&['pending','reviewed_no_effect'].includes(row.state)?
+        return row.action==='temporal_create'&&['pending','reviewed_no_effect','reviewed_inactive'].includes(row.state)?
             row.slot===null:validTemporalSlot(row.kind,row.slot);
     }
     if('profile' in row||'pending_pin' in row||!Number.isInteger(row.group_id)||row.group_id<1||row.group_id>998)return false;

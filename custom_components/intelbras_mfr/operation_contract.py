@@ -70,7 +70,10 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
         elif (operation == "group.delete" and set(parameters) == {"confirm", "generation", "group_id"} and valid_group
               and parameters["confirm"] == "OWNER_VERIFIED_EMPTY_GROUP"):
             pass
-        elif operation in ("credential.result", "credential.ack") and set(parameters) == {"expected_operation_id", "generation"} and valid_id:
+        elif operation in ("credential.result", "credential.ack", "credential.cancel") and set(parameters) == {"expected_operation_id", "generation"} and valid_id:
+            pass
+        elif (operation == "credential.review_expired" and set(parameters) == {"confirm", "expected_operation_id", "generation"}
+              and valid_id and parameters["confirm"] == "OWNER_VERIFIED_INACTIVE_CREDENTIAL"):
             pass
         elif (operation == "credential.review" and set(parameters) == {"confirm", "expected_operation_id", "generation"}
               and valid_id and parameters["confirm"] == "OWNER_VERIFIED_NO_EFFECT"):
@@ -118,7 +121,7 @@ def matches_result(result, request):
             and all(result[k] == request[k] for k in ("operation_id", "operation", "target"))
             and result["stage"] in ("submission", "delivery")
             and result["submission"] in ("accepted", "unknown", "not_sent")
-            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume", "credential.result", "credential.ack", "credential.review", "credential.inactive") and result["stage"] == "submission" and result["delivery"] is None))
+            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume", "credential.result", "credential.ack", "credential.review", "credential.review_expired", "credential.inactive") and result["stage"] == "submission" and result["delivery"] is None))
             and result["delivery"] in (None, "confirmed", "expired", "failed")
             and (result["stage"] != "delivery" or result["delivery"] is not None)
             and result["application_confirmed"] is False and result["physical_confirmed"] is False)

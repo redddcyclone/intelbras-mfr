@@ -155,7 +155,9 @@
           "temporal.create",
           "temporal.edit",
           "temporal.delete",
-          "credential.inactive"
+          "credential.inactive",
+          "credential.cancel",
+          "credential.review_expired"
         ],
         "documented_capacity": {
           "source": "https://backend.intelbras.com/sites/default/files/2025-01/Manual_instalacao_MFR7000_02-24_site.pdf",

@@ -1649,3 +1649,59 @@ test('managed dynamic creation and replay keep secret private; no dynamic deleti
     assert.ok(!JSON.stringify([...f.pub,...g.pub]).includes(pin));
     await assert.rejects(credentialV1(g,'temporal.delete',{generation:0,kind:'dynamic',profile,slot:null,confirm:'OWNER_APPROVED_CREDENTIAL_DELETE'},'c'),/invalid temporal operation/);
 });
+
+test('managed enrollment cancellation correlates FE without claiming no effect, permits racing FF',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    f.entity.options.mfr7000_managed_credentials=true;
+    await credentialV1(f,'credential.enroll',{generation:0,group_id:5,kind:'bio'},'a');
+    const params={generation:0,expected_operation_id:'a'.repeat(32)};
+    await assert.rejects(credentialV1(f,'credential.cancel',params,'b'),/failed or uncertain/);
+    managedAck(f);f.rx('4105000d36000009030001000500040300');
+    await credentialV1(f,'credential.cancel',params,'c');
+    assert.equal(m.store.read().cancel_id,'c'.repeat(32));
+    assert.equal(f.adapter.frames.length,2);
+    assert.equal(f.adapter.frames.at(-1)[4][9],0xfe);
+    await assert.rejects(credentialV1(f,'credential.cancel',params,'d'),/failed or uncertain/);
+    managedAck(f);
+    f.rx('4205000d3600000903fe01000603e70001');
+    assert.ok(!f.pub.some(x=>x.data.event==='cancel_reply_correlated'));
+    f.rx('4305000d3600000903fe01000503e70001');
+    assert.ok(f.pub.some(x=>x.data.event==='cancel_reply_correlated'));
+    assert.equal(m.store.read().state,'pending');
+    f.rx('4405000d3600000903ff01000500040300');
+    assert.equal(m.store.read().state,'confirmed');
+    assert.equal(f.pub.filter(x=>x.topic==='intelbras_mfr/credential_evidence_v1').length,1);
+});
+test('physical enrollment cancel and restart do not send another CLOSE',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    f.entity.options.mfr7000_managed_credentials=true;
+    await credentialV1(f,'credential.enroll',{generation:0,group_id:5,kind:'pin'},'a');
+    managedAck(f);f.rx('5105000d36000009010001000500010200');f.rx('5205000d3600000901fd01000500010001');
+    const params={generation:0,expected_operation_id:'a'.repeat(32)};
+    await assert.rejects(credentialV1(f,'credential.cancel',params,'b'),/failed or uncertain/);
+    const g=await fixture(t),gm=g.ext.lc0001.managedCredentials;gm.store.path=m.store.path;g.entity.options.mfr7000_managed_credentials=true;
+    await assert.rejects(credentialV1(g,'credential.cancel',params,'c'),/failed or uncertain/);
+    gm.store.write({...gm.store.read(),started_at:Date.now()-121000});
+    await credentialV1(g,'credential.review',{...params,confirm:'OWNER_VERIFIED_NO_EFFECT'},'d');
+    await credentialV1(g,'credential.review',{...params,confirm:'OWNER_VERIFIED_NO_EFFECT'},'e');
+    assert.equal(gm.store.read().state,'reviewed_no_effect');
+    assert.equal(g.adapter.frames.length,0);
+});
+test('expired pending edit review waits for both profiles and deletes only matching private material',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    f.entity.options.mfr7000_managed_credentials=true;
+    const now=Math.floor(Date.now()/1000),profile={category:32,reference:3,start:now-800,end:now-200,days:127,from:60,to:120};
+    const edited={...profile,end:now+100};
+    m.store.write({version:1,ieee_addr:ieeeAddr,generation:0,operation_id:'a'.repeat(32),
+        action:'temporal_edit',group_id:null,kind:'temporary',slot:1,profile:edited,pending_pin:null,
+        started_at:Date.now()-121000,state:'pending',vault:[{kind:'temporary',profile,slot:1,pin:'123456'}]});
+    const params={generation:0,expected_operation_id:'a'.repeat(32),confirm:'OWNER_VERIFIED_INACTIVE_CREDENTIAL'};
+    await assert.rejects(credentialV1(f,'credential.review_expired',params,'b'),/failed or uncertain/);
+    assert.equal(m.store.read().vault.length,1);
+    m.store.write({...m.store.read(),profile:{...edited,end:now-100}});
+    await credentialV1(f,'credential.review_expired',params,'c');
+    assert.equal(m.store.read().state,'reviewed_inactive');
+    assert.equal(m.store.read().vault.length,0);
+    await credentialV1(f,'credential.review_expired',params,'d');
+    assert.equal(f.adapter.frames.length,0);
+});

@@ -49,6 +49,10 @@ export function parseOperationRequest(value,now=Date.now()){
             p.confirm==='OWNER_VERIFIED_EMPTY_GROUP')parameters={...p};
         else if(validGeneration&&['credential.result','credential.ack'].includes(r.operation)&&keys(p,'expected_operation_id,generation')&&
             typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id))parameters={...p};
+        else if(validGeneration&&r.operation==='credential.cancel'&&keys(p,'expected_operation_id,generation')&&
+            typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id))parameters={...p};
+        else if(validGeneration&&r.operation==='credential.review_expired'&&keys(p,'confirm,expected_operation_id,generation')&&
+            typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id)&&p.confirm==='OWNER_VERIFIED_INACTIVE_CREDENTIAL')parameters={...p};
         else if(validGeneration&&r.operation==='credential.review'&&keys(p,'confirm,expected_operation_id,generation')&&
             typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id)&&p.confirm==='OWNER_VERIFIED_NO_EFFECT')parameters={...p};
         else fail('invalid managed credential operation');
@@ -107,7 +111,7 @@ export class OperationGateway {
             const service=p.activeOperations();
             if(!service?.executeOperation)fail('v1 operation unavailable');
             const receipt=await service.executeOperation(request,{ieeeAddr,networkAddress});
-            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt','authorization.resume','credential.result','credential.ack','credential.review','credential.inactive'].includes(request.operation)){
+            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt','authorization.resume','credential.result','credential.ack','credential.review','credential.review_expired','credential.inactive'].includes(request.operation)){
                 row.submission='not_sent';row.finished=true;
                 this.#publish(row,'submission',row.submission,null,'local_operation_completed');
                 return receipt;

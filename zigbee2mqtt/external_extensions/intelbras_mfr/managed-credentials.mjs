@@ -41,11 +41,60 @@ export class ManagedCredentials {
         try{Promise.resolve(this.ports.mqtt?.publish?.('intelbras_mfr/credential_evidence_v1',JSON.stringify(result),
             {clientOptions:{retain:false,qos:1}})).catch(()=>{});}catch{}
     }
+    progress(job,event,extra={}){
+        const row=job.row;
+        const result={version:1,operation_id:row.operation_id,model_id:'LC0001',ieee_addr:row.ieee_addr,
+            generation:row.generation,group_id:row.group_id,kind:row.kind,event,
+            application_confirmed:false,...extra};
+        try{Promise.resolve(this.ports.mqtt?.publish?.('intelbras_mfr/credential_progress_v1',JSON.stringify(result),
+            {clientOptions:{retain:false,qos:1}})).catch(()=>{});}catch{}
+    }
+
+    async cancel(request,{ieeeAddr,networkAddress},old){
+        const j=this.attempt,p=request.parameters;
+        const eligible=()=>this.current(j)&&j.networkAddress===networkAddress&&j.row.ieee_addr===ieeeAddr&&
+            j.row.action==='enroll'&&j.row.operation_id===p.expected_operation_id&&j.row.generation===p.generation&&
+            j.accepted&&j.slot!==null&&!j.terminal&&!j.done&&!j.row.cancel_id&&
+            this.store.read()?.state==='pending'&&JSON.stringify(this.store.read())===JSON.stringify(j.row);
+        if(!old||!eligible())fail('cancel requires current active enrollment; review terminal or restarted session');
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline:request.expires_at,
+            scope:'lc0001',exclusive:true,requestId:request.operation_id},async lease=>{
+            this.target(ieeeAddr,networkAddress);
+            if(!eligible())fail('enrollment ended or changed while cancel queued');
+            const row={...j.row,cancel_id:request.operation_id};
+            const transactionId=this.ports.transport().nextTransactionId();
+            this.store.write(row);
+            j.row=row;
+            j.cancel={transactionId,accepted:false,delivery:null,reply:false};
+            this.progress(j,'cancel_submitting',{cancel_id:row.cancel_id});
+            try{
+                const receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId,operation:'credential.cancel'},
+                    ()=>this.ports.transport().sendMfr7000CredentialTrial({destination:networkAddress,transactionId,
+                        ieeeAddr,action:'CLOSE',kind:KIND[row.kind],group:row.group_id}));
+                j.cancel.accepted=receipt?.accepted===true;
+                if(!j.cancel.accepted)fail('cancel not accepted');
+                this.progress(j,'cancel_transport_accepted',{cancel_id:row.cancel_id});
+                this.finishCancel(j);
+                return {transportAccepted:true,applicationConfirmed:false};
+            }catch{fail('cancel submission uncertain; verify physically, no retry');}
+        });
+    }
+
+    finishCancel(j){
+        const cancel=j.cancel;
+        if(!this.current(j)||!cancel||cancel.reported||!cancel.accepted||cancel.delivery!=='confirmed'||!cancel.reply)return;
+        cancel.reported=true;
+        // FE is evidence of session closure, not proof of no credential.
+        this.progress(j,'cancel_reply_correlated',{cancel_id:j.row.cancel_id,requires_review:true});
+    }
+
     async execute(request,{ieeeAddr,networkAddress}){
         this.target(ieeeAddr,networkAddress);
         const op=request.operation,p=request.parameters,old=this.store.read();
         if(old&&old.ieee_addr!==ieeeAddr)fail('managed credential mailbox belongs to another device');
-        if(['credential.result','credential.ack','credential.review'].includes(op)){
+        if(op==='credential.cancel')return this.cancel(request,{ieeeAddr,networkAddress},old);
+        if(['credential.result','credential.ack','credential.review','credential.review_expired'].includes(op)){
+            if(this.ports.transactions.count('lc0001'))fail('wait for current transmission to complete');
             if(!old||old.operation_id!==p.expected_operation_id||old.generation!==p.generation)
                 fail('managed credential mailbox mismatch');
             if(op==='credential.result'){
@@ -54,15 +103,28 @@ export class ManagedCredentials {
             }else if(op==='credential.ack'){
                 if(!['confirmed','acknowledged'].includes(old.state))fail('no confirmed evidence to acknowledge');
                 if(old.state==='confirmed')this.store.write({...old,state:'acknowledged'});
+            }else if(op==='credential.review_expired'){
+                if(old.state!=='reviewed_inactive'){
+                    if(old.state!=='pending'||!old.action.startsWith('temporal_')||Date.now()-old.started_at<WINDOW)
+                        fail('expired review requires pending temporal operation and elapsed correlation window');
+                    const vault=old.vault??[],key=temporalKey(old.kind,old.profile),prior=vault.find(v=>temporalKey(v.kind,v.profile)===key);
+                    if(old.action==='temporal_create'?!!prior:(!prior||prior.slot!==old.slot||prior.profile.start!==old.profile.start))
+                        fail('expired review private identity mismatch');
+                    if(Math.floor(Date.now()/1000)<Math.max(old.profile.end,prior?.profile.end??0)+60)
+                        fail('wait until both possible validity windows end');
+                    this.store.write({...old,state:'reviewed_inactive',pending_pin:null,vault:vault.filter(v=>v!==prior)});
+                }
             }else{
-                if(old.state!=='pending'||Date.now()-old.started_at<WINDOW)
-                    fail('review requires elapsed correlation window and verified no effect');
-                this.store.write({...old,state:'reviewed_no_effect',...(old.action.startsWith('temporal_')?{pending_pin:null}:{})});
+                if(old.state!=='reviewed_no_effect'){
+                    if(old.state!=='pending'||Date.now()-old.started_at<WINDOW)
+                        fail('review requires elapsed correlation window and verified no effect');
+                    this.store.write({...old,state:'reviewed_no_effect',...(old.action.startsWith('temporal_')?{pending_pin:null}:{})});
+                }
             }
             return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
         }
         if(op==='credential.inactive'){
-            if(this.otherBusy()||this.busy()||!old||!['acknowledged','reviewed_no_effect'].includes(old.state)||
+            if(this.otherBusy()||this.busy()||!old||!['acknowledged','reviewed_no_effect','reviewed_inactive'].includes(old.state)||
                 old.generation!==p.generation)fail('inactive review requires idle current generation');
             const vault=old.vault??[],found=vault.find(v=>temporalKey(v.kind,v.profile)===temporalKey(p.kind,p.profile));
             if(!found||found.slot!==p.slot||!sameProfile(found.profile,p.profile))fail('inactive review identity mismatch');
@@ -72,7 +134,7 @@ export class ManagedCredentials {
             this.store.write({...old,vault:vault.filter(v=>v!==found)});
             return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
         }
-        if(this.otherBusy()||this.busy()||old&&!['acknowledged','reviewed_no_effect'].includes(old.state))
+        if(this.otherBusy()||this.busy()||old&&!['acknowledged','reviewed_no_effect','reviewed_inactive'].includes(old.state))
             fail('managed credential operation pending or evidence not acknowledged');
         if(old&&(old.operation_id===request.operation_id||old.generation!==p.generation))
             fail('duplicate operation or generation mismatch; reconcile before dispatch');
@@ -137,15 +199,21 @@ export class ManagedCredentials {
     }
     onConfirm({sourceEndpoint,transactionId,outcome}){
         const j=this.attempt;
-        if(!this.current(j)||sourceEndpoint!==0||transactionId!==j.transactionId)return false;
+        if(!this.current(j)||sourceEndpoint!==0)return false;
+        if(j.cancel?.transactionId===transactionId){
+            if(j.cancel.delivery===null){j.cancel.delivery=outcome;this.finishCancel(j);}
+            return true;
+        }
+        if(transactionId!==j.transactionId)return false;
         if(j.delivery===null){j.delivery=outcome;this.finish(j);}
         return true;
     }
     onRx(decoded,sourceNwk){
         const j=this.attempt;
-        if(!this.current(j)||j.networkAddress!==sourceNwk||j.terminal||j.done)return;
+        if(!this.current(j)||j.networkAddress!==sourceNwk||j.done)return;
         const r=j.row;
         for(const ev of decoded.events){
+            if(j.terminal)return;
             if(r.action.startsWith('temporal_')){
                 if(r.kind==='dynamic'){
                     if(ev.event!=='dynamic_pin_observation'||ev.status!==0)continue;
@@ -162,7 +230,17 @@ export class ManagedCredentials {
             if(ev.kind!==KIND[r.kind]||ev.group_ref!==r.group_id)continue;
             if(r.action==='enroll'&&ev.event==='enrollment_observation'){
                 if(ev.stage===0&&ev.detail===0&&ev.slot_ref>=1&&ev.slot_ref<999&&j.slot===null)j.slot=ev.slot_ref;
-                if(ev.stage===0xfd||ev.stage===0xfe){j.terminal=true;return;}
+                if([0,0xfc,0xfd,0xff].includes(ev.stage))this.progress(j,'enrollment_observed',{
+                    stage:ev.stage,slot_ref:ev.slot_ref,progress:ev.progress,detail:ev.detail});
+                if(ev.stage===0xfd&&j.slot!==null&&j.slot===ev.slot_ref){
+                    j.terminal=true;this.progress(j,'enrollment_terminated_requires_review',{stage:ev.stage,detail:ev.detail});return;
+                }
+                if(ev.stage===0xfe&&j.cancel&&ev.slot_ref===999&&ev.progress===0&&ev.detail===1){
+                    j.cancel.reply=true;
+                    // A racing FF may still establish a completed enrollment.
+                    // Do not claim no effect or close its reservation on FE.
+                    this.finishCancel(j);return;
+                }
                 if(ev.stage===0xff&&ev.detail===0&&j.slot===ev.slot_ref&&j.slot!==null){
                     j.reply=true;j.terminal=true;this.finish(j);return;
                 }

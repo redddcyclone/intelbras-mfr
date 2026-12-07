@@ -49,11 +49,21 @@ def mailbox_request(persistence, operation_id, *, now_ms, action):
         raise ValueError("durable confirmation required before acknowledgement")
     if action == "credential.result" and op["state"] not in ("reserved","uncertain","confirmed"):
         raise ValueError("no current operation evidence")
-    if action not in ("credential.ack","credential.result"):
+    if action == "credential.cancel" and (op["action"] != "enroll" or op["state"] not in ("reserved","uncertain")):
+        raise ValueError("current enrollment required")
+    if action == "credential.review" and op["state"] != "reviewed_no_effect":
+        raise ValueError("durable owner review required")
+    if action == "credential.review_expired" and (not op["action"].startswith("temporal_") or op["state"] != "reviewed_inactive"):
+        raise ValueError("durable inactivity review required")
+    if action not in ("credential.ack","credential.result","credential.cancel","credential.review","credential.review_expired"):
         raise ValueError("unsupported mailbox request")
+    params = {"generation":op["generation"],"expected_operation_id":operation_id}
+    if action == "credential.review":
+        params["confirm"] = "OWNER_VERIFIED_NO_EFFECT"
+    elif action == "credential.review_expired":
+        params["confirm"] = "OWNER_VERIFIED_INACTIVE_CREDENTIAL"
     return build_request(model_id="LC0001", ieee_addr=data["ieee_addr"], operation=action,
-                         parameters={"generation":op["generation"],"expected_operation_id":operation_id},
-                         now_ms=now_ms)
+                         parameters=params, now_ms=now_ms)
 
 
 async def commit_evidence(persistence, payload, *, trusted_live_message, now_ms):

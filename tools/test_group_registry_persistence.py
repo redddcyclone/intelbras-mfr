@@ -417,5 +417,25 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await commit_evidence(p,evidence,trusted_live_message=True,now_ms=1796640000000)
         self.assertEqual(len(p.committed["registry"]["credentials"]),1)
 
+    async def test_mailbox_review_requires_durable_review_and_cancellation_matches_enrollment(self):
+        from intelbras_mfr.credential_bridge import mailbox_request
+        p,g=await self.setup_group()
+        op=await p.mutate_group("reserve_enroll",g["profile_id"],"pin","PIN")
+        kwargs=dict(now_ms=1796640000000)
+        req=mailbox_request(p,op["operation_id"],action="credential.cancel",**kwargs)
+        self.assertEqual(req["parameters"]["expected_operation_id"],op["operation_id"])
+        with self.assertRaises(ValueError):
+            mailbox_request(p,op["operation_id"],action="credential.review",**kwargs)
+        await p.mutate_group("review_no_effect",op["operation_id"],owner_verified=True)
+        self.assertEqual(mailbox_request(p,op["operation_id"],action="credential.review",**kwargs)["parameters"]["confirm"],"OWNER_VERIFIED_NO_EFFECT")
+        with self.assertRaises(ValueError):
+            mailbox_request(p,op["operation_id"],action="credential.cancel",**kwargs)
+        profile=self.dynamic()
+        op=await p.mutate_group("reserve_temporal_create","dynamic","Visita",profile)
+        with self.assertRaises(ValueError):
+            mailbox_request(p,op["operation_id"],action="credential.review_expired",**kwargs)
+        await p.mutate_group("review_pending_temporal_inactive",op["operation_id"],owner_verified=True,at=profile["end"]+60)
+        self.assertEqual(mailbox_request(p,op["operation_id"],action="credential.review_expired",**kwargs)["parameters"]["confirm"],"OWNER_VERIFIED_INACTIVE_CREDENTIAL")
+
 if __name__ == "__main__":
     unittest.main()
