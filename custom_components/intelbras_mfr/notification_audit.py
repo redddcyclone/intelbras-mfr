@@ -155,8 +155,17 @@ class NotificationAudit:
                     pass
         return True
 
-    async def managed_access(self, ieee, method, observed_at):
-        """Live verified method only; no PIN or speculative temporal identity."""
+    async def managed_access(self, ieee, method, observed_at, *, emergency_event=None, event_key=None):
+        """Live classified access only; never infer emergency from a shared slot."""
+        emergency = emergency_event is not None
+        if emergency and (method not in ("fingerprint", "pin", "rfid")
+                or emergency_event.get("method") != method
+                or emergency_event.get("emergency_credential") is not True
+                or emergency_event.get("credential_match_status") != "identified"
+                or emergency_event.get("credential_match_count") != 1
+                or not emergency_event.get("user_id")
+                or not isinstance(event_key, str) or not event_key):
+            return
         label = {"fingerprint": "Digital", "pin": "Senha pessoal",
                  "rfid": "Tag RFID", "inside": "Porta aberta por dentro",
                  "temporary_pin": "Senha temporária", "dynamic_pin": "Senha dinâmica",
@@ -165,7 +174,7 @@ class NotificationAudit:
             return
         async with self._io:
             if (not self.active() or not self.router.available or self.router.ieee != ieee
-                    or self.values is None or not self.values["each_access"]):
+                    or (not emergency and (self.values is None or not self.values["each_access"]))):
                 return
             try:
                 at = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
@@ -175,6 +184,13 @@ class NotificationAudit:
             except (ValueError, TypeError, AttributeError):
                 return
             t = lambda message: text(self.hass, message)
+            if emergency:
+                from hashlib import sha256
+                await self._deliver_locked("intelbras_mfr_emergencia_"+sha256(event_key.encode()).hexdigest(),
+                    f'🚨 {model_name(self.router)} | {t("Acesso de emergência")}',
+                    f'**{t(label)}**\n\n**{t("Horário")}:** {observed}',
+                    f'Emergência: {label} · {observed}')
+                return
             await self._deliver_locked("intelbras_mfr_ultimo_acesso",
                 f'{model_name(self.router)} | {t("Acesso registrado")}',
                 f'**{t(label)}**\n\n**{t("Horário")}:** {observed}',

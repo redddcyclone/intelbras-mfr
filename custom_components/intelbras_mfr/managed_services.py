@@ -97,6 +97,10 @@ def register_managed_services(hass, runtime):
         credential_args = lambda d: (d["profile_id"],d["generation"],d["kind"],d["slot"],d["expected_label"])
         add("managed_credential_label_set", {**credential_target, vol.Required("label"): LABEL},
             lambda u,d: runtime.rename_credential(u,d["record_id"],*credential_args(d),d["label"]))
+        add("managed_credential_emergency_set", {**credential_target,
+            vol.Required("expected_enabled"): bool, vol.Required("enabled"): bool},
+            lambda u,d: runtime.set_credential_emergency(u,d["record_id"],*credential_args(d),
+                d["expected_enabled"],d["enabled"]))
         add("managed_credential_remove", {**credential_target,vol.Required("confirmation"): OWNER},
             lambda u,d: reserve(u,"reserve_delete",d["record_id"],expected_credential=credential_args(d)))
         add("managed_person_remove", {**enrollment_target,

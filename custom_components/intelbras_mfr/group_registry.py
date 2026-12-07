@@ -86,14 +86,18 @@ class GroupRegistry:
                     raise ValueError("duplicate active group")
                 active_groups.add(g["group_id"])
         keys, operations = set(), set()
+        fields = {"record_id","operation_id","profile_id","kind","slot","category","reference","label","generation","state","start","end"}
         for r in d["credentials"]:
-            if (type(r) is not dict or set(r) != {"record_id","operation_id","profile_id","kind","slot","category","reference","label","generation","state","start","end"}
+            if (type(r) is not dict or set(r) not in (fields, fields | {"emergency_since"})
                     or not _uuid(r["record_id"]) or r["record_id"] in ids
                     or not _uuid(r["operation_id"]) or r["operation_id"] in operations
                     or type(r["generation"]) is not int or not 0 <= r["generation"] <= d["generation"]
                     or r["kind"] not in KINDS or r["state"] not in ("confirmed","retired","consumed","expired")
                     or _label(r["label"]) != r["label"]):
                 raise ValueError("invalid credential record")
+            if "emergency_since" in r and (r["kind"] not in PERMANENT
+                    or r["state"] != "confirmed" or not _link_time(r["emergency_since"])):
+                raise ValueError("invalid emergency credential metadata")
             ids.add(r["record_id"])
             operations.add(r["operation_id"])
             group = groups.get(r["profile_id"])
@@ -188,6 +192,16 @@ class GroupRegistry:
         row["label"] = _label(label)
         return deepcopy(row)
 
+    def set_credential_emergency(self, record_id, *, enabled, since):
+        row = self._credential(record_id)
+        if row["kind"] not in PERMANENT or type(enabled) is not bool or not _link_time(since):
+            raise ValueError("invalid emergency credential")
+        if enabled:
+            row.setdefault("emergency_since", since)
+        else:
+            row.pop("emergency_since", None)
+        return deepcopy(row)
+
     def edit_temporal_validity(self, record_id, *, start, end):
         """Change scheduled validity after independently correlated edit evidence."""
         row = self._credential(record_id)
@@ -207,6 +221,7 @@ class GroupRegistry:
             raise ValueError("confirmed removal required")
         row = self._credential(record_id)
         row["state"] = "retired"
+        row.pop("emergency_since", None)
         return deepcopy(row)
 
     def mark_inactive(self, record_id, *, owner_verified, at):
@@ -231,6 +246,7 @@ class GroupRegistry:
         for row in self._data["credentials"]:
             if row["state"] == "confirmed":
                 row["state"] = "retired"
+                row.pop("emergency_since", None)
         self._data["generation"] = old + 1
         self._validate(self._data["ieee_addr"])
         return self._data["generation"]

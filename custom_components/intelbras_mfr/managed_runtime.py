@@ -304,7 +304,11 @@ class ManagedCredentialRuntime:
                     self.native.publish_access(method)
                     audit = self.native.data.get("notification_audit")
                     if audit is not None:
-                        await audit.managed_access(self.router.ieee, method, payload["observed_at"])
+                        if event["emergency_credential"]:
+                            await audit.managed_access(self.router.ieee, method, payload["observed_at"],
+                                                       emergency_event=event, event_key=key)
+                        else:
+                            await audit.managed_access(self.router.ieee, method, payload["observed_at"])
         except (ValueError, TypeError, KeyError, RecursionError):
             return
 
@@ -1218,6 +1222,23 @@ class ManagedCredentialRuntime:
             self._bound_credential(record_id, profile_id, generation, kind, slot, expected_label)
             row = await self.persistence.mutate_group("rename_credential", record_id, label)
             return {"record_id": row["record_id"], "label": row["label"], "transmitted": False}
+
+    async def set_credential_emergency(self, user_id, record_id, profile_id, generation, kind, slot,
+                                       expected_label, expected_enabled, enabled):
+        from datetime import datetime, timezone
+        async with self._lock:
+            await self._admin(user_id)
+            if not self._started or self._closed or self.persistence.fault or not self.hass.is_running:
+                raise ValueError("Registry unavailable")
+            self._require_idle_mailbox()
+            row = self._bound_credential(record_id, profile_id, generation, kind, slot, expected_label)
+            if (type(enabled) is not bool or type(expected_enabled) is not bool
+                    or ("emergency_since" in row) != expected_enabled):
+                raise ValueError("Emergency preference changed")
+            if enabled != expected_enabled:
+                row = await self.persistence.mutate_group("set_credential_emergency", record_id,
+                    enabled=enabled, since=datetime.fromtimestamp(self._now()/1000, timezone.utc).isoformat())
+            return {"record_id": record_id, "emergency": "emergency_since" in row, "transmitted": False}
 
     async def history_snapshot(self, user_id, before_id=None):
         await self._admin(user_id)

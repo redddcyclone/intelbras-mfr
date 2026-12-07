@@ -188,4 +188,6 @@ def managed_access_projection(payload, ieee, *, now, inventory=None, recovery=Fa
             event.update(credential_match_status="identified", user_id=group["profile_id"],
                          person=group["label"], credential_kind=kind, credential_match_count=1,
                          display_snapshot=f'{MANAGED_METHODS[method]} #{ref} · {row["label"]}')
+            since = parse_time(row.get("emergency_since"))
+            event["emergency_credential"] = since is not None and at >= since
     return key, event

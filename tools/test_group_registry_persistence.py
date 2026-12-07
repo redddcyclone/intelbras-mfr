@@ -1204,6 +1204,17 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Bateria baixa",calls[1][2]["title"])
         self.assertIn("Tag RFID",calls[2][2]["message"])
         self.assertEqual(audit.values["notification_count"],2)
+        await audit.set_value("each_access",False)
+        emergency=dict(method="rfid",emergency_credential=True,credential_match_status="identified",
+                       credential_match_count=1,user_id=g["profile_id"])
+        await audit.managed_access(IEEE,"rfid","2026-12-07T12:00:00Z")
+        await audit.managed_access(IEEE,"rfid","2026-12-07T12:00:00Z",
+                                  emergency_event=emergency | {"credential_match_status":"ambiguous"},event_key="a")
+        self.assertEqual(len(calls),3)
+        await audit.managed_access(IEEE,"rfid","2026-12-07T12:00:00Z",emergency_event=emergency,event_key="a")
+        self.assertEqual(len(calls),4)
+        self.assertIn("Acesso de emergência",calls[-1][2]["title"])
+        self.assertEqual(audit.values["notification_count"],3)
         reloaded=AlertPreferences(self.hass,verified,lambda:True);await reloaded.load()
         self.assertTrue(reloaded.values["low_battery"])
         self.assertEqual(sent,[])
@@ -1803,6 +1814,41 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["name"],"Novo")
         self.assertFalse(out["transmitted"])
         self.assertEqual((await rt.people_snapshot("admin"))["values"]["users"][0]["name"],"Novo")
+        self.assertEqual(sent,[])
+
+    async def test_managed_emergency_is_local_identity_bound_and_persistent(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_classifier import managed_access_projection
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        op=await p.mutate_group("reserve_enroll",g["profile_id"],"rfid","Tag")
+        row=await p.mutate_group("confirm",self.proof(op,slot=2))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        rid=row["record_id"]
+        target=(g["profile_id"],0,"rfid",2,"Tag")
+        with self.assertRaises(ValueError):
+            await rt.set_credential_emergency("viewer",rid,*target,False,True)
+        with self.assertRaises(ValueError):
+            await rt.set_credential_emergency("admin",rid,*target,True,False)
+        result=await rt.set_credential_emergency("admin",rid,*target,False,True)
+        self.assertEqual(result,{"record_id":rid,"emergency":True,"transmitted":False})
+        q=self.persistence();await q.load()
+        self.assertIn("emergency_since",q.committed["registry"]["credentials"][0])
+        self.assertTrue((await rt.people_snapshot("admin"))["values"]["users"][0]["credentials"][0]["emergency"])
+        at=datetime.fromtimestamp(rt._now()/1000+4,timezone.utc)
+        raw=dict(ieee_addr=IEEE,event="access",method="rfid",access_ref_be32=2,observed_at=at.isoformat())
+        def classify(data,recovery=False):
+            return managed_access_projection(raw,IEEE,now=at,inventory=data,recovery=recovery)[1]
+        self.assertTrue(classify(q.committed)["emergency_credential"])
+        self.assertFalse(classify(q.committed,True)["emergency_credential"])
+        other=await p.mutate_group("create_group",6,"Outro")
+        other_op=await p.mutate_group("reserve_enroll",other["profile_id"],"rfid","Outra tag")
+        await p.mutate_group("confirm",self.proof(other_op,slot=2))
+        await p.mutate_group("confirm_mailbox_reconciliation",other_op["operation_id"],generation=0)
+        self.assertEqual(classify(p.committed)["credential_match_status"],"ambiguous")
+        self.assertFalse(classify(p.committed)["emergency_credential"])
+        await rt.set_credential_emergency("admin",rid,*target,True,False)
+        self.assertNotIn("emergency_since",p.committed["registry"]["credentials"][0])
         self.assertEqual(sent,[])
 
     async def test_managed_credential_rename_and_removal_target_binding(self):

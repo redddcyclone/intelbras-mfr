@@ -1208,7 +1208,7 @@
         if(!r){card.append(this._el('h2',this._t('Credencial indisponível')),this._el('p',this._t('Volte a Pessoas e abra o acesso novamente.')));}
         else{
           card.append(this._el('h2',this._title(r.c)),this._el('p',r.u.name+' · '+this._kind(r.c)));
-          if(!this._managed){
+          {
           const label=this._el('label',undefined,'switchrow');const desc=this._el('span');desc.append(this._el('span',this._t('Credencial de emergência'),'label'),this._el('span',this._t('Gerar um aviso especial quando este acesso for utilizado.'),'sub'));
           const input=this._el('input');input.type='checkbox';input.setAttribute('role','switch');input.setAttribute('aria-label',this._t('Credencial de emergência'));input.checked=r.c.emergency===true;input.disabled=this._busy||this._h.user?.is_admin!==true;
           input.addEventListener('change',()=>{const wanted=input.checked;input.checked=r.c.emergency===true;this._set(r.c.record_id,wanted);});
@@ -1222,9 +1222,19 @@
       this.shadowRoot.replaceChildren(style,card);
     }
     async _set(id,enabled){
-      if(this._managed||this._busy||this._h?.user?.is_admin!==true||!this._find(id)||typeof enabled!=='boolean')return;
+      const target=this._find(id);
+      if(this._busy||this._h?.user?.is_admin!==true||!target||typeof enabled!=='boolean')return;
       this._busy=true;this._message='';this._render();
-      try{await this._h.callService('intelbras_mfr','credential_emergency_set_v5021',{record_id:id,enabled});}
+      try{
+        if(this._managed){
+          const {u,c}=target;
+          const raw=await this._h.callWS({type:'call_service',domain:'intelbras_mfr',service:'managed_credential_emergency_set',
+            service_data:{record_id:id,profile_id:u.profile_id,generation:u.generation,kind:c.kind,slot:c.id,
+              expected_label:c.label,expected_enabled:c.emergency===true,enabled},return_response:true});
+          const r=raw?.response??raw?.service_response??raw;
+          if(r?.transmitted!==false||r.record_id!==id||r.emergency!==enabled)throw Error('not saved');
+        }else await this._h.callService('intelbras_mfr','credential_emergency_set_v5021',{record_id:id,enabled});
+      }
       catch(e){this._message=this._t('Não foi possível salvar. Confira a conexão e tente novamente.')}
       finally{this._busy=false;this._load();}
     }

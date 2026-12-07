@@ -102,6 +102,8 @@ class DashboardCapabilityTests(unittest.TestCase):
         self.assertTrue(cbc["user_policy"])
         self.assertEqual(managed["volume_levels"],list(range(4)))
         self.assertTrue(managed["dynamic_pin"])
+        self.assertTrue(managed["emergency_credential"])
+        self.assertTrue(cbc["emergency_credential"])
         self.assertIn("rfid",managed["credential_kinds"])
         self.assertFalse(managed["user_policy"])
         self.assertFalse(managed["ha_admitted"])

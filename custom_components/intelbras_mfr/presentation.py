@@ -78,6 +78,7 @@ def dashboard_capabilities(model_id):
             "volume_levels": list(cap["volume_levels"]),
             "user_policy": bool(cap["user_policy_modes"]),
             "dynamic_pin": "dynamic" in cap["credential_kinds"],
+            "emergency_credential": True,
             "remote_authorization": cap["remote_authorization"],
             "alert_keys": alerts, "ready_views": views,
             "volume_form_ready": True,
@@ -208,7 +209,8 @@ def managed_people_projection(data):
             raise ValueError("Invalid managed credential owner")
         row["credentials"].append({"id": cred["slot"], "kind": cred["kind"],
             "record_id": cred["record_id"], "generation": generation,
-            "label": cred["label"], "status": "confirmed"})
+            "label": cred["label"], "status": "confirmed",
+            "emergency": "emergency_since" in cred})
     for row in users:
         row["credentials"].sort(key=lambda c: (c["kind"], c["id"]))
     users.sort(key=lambda u: u["id"])
