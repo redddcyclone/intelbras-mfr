@@ -73,6 +73,12 @@ class GroupRegistryState:
             if type(op) is dict and "dispatch_at" in op:
                 _require(_epoch(op.pop("dispatch_at")) and op.get("action") not in
                          ("factory_reset", "temporal_inactive"), "invalid dispatch timestamp")
+            if type(op) is dict and ("cancel_id" in op or "cancel_at" in op):
+                _require(_uuid(op.pop("cancel_id", None)) and _epoch(op.pop("cancel_at", None))
+                         and op.get("action") == "enroll" and op.get("state") != "reserved"
+                         and _epoch(stored_op.get("dispatch_at"))
+                         and stored_op["cancel_at"] >= stored_op["dispatch_at"],
+                         "invalid enrollment cancel reservation")
             _require(type(op) is dict and type(op.get("generation")) is int
                      and op["generation"] == generation, "operation generation out of order")
             if op.get("action") == "factory_reset":
@@ -497,6 +503,16 @@ class GroupRegistryState:
             _require(_epoch(dispatch_at) and "dispatch_at" not in op, "invalid dispatch timestamp")
             op["dispatch_at"] = dispatch_at
         op["state"] = "uncertain"
+        return deepcopy(op)
+
+    def reserve_enrollment_cancel(self, operation_id, *, cancel_id, at):
+        op = self._active(operation_id)
+        _require(op["action"] == "enroll" and op["state"] == "uncertain"
+                 and "cancel_id" not in op and _uuid(cancel_id) and _epoch(at)
+                 and _epoch(op.get("dispatch_at")) and at >= op["dispatch_at"],
+                 "current uncancelled enrollment required")
+        op["cancel_id"], op["cancel_at"] = cancel_id, at
+        self._validate()
         return deepcopy(op)
 
     def confirm_mailbox_reconciliation(self, operation_id, *, generation):

@@ -12,6 +12,7 @@ import time
 
 from .credential_bridge import commit_evidence, mailbox_request, reserved_request
 from .operation_contract import mqtt_payload, matches_result
+from .managed_enrollment import EnrollmentObservation, READINGS
 from .reset_bridge import commit_reset_evidence, require_reconciled
 
 _LOGGER = logging.getLogger(__name__)
@@ -22,6 +23,7 @@ _RESERVATIONS = frozenset({
 _EVIDENCE = "credential_evidence_v1"
 _RESET_EVIDENCE = "registry_reset_evidence_v1"
 _RESULT = "operation_result_v1"
+_PROGRESS = "credential_progress_v1"
 _LOCAL_ACTION = {"confirmed": "credential.ack", "reviewed_no_effect": "credential.review",
                  "reviewed_inactive": "credential.review_expired"}
 
@@ -57,6 +59,7 @@ class ManagedCredentialRuntime:
         self._lock = asyncio.Lock()
         self._started_at = self._now() // 1000
         self._local_requests = {}
+        self._enrollment = None
         self._unsubs = []
         self._started = False
         self._closed = False
@@ -74,6 +77,7 @@ class ManagedCredentialRuntime:
                 (self.topic(_EVIDENCE), self._credential_evidence),
                 (self.topic(_RESET_EVIDENCE), self._reset_evidence),
                 (self.topic(_RESULT), self._operation_result),
+                (self.topic(_PROGRESS), self._enrollment_progress),
             ):
                 self._unsubs.append(await self._subscribe(channel, handler, qos=1))
             self._started = True
@@ -88,6 +92,7 @@ class ManagedCredentialRuntime:
             unsubscribe()
         self._unsubs.clear()
         self._local_requests.clear()
+        self._enrollment = None
         # Drain any mutation already in progress before the entry can reload.
         async with self._lock:
             pass
@@ -149,8 +154,69 @@ class ManagedCredentialRuntime:
             await self.persistence.mutate_group("mark_uncertain", op["operation_id"],
                                                 dispatch_at=self._now() // 1000)
             await self._admin(user_id)
+            if op["action"] == "enroll":
+                self._enrollment = EnrollmentObservation(op, ticket, self._now())
             await self._send(request, ticket)
             return op["operation_id"]
+
+    def _live_enrollment(self, op, ticket):
+        observation = self._enrollment
+        return observation if observation and observation.matches(op, ticket, self._now()) else None
+
+    async def _enrollment_progress(self, msg):
+        async with self._lock:
+            try:
+                ticket = self._ticket(transmit=False)
+                op = self._latest_operation()
+                observation = self._live_enrollment(op, ticket)
+                if observation:
+                    observation.observe(self._decode(msg, _PROGRESS), op, ticket["ieee"])
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return
+
+    async def enrollment_status(self, user_id, operation_id):
+        async with self._lock:
+            await self._admin(user_id)
+            if not self._started or self._closed or self.persistence.fault:
+                raise ValueError("Managed registry unavailable")
+            op = self._latest_operation()
+            if not op or op["action"] != "enroll" or op["operation_id"] != operation_id:
+                raise ValueError("Unknown current enrollment")
+            try:
+                ticket = self._ticket(transmit=False)
+                observation = self._live_enrollment(op, ticket)
+            except ValueError:
+                observation = None
+            if observation:
+                result = observation.snapshot(op)
+                result["cancel_available"] = (result["cancel_available"] and self.hass.is_running
+                                              and self._allow_transmit() is True)
+                return result
+            return {"operation_id": operation_id, "kind": op["kind"],
+                    "state": op["state"] if op["state"] not in ("reserved", "uncertain") else "requires_review",
+                    "expected_readings": READINGS[op["kind"]], "observed_readings": None,
+                    "last_reading": None, "detail": None, "cancel_available": False,
+                    "application_confirmed": op["state"] == "confirmed"}
+
+    async def cancel_enrollment(self, user_id, operation_id):
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            op = self._latest_operation()
+            observation = self._live_enrollment(op, ticket)
+            if (not observation or op["operation_id"] != operation_id
+                    or not observation.can_cancel(op)):
+                raise ValueError("Current observed enrollment required")
+            request = mailbox_request(self.persistence, operation_id, now_ms=self._now(),
+                                      action="credential.cancel")
+            # Durable one-shot intent before sending CLOSE. A lost result or
+            # restart requires owner review; never generate a replacement CLOSE.
+            await self.persistence.mutate_group("reserve_enrollment_cancel", operation_id,
+                cancel_id=request["operation_id"], at=self._now() // 1000)
+            await self._admin(user_id)
+            await self._send(request, ticket)
+            return {"operation_id": operation_id, "state": "cancel_requested",
+                    "application_confirmed": False}
 
     def _latest_operation(self):
         data = self.persistence.committed
@@ -222,7 +288,7 @@ class ManagedCredentialRuntime:
             if not op or op["operation_id"] != operation_id or op["state"] not in ("reserved", "uncertain"):
                 raise ValueError("Current uncertain operation required")
             now = self._now() // 1000
-            if now < op.get("dispatch_at", self._started_at) + 135:
+            if now < max(op.get("dispatch_at", self._started_at), op.get("cancel_at", 0)) + 135:
                 raise ValueError("Wait for the correlation window to elapse")
             if confirmation == "OWNER_VERIFIED_NO_EFFECT":
                 op = await self.persistence.mutate_group("review_no_effect", operation_id, owner_verified=True)
@@ -281,6 +347,8 @@ class ManagedCredentialRuntime:
             except Exception:
                 _LOGGER.error("MFR: managed credential evidence persistence failed")
                 return
+            if self._enrollment and self._enrollment.operation_id == parsed["operation_id"]:
+                self._enrollment = None
             # MQTT publication is not proof that Z2M persisted the ACK. If it
             # fails, explicit replay of this evidence can reattempt the ACK.
             try:

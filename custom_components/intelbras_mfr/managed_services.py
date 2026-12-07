@@ -77,6 +77,11 @@ def register_managed_services(hass, runtime):
             lambda u,d: reserve(u,"reserve_temporal_edit",d["record_id"],d["profile"],at=runtime._now()//1000))
         add("managed_temporal_delete", {vol.Required("record_id"): ID, vol.Required("confirmation"): OWNER},
             lambda u,d: reserve(u,"reserve_temporal_delete",d["record_id"]))
+        add("managed_enrollment_status", {vol.Required("operation_id"): ID},
+            lambda u,d: runtime.enrollment_status(u,d["operation_id"]))
+        add("managed_enrollment_cancel", {vol.Required("operation_id"): ID,
+            vol.Required("confirmation"): OWNER},
+            lambda u,d: runtime.cancel_enrollment(u,d["operation_id"]))
         add("managed_operation_replay", {vol.Required("operation_id"): ID},
             lambda u,d: recover(u,"replay",d))
         add("managed_operation_reconcile", {vol.Required("operation_id"): ID},

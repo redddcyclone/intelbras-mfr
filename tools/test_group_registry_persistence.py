@@ -607,5 +607,99 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await restarted.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
         self.assertEqual([req["operation"] for _,req in again],["credential.review","credential.enroll"])
 
+    def progress_message(self, op, event="enrollment_observed", **fields):
+        return dict(version=1, operation_id=op["operation_id"], model_id="LC0001",
+                    ieee_addr=IEEE, generation=op["generation"], group_id=op["group_id"],
+                    kind=op["kind"], event=event, application_confirmed=False) | fields
+
+    async def test_managed_enrollment_progress_and_cancel_racing_success(self):
+        p,g = await self.setup_group()
+        runtime, _, sent, receive = await self.managed_runtime(p)
+        oid = await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"bio","Digital",owner_confirmed=True)
+        op = p.committed["operations"][0]
+        topic = runtime.topic("credential_progress_v1")
+        start = self.progress_message(op,stage=0,slot_ref=4,progress=3,detail=0)
+        with self.assertRaises(ValueError):
+            await runtime.cancel_enrollment("admin",oid)
+        for bad in (start | {"generation":1}, start | {"kind":"pin"}, start | {"progress":5},
+                    start | {"pin":"123456"}, start | {"application_confirmed":True}):
+            await receive(topic,json.dumps(bad))
+        await receive(topic,json.dumps(start),True)
+        self.assertFalse((await runtime.enrollment_status("admin",oid))["cancel_available"])
+        await receive(topic,json.dumps(start))
+        self.assertTrue((await runtime.enrollment_status("admin",oid))["cancel_available"])
+        await receive(topic,json.dumps(start | {"stage":252,"progress":1}))
+        await receive(topic,json.dumps(start | {"stage":252,"progress":2,"detail":1}))
+        status = await runtime.enrollment_status("admin",oid)
+        self.assertEqual((status["observed_readings"],status["last_reading"]),(1,"rejected"))
+        await receive(topic,json.dumps(start | {"stage":252,"slot_ref":5,"progress":3}))
+        self.assertEqual((await runtime.enrollment_status("admin",oid))["observed_readings"],1)
+        with self.assertRaises(ValueError):
+            await runtime.cancel_enrollment("viewer",oid)
+        runtime._now = lambda: 1796640020000
+        await runtime.cancel_enrollment("admin",oid)
+        cancel = sent[-1][1]
+        self.assertEqual(cancel["operation"],"credential.cancel")
+        self.assertEqual(p.committed["operations"][0]["cancel_id"],cancel["operation_id"])
+        with self.assertRaises(ValueError):
+            await runtime.cancel_enrollment("admin",oid)
+        close = self.progress_message(op,"cancel_reply_correlated",cancel_id=cancel["operation_id"],requires_review=True)
+        await receive(topic,json.dumps(close | {"cancel_id":"f"*32}))
+        self.assertEqual((await runtime.enrollment_status("admin",oid))["state"],"cancel_requested")
+        await receive(topic,json.dumps(close))
+        self.assertEqual((await runtime.enrollment_status("admin",oid))["state"],"cancel_reply_requires_review")
+        self.assertEqual(p.committed["operations"][0]["state"],"uncertain")
+        await receive(topic,json.dumps(start | {"stage":255}))
+        self.assertFalse((await runtime.enrollment_status("admin",oid))["application_confirmed"])
+        await receive(runtime.topic("credential_evidence_v1"),json.dumps(self.proof(op,slot=4) | {"version":1}))
+        self.assertTrue((await runtime.enrollment_status("admin",oid))["application_confirmed"])
+        self.assertEqual(len(p.committed["registry"]["credentials"]),1)
+
+    async def test_managed_cancel_restart_and_review_window(self):
+        p,g = await self.setup_group()
+        runtime, _, sent, receive = await self.managed_runtime(p)
+        oid = await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        op = p.committed["operations"][0]
+        start = self.progress_message(op,stage=0,slot_ref=1,progress=2,detail=0)
+        await receive(runtime.topic("credential_progress_v1"),json.dumps(start))
+        runtime._now = lambda: 1796640020000
+        await runtime.cancel_enrollment("admin",oid)
+        await runtime.close()
+        q = self.persistence()
+        await q.load()
+        restarted, _, again, receive = await self.managed_runtime(q)
+        await receive(restarted.topic("credential_progress_v1"),json.dumps(start))
+        self.assertEqual((await restarted.enrollment_status("admin",oid))["state"],"requires_review")
+        with self.assertRaises(ValueError):
+            await restarted.cancel_enrollment("admin",oid)
+        restarted._now = lambda: 1796640140000
+        with self.assertRaises(ValueError):
+            await restarted.review_operation("admin",oid,confirmation="OWNER_VERIFIED_NO_EFFECT")
+        restarted._now = lambda: 1796640160000
+        await restarted.review_operation("admin",oid,confirmation="OWNER_VERIFIED_NO_EFFECT")
+        self.assertEqual([req["operation"] for _,req in again],["credential.review"])
+
+    async def test_managed_physical_abort_and_route_change(self):
+        p,g = await self.setup_group()
+        runtime, _, sent, receive = await self.managed_runtime(p)
+        oid = await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"rfid","Tag",owner_confirmed=True)
+        op = p.committed["operations"][0]
+        topic = runtime.topic("credential_progress_v1")
+        start = self.progress_message(op,stage=0,slot_ref=1,progress=1,detail=0)
+        await receive(topic,json.dumps(start))
+        await receive(topic,json.dumps(start | {"stage":253,"progress":0,"detail":8}))
+        status = await runtime.enrollment_status("admin",oid)
+        self.assertEqual(status["state"],"terminated_requires_review")
+        self.assertEqual(status["detail"],8)
+        self.assertFalse(status["cancel_available"])
+        with self.assertRaises(ValueError):
+            await runtime.cancel_enrollment("admin",oid)
+        runtime.broker_state(False)
+        runtime.broker_state(True)
+        await receive(runtime.router.bridge_state_topic,"online",True)
+        await receive(topic,json.dumps(start))
+        self.assertEqual((await runtime.enrollment_status("admin",oid))["state"],"requires_review")
+        self.assertEqual(len(sent),1)
+
 if __name__ == "__main__":
     unittest.main()
