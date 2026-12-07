@@ -106,6 +106,7 @@
   "zigbee2mqtt/external_extensions/intelbras_mfr/ember.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/models.mjs",
+  "zigbee2mqtt/external_extensions/intelbras_mfr/operations-lc0001.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/persistence.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/transport.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/wire.mjs",

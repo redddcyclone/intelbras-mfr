@@ -27,7 +27,8 @@ Reverse traffic follows the inverse boundary. Local transport acceptance, APS de
 | codec-lc0001.mjs | LC0001 plaintext writers, receive grammar and outbound shape validation. |
 | codec.mjs | Stable application-facing codec API and model dispatch. |
 | transport.mjs / zstack.mjs / ember.mjs | Adapter selection, queue, APS submission, callback correlation. No interpretation of credential business outcomes. |
-| main.mjs | Existing application coordinator; still contains experimental workflows, to be decomposed next. |
+| main.mjs | Extension lifecycle, model selection, transport routing, CBC application coordinator and shared event publication. |
+| operations-lc0001.mjs | LC0001 operation state, experimental authorization and credential workflows, reply correlation, request-driven clock handling. Receives explicit runtime ports from the extension. |
 | persistence.mjs | Existing operation and recovery storage; trial storage remains isolated until migration. |
 
 The plaintext encoders are deliberately not accessible through generic CBC administrative methods. Experimental MQTT commands and log schemas are unchanged. Shared wire sequence semantics are preserved. Packaging continues to use explicit source inventory.
@@ -53,3 +54,9 @@ The plaintext encoders are deliberately not accessible through generic CBC admin
 ## Open evidence gaps
 
 Actual remote authorization expiry and the exact meanings of refusal statuses 02/03, simultaneous RX24 collision, lockout thresholds, and untested model variants remain unresolved. A missing reply is uncertainty, not rejection. Physical validation of individual experimental operations is not final integration certification.
+
+## Second migration: LC0001 service boundary
+
+The LC0001 workflows now belong to a composed service (LC0001Operations), not the extension class. The service owns its volatile state and trial stores. The extension supplies only runtime ports for active target, model, transport, MQTT packet context, logging and event publication. It delegates LC0001 RX, delivery callbacks, periodic polling, target change and stop. There is no inheritance, proxy forwarding, or hidden access to CBC transaction state.
+
+The old experimental bridge keys and diagnostics are deliberately preserved, and the service's internal state is no longer attached directly to the extension. The regression fixtures now inspect the service rather than the extension's fields. Reset clears volatile correlations and preserves disk evidence. This is a structural migration, not a new operation contract; the existing trial gate, delays, storage layout and limitations remain. Next: replace per-operation attempts and duplicated checks with a single bounded transaction coordinator before enabling the model in HA.
