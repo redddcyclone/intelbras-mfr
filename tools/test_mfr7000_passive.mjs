@@ -959,3 +959,34 @@ test('pending persistent authorization cannot actuate or silently register again
         await assert.rejects(g.packet('mfr7000AuthorizationTrial',{ieeeAddr,networkAddress,action}),/outcome uncertain/);
     assert.equal(g.adapter.frames.length,0);
 });
+
+test('credential trial enrollment progress, immediate close, deletion restricted to observed test slot',async t=>{
+    const f=await fixture(t);
+    const args={ieeeAddr,networkAddress,kind:3,group:5};
+    const send=(action,extra={},flags)=>f.packet('mfr7000CredentialTrial',{...args,action,...extra},flags);
+    await assert.rejects(send('START'),/requires enabled option/);
+    f.entity.options.mfr7000_credential_trial=true;
+    await assert.rejects(send('START',{}, {cmd:'publish',retain:true,dup:false}));
+    await assert.rejects(send('DELETE',{slot:4}),/restricted/);
+    await send('START');
+    assert.equal(f.adapter.frames[0][4].subarray(1).toString('hex'),'04000b36000007030001000503e7');
+    f.rx('4105000d36000009030001000500040300');
+    f.rx('4205000d3600000903fc01000500040101');
+    await assert.rejects(send('START'),/close the previous/);
+    f.rx('4305000d3600000903ff01000500040300');
+    assert.ok(f.pub.some(x=>x.data.event==='test_credential_observed'&&x.data.slot_ref===4));
+    await send('CLOSE');
+    assert.equal(f.adapter.frames[1][4].subarray(1).toString('hex'),'04000b3600000703fe01000503e7');
+    f.rx('4405000d3600000903fe01000503e70001');
+    f.ext.mfr7000CredentialAttempt.at-=46000;
+    await assert.rejects(send('DELETE',{slot:5}),/restricted/);
+    await send('DELETE',{slot:4});
+    assert.equal(f.adapter.frames[2][4].subarray(1).toString('hex'),'04000c370000080300010005000401');
+    f.rx('4505000d37000009030001000500040100');
+    assert.equal(f.ext.mfr7000TrialCredentials.size,1);
+    f.rx('4605000d370000090300010005000401ff');
+    assert.equal(f.ext.mfr7000TrialCredentials.size,0);
+    f.ext.mfr7000CredentialAttempt.at-=46000;
+    await assert.rejects(send('DELETE',{slot:4}),/restricted/);
+    assert.equal(f.adapter.frames.length,3);
+});

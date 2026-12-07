@@ -1,5 +1,5 @@
 import {CLUSTER, MAX_PAYLOAD, fail} from './common.mjs';
-import {encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
+import {encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
 
 const DIRECT = 0;
 const PROFILE_ZDO = 0x0000;
@@ -141,6 +141,12 @@ export class EmberTransport {
         return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:register?'auth_register':'auth_control'});
     }
 
+    async sendMfr7000CredentialTrial({destination,transactionId,ieeeAddr,action,kind,group,slot}) {
+        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 credential trial requires selected LC0001');
+        const data=encodeMfr7000CredentialTrial({ieeeAddr,action,kind,group,slot});
+        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'credential'});
+    }
+
     async #submit({destination,sourceEndpoint,transactionId,data,requestAck,trial}) {
         if (!this.running || !this.isLive() || !validNwk(destination) || !this.acceptsSource(destination) ||
             !Number.isSafeInteger(transactionId) ||
@@ -153,6 +159,12 @@ export class EmberTransport {
                     trial==='auth_control' ? (data.length===21 && data.subarray(1,8).equals(Buffer.from('0400113100000d','hex')) &&
                     [0,1].includes(data[8]) && data.readUInt16BE(9)===1 && data.readUInt16BE(19)===1 &&
                     /^\d{8}$/.test(data.subarray(11,19).toString('ascii'))) :
+                    trial==='credential' ? ((data.length===15||data.length===16) &&
+                    [1,2,3].includes(data[8]) && data[10]===1 && data.readUInt16BE(11)>0 && data.readUInt16BE(11)<999 &&
+                    (data.length===15 ? (data.subarray(1,8).equals(Buffer.from('04000b36000007','hex')) &&
+                        [0,0xfe].includes(data[9]) && data.readUInt16BE(13)===999) :
+                        (data.subarray(1,8).equals(Buffer.from('04000c37000008','hex')) &&
+                        data[9]===0 && data.readUInt16BE(13)>0 && data.readUInt16BE(13)<999 && data[15]===1))) :
                     trial==='clock' ? (data.length===12 && data.subarray(1,4).equals(Buffer.from('240008','hex')) &&
                     Math.abs(data.readUInt32BE(4)-data.readUInt32BE(8))<=14*3600) :
                     (trial===true && data.length===9 && data.subarray(1,8).equals(Buffer.from('04000513040001','hex')) && data[8]<=3))) :

@@ -207,6 +207,20 @@ function encodeMfr7000ClockTrial({ieeeAddr,timeZone,nowMs=Date.now()}) {
     const clock=zoneClock(nowMs,validatedClockZone(timeZone));
     return Buffer.concat([Buffer.from([seq=(seq+1)&127]),clockSyncClear(clock)]);
 }
+// Owner-present enrollment trial: no supplied PIN, biometric data or RFID identifier.
+function encodeMfr7000CredentialTrial({ieeeAddr,action,kind,group,slot}) {
+    if(!normalizedIeee(ieeeAddr)||![1,2,3].includes(kind)||!Number.isInteger(group)||group<1||group>=999)
+        fail('invalid credential trial target');
+    let clear;
+    if(action==='START'||action==='CLOSE') {
+        const body=Buffer.from([kind,action==='START'?0:0xfe,1,0,0,3,0xe7]);
+        body.writeUInt16BE(group,3);clear=frame(0x36,0,body);
+    } else if(action==='DELETE'&&Number.isInteger(slot)&&slot>=1&&slot<999) {
+        const body=Buffer.from([kind,0,1,0,0,0,0,1]);
+        body.writeUInt16BE(group,3);body.writeUInt16BE(slot,5);clear=frame(0x37,0,body);
+    } else fail('invalid credential trial action');
+    return Buffer.concat([Buffer.from([seq=(seq+1)&127]),clear]);
+}
 function volumeClear(v) {
     if (!Number.isInteger(v) || v < 0 || v > 5) throw new RangeError('volume 0..5');
     return frame(0xd3,4,Buffer.from([v]));
@@ -483,4 +497,4 @@ const codec = {
     remoteControl: ({value,ieeeAddr,modelId}) => encrypt({ieeeAddr,modelId,clear:controlClear(value)}),
 };
 
-export {codec, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};
+export {codec, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};

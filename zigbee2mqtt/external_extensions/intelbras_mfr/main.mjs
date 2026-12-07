@@ -107,6 +107,9 @@ export default class IntelbrasMFRAPS {
         this.mfr7000AuthorizationAttempt=null;
         this.mfr7000AuthorizationRecords=new Map();
         this.mfr7000AuthorizationStore=new AuthorizationTrialStore();
+        this.mfr7000CredentialSession=null;
+        this.mfr7000CredentialAttempt=null;
+        this.mfr7000TrialCredentials=new Map();
         this.warnedAmbiguous = false;
     }
 
@@ -139,6 +142,7 @@ export default class IntelbrasMFRAPS {
             this.mfr7000ClockAttempt=null;
             this.mfr7000AuthorizationAttempt=null;
             this.mfr7000AuthorizationRecords.clear();
+            this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();
             this.clockTimeZone = null;
             this.clockLastSentAt = null;
             this.lastTx = null;
@@ -208,6 +212,7 @@ export default class IntelbrasMFRAPS {
             mfr7000RemoteTrial: async request => this.mfr7000RemoteTrial(request),
             mfr7000ClockTrial: async request => this.mfr7000ClockTrial(request),
             mfr7000AuthorizationTrial: async request => this.mfr7000AuthorizationTrial(request),
+            mfr7000CredentialTrial: async request => this.mfr7000CredentialTrial(request),
             createUser: async ({ieeeAddr, networkAddress, userId: id, operationId=null, profile=null}) => this.sendCoded('createUser', ieeeAddr, networkAddress, id, operationId, profile),
             editUserPolicy: async ({ieeeAddr, networkAddress, userId, profile, operationId}) =>
                 this.sendUserPolicy(ieeeAddr,networkAddress,userId,profile,operationId),
@@ -253,6 +258,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000ClockAttempt=null;
         this.mfr7000AuthorizationAttempt=null;
         this.mfr7000AuthorizationRecords.clear();
+        this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();
         clearInterval(this.recoveryTimer);
         this.recoveryTimer = null;
         this.clearTemporaryConfirmations();
@@ -685,7 +691,7 @@ export default class IntelbrasMFRAPS {
     // A single shared guard for both trial kinds. Never queue a second action.
     mfr7000TrialBusy() {
         const now=Date.now();
-        return this.mfr7000VolumeInFlight || [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000ClockAttempt,this.mfr7000AuthorizationAttempt]
+        return this.mfr7000VolumeInFlight || !!this.mfr7000CredentialSession || [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000ClockAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000CredentialAttempt]
             .some(job=>job && (now<job.at || now-job.at<45000));
     }
 
@@ -882,6 +888,97 @@ export default class IntelbrasMFRAPS {
             this.mfr7000AuthorizationReport(job,'persistent_registration_saved');
         } catch(_) {
             this.mfr7000AuthorizationReport(job,'persistent_storage_error',{detail:'registration outcome requires owner review'});
+        }
+    }
+
+    mfr7000CredentialTarget(ieeeAddr,networkAddress) {
+        if(!this.live||this.targetIeee!==normalizedIeee(ieeeAddr)||this.selectedLockModelId!=='LC0001'||
+            this.transport?.name!=='Ember (experimental)'||!this.acceptsSource(networkAddress)||
+            this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_credential_trial!==true||
+            !this.basicMqttGuardReady()||this.basicMqttContext.getStore()?.blocked!==false)
+            fail('MFR 7000 credential trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+    }
+    mfr7000CredentialReport(job,event,extra={}) {
+        const payload={model_id:'LC0001',ieee_addr:job.ieeeAddr,observed_at:new Date().toISOString(),
+            transaction_id:job.transactionId,action:job.action,kind:job.kind,group_ref:job.group,
+            event,application_confirmed:false,...extra};
+        this.logger.info?.('[MFR7000-CREDENTIAL] '+JSON.stringify(payload));
+        this.mqtt?.publish?.('intelbras_mfr/mfr7000_credential_trial',JSON.stringify(payload),{clientOptions:{retain:false}});
+    }
+    async mfr7000CredentialTrial({ieeeAddr,networkAddress,action,kind,group,slot}={}) {
+        this.mfr7000CredentialTarget(ieeeAddr,networkAddress);
+        if(!['START','CLOSE','DELETE'].includes(action)||![1,2,3].includes(kind)||
+            !Number.isInteger(group)||group<1||group>=999||
+            (action==='DELETE'?(!Number.isInteger(slot)||slot<1||slot>=999):slot!==undefined))
+            fail('invalid credential trial request');
+        const key=JSON.stringify([group,kind,slot]);
+        const check=()=>{
+            const session=this.mfr7000CredentialSession;
+            if(action==='CLOSE'){
+                if(!session||session.group!==group||session.kind!==kind||session.ieeeAddr!==ieeeAddr||
+                    session.networkAddress!==networkAddress||session.closeSent)
+                    fail('close requires matching active enrollment');
+            } else {
+                if(session)fail('close the previous enrollment first');
+                if(this.mfr7000TrialBusy()&&!this.mfr7000VolumeInFlight) {
+                    // The queue's own mutex is excluded by the caller below.
+                    fail('MFR 7000 trial: wait 45 seconds between individual probes');
+                }
+                if(action==='DELETE'&&!this.mfr7000TrialCredentials.has(key))
+                    fail('delete restricted to a credential enrolled in this test session');
+            }
+        };
+        if(this.mfr7000VolumeInFlight)fail('another trial is in flight');
+        check();
+        const deadline=Date.now()+15000;
+        this.mfr7000VolumeInFlight=true;
+        try{
+            return await this.transport.execute(async()=>{
+                this.mfr7000CredentialTarget(ieeeAddr,networkAddress);
+                if(Date.now()>=deadline)fail('credential trial expired while queued');
+                const existing=this.mfr7000CredentialSession;
+                if(action==='CLOSE'&&(!existing||existing.group!==group||existing.kind!==kind||
+                    existing.ieeeAddr!==ieeeAddr||existing.networkAddress!==networkAddress||existing.closeSent))
+                    fail('enrollment changed while queued');
+                if(action==='DELETE'&&!this.mfr7000TrialCredentials.has(key))fail('test credential no longer available');
+                const job={ieeeAddr,networkAddress,action,kind,group,slot,at:Date.now(),transactionId:this.transport.nextTransactionId()};
+                this.mfr7000CredentialAttempt=job;
+                if(action==='START')this.mfr7000CredentialSession={ieeeAddr,networkAddress,group,kind,slot:null,terminal:false,closeSent:false,at:job.at};
+                if(action==='CLOSE')existing.closeSent=true;
+                this.mfr7000CredentialReport(job,'submitting');
+                let receipt;
+                try {receipt=await this.transport.sendMfr7000CredentialTrial({destination:networkAddress,
+                    transactionId:job.transactionId,ieeeAddr,action,kind,group,slot});}
+                catch(_) {this.mfr7000CredentialReport(job,'submit_error',{detail:'uncertain; stop trial and review physically'});fail('credential trial submission uncertain');}
+                this.mfr7000CredentialReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
+                if(!receipt.accepted)fail('credential trial rejected; stop and review physically');
+                return {transportAccepted:true,applicationConfirmed:false};
+            });
+        } finally {this.mfr7000VolumeInFlight=false;}
+    }
+    observeMfr7000CredentialTrial(decoded,sourceNwk) {
+        const job=this.mfr7000CredentialAttempt,session=this.mfr7000CredentialSession,now=Date.now();
+        if(!job||job.ieeeAddr!==this.targetIeee||job.networkAddress!==sourceNwk||now<job.at||now-job.at>=120000)return;
+        for(const ev of decoded.events) {
+            if(ev.kind!==job.kind||ev.group_ref!==job.group)continue;
+            if(ev.event==='enrollment_observation'&&session&&session.group===ev.group_ref&&session.kind===ev.kind){
+                this.mfr7000CredentialReport(job,'enrollment_observed',{stage:ev.stage,slot_ref:ev.slot_ref,progress:ev.progress,detail:ev.detail});
+                if(ev.stage===0&&ev.detail===0&&!session.terminal&&ev.slot_ref>=1&&ev.slot_ref<999)
+                    session.slot=ev.slot_ref;
+                if(ev.stage===0xff&&!session.terminal&&session.slot===ev.slot_ref&&ev.detail===0&&!session.closeSent){
+                    const key=JSON.stringify([session.group,session.kind,session.slot]);
+                    this.mfr7000TrialCredentials.set(key,true);
+                    this.mfr7000CredentialReport(job,'test_credential_observed',{slot_ref:session.slot});
+                    session.terminal=true;
+                }
+                if(ev.stage===0xfd)session.terminal=true;
+                if(ev.stage===0xfe&&session.closeSent&&ev.slot_ref===999&&ev.progress===0&&ev.detail===1)
+                    this.mfr7000CredentialSession=null;
+            }
+            if(ev.event==='deletion_observation'&&job.action==='DELETE'&&ev.slot_ref===job.slot) {
+                this.mfr7000CredentialReport(job,'deletion_observed',{slot_ref:ev.slot_ref,status:ev.status});
+                if(ev.status===255)this.mfr7000TrialCredentials.delete(JSON.stringify([job.group,job.kind,job.slot]));
+            }
         }
     }
 
@@ -1334,6 +1431,12 @@ export default class IntelbrasMFRAPS {
             this.finishPersistentAuthorization(authorization);
             return;
         }
+        const credential=this.mfr7000CredentialAttempt;
+        if(sourceEndpoint===0&&credential?.transactionId===transactionId&&this.targetIeee===credential.ieeeAddr&&
+            this.selectedLockModelId==='LC0001'&&this.acceptsSource(credential.networkAddress)){
+            this.mfr7000CredentialReport(credential,'delivery_callback',{outcome,detail,aps_ack_requested:true});
+            return;
+        }
         // Confirm for our ZCL Default Response on EP1. This is transport
         // only and never proof that the lock processed a business action.
         if (sourceEndpoint === 1 && this.defaultRspConfirms.has(transactionId)) {
@@ -1529,6 +1632,7 @@ export default class IntelbrasMFRAPS {
                 tlv_types:decoded.tlvTypes.map(hexByte),events:decoded.events}:{})});
         this.logger.debug?.('[MFR7000-DIAG] RX seq='+aps[0]+' bytes='+aps.length+' '+(decoded?'format='+hexByte(decoded.format)+' events='+decoded.events.map(e=>e.event).join(','):'rejected '+reason));
         if(!decoded)return;
+        this.observeMfr7000CredentialTrial(decoded,sourceNwk);
         for(const event of decoded.events){
             if(event.event==='access'||event.event==='lock_state')continue;
             this.mqtt?.publish?.('intelbras_mfr/mfr7000_observation',JSON.stringify({...context,...event}),{clientOptions:{retain:false}});
