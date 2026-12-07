@@ -5,7 +5,8 @@ authorization. This module does not publish, subscribe or retransmit.
 """
 from .operation_contract import build_request
 
-_ACTIONS = {"enroll": "credential.enroll", "delete": "credential.delete", "group_delete": "group.delete"}
+_ACTIONS = {"enroll": "credential.enroll", "delete": "credential.delete", "group_delete": "group.delete",
+            "temporal_create": "temporal.create", "temporal_edit": "temporal.edit", "temporal_delete": "temporal.delete"}
 
 
 def reserved_request(persistence, operation_id, *, now_ms):
@@ -17,13 +18,22 @@ def reserved_request(persistence, operation_id, *, now_ms):
     if (not op or op["state"] != "reserved" or op["action"] not in _ACTIONS
             or op["generation"] != data["registry"]["generation"]):
         raise ValueError("no current reserved operation")
-    params = {"generation":op["generation"], "group_id":op["group_id"]}
-    if op["action"] != "group_delete":
-        params["kind"] = op["kind"]
-    if op["action"] == "delete":
-        params.update(slot=op["slot"], confirm="OWNER_APPROVED_CREDENTIAL_DELETE")
-    elif op["action"] == "group_delete":
-        params["confirm"] = "OWNER_VERIFIED_EMPTY_GROUP"
+    if op["action"].startswith("temporal_"):
+        params = {"generation":op["generation"], "kind":op["kind"], "profile":op["profile"]}
+        if op["action"] == "temporal_create":
+            params["confirm"] = "OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY"
+        else:
+            params["slot"] = op["slot"]
+            if op["action"] == "temporal_delete":
+                params["confirm"] = "OWNER_APPROVED_CREDENTIAL_DELETE"
+    else:
+        params = {"generation":op["generation"], "group_id":op["group_id"]}
+        if op["action"] != "group_delete":
+            params["kind"] = op["kind"]
+        if op["action"] == "delete":
+            params.update(slot=op["slot"], confirm="OWNER_APPROVED_CREDENTIAL_DELETE")
+        elif op["action"] == "group_delete":
+            params["confirm"] = "OWNER_VERIFIED_EMPTY_GROUP"
     return build_request(model_id="LC0001", ieee_addr=data["ieee_addr"], operation=_ACTIONS[op["action"]],
                          parameters=params, now_ms=now_ms, operation_id=operation_id)
 
@@ -48,22 +58,29 @@ def mailbox_request(persistence, operation_id, *, now_ms, action):
 
 async def commit_evidence(persistence, payload, *, trusted_live_message, now_ms):
     """Commit before building ACK. Duplicate delivery can only acknowledge the same proof."""
-    if trusted_live_message is not True or type(payload) is not dict or set(payload) != {
-        "version","operation_id","model_id","ieee_addr","generation","action","group_id","kind",
-        "slot","application_confirmed","delivery"
+    if trusted_live_message is not True or type(payload) is not dict:
+        raise ValueError("invalid credential evidence")
+    temporal = payload.get("action") in ("temporal_create","temporal_edit","temporal_delete")
+    if set(payload) != {
+        "version","operation_id","model_id","ieee_addr","generation","action",
+        "kind","slot","application_confirmed","delivery", "profile" if temporal else "group_id"
     } or type(payload["version"]) is not int or payload["version"] != 1:
         raise ValueError("invalid credential evidence")
     data = persistence.committed
     if (persistence.fault or not data or data.get("model_id") != "LC0001"
             or payload["model_id"] != "LC0001" or payload["ieee_addr"] != data["ieee_addr"]
             or type(payload["generation"]) is not int or payload["generation"] != data["registry"]["generation"]
-            or type(payload["group_id"]) is not int or type(payload["slot"]) is not int
+            or (not temporal and type(payload["group_id"]) is not int)
+            or (payload["slot"] is not None if temporal and payload["kind"] == "dynamic" else type(payload["slot"]) is not int)
             or payload["application_confirmed"] is not True or payload["delivery"] != "confirmed"):
         raise ValueError("credential evidence binding mismatch")
     op = next((r for r in data["operations"] if r["operation_id"] == payload["operation_id"]), None)
     if (not op or op["action"] not in _ACTIONS
-            or any(op[k] != payload[k] for k in ("generation","action","group_id","kind"))):
+            or any(op[k] != payload[k] for k in ("generation","action","kind","profile" if temporal else "group_id"))):
         raise ValueError("unknown or mismatched operation")
+    if temporal:
+        from .temporal_profile import validate_profile
+        validate_profile(payload["kind"], payload["profile"])
     if op["state"] == "confirmed":
         if op["slot"] != payload["slot"]:
             raise ValueError("conflicting duplicate evidence")

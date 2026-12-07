@@ -398,6 +398,24 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OSError):
             await commit_evidence(p,self.proof(op) | {"version":1},trusted_live_message=True,now_ms=1796640000000)
         self.assertEqual(p.committed["operations"][0]["state"],"reserved")
+    async def test_temporal_bridge_exact_profile_and_null_dynamic_slot(self):
+        from intelbras_mfr.credential_bridge import reserved_request, commit_evidence
+        p,_=await self.setup_group()
+        profile=self.dynamic()
+        op=await p.mutate_group("reserve_temporal_create","dynamic","Visita",profile)
+        req=reserved_request(p,op["operation_id"],now_ms=1796640000000)
+        self.assertEqual(req["operation"],"temporal.create")
+        self.assertEqual(req["parameters"]["profile"],profile)
+        evidence=self.temporal_proof(op,slot=None) | {"version":1}
+        with self.assertRaises(ValueError):
+            await commit_evidence(p,evidence | {"pin":"12345678"},trusted_live_message=True,now_ms=1796640000000)
+        with self.assertRaises(ValueError):
+            await commit_evidence(p,evidence | {"profile":profile | {"end":profile["end"]+1}},trusted_live_message=True,now_ms=1796640000000)
+        ack=await commit_evidence(p,evidence,trusted_live_message=True,now_ms=1796640000000)
+        self.assertEqual(ack["operation"],"credential.ack")
+        self.assertIsNone(p.committed["registry"]["credentials"][0]["slot"])
+        await commit_evidence(p,evidence,trusted_live_message=True,now_ms=1796640000000)
+        self.assertEqual(len(p.committed["registry"]["credentials"]),1)
 
 if __name__ == "__main__":
     unittest.main()

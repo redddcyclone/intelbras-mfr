@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import {validTemporalProfile,temporalKey,validTemporalSlot} from './temporal-profile.mjs';
 import {validMfr7000TemporaryProfile} from './codec.mjs';
 import {fileURLToPath} from 'node:url';
 import {dirname} from 'node:path';
@@ -249,13 +250,13 @@ function validAuthorizationTrialRecord(row) {
         ['pending','confirmed'].includes(row.status);
 }
 class PrivateAuthorizationRecordStore {
-    constructor(path,validate) {this.path=path;this.validate=validate;}
+    constructor(path,validate,maxBytes=2048) {this.path=path;this.validate=validate;this.maxBytes=maxBytes;}
     read() {
         let fd;
         try {
             fd=fs.openSync(this.path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
             const st=fs.fstatSync(fd);
-            if(!st.isFile()||st.size>2048||(st.mode&0o077)!==0)throw Error();
+            if(!st.isFile()||st.size>this.maxBytes||(st.mode&0o077)!==0)throw Error();
             const row=JSON.parse(fs.readFileSync(fd,'utf8'));
             if(!this.validate(row))throw Error();
             return row;
@@ -265,7 +266,7 @@ class PrivateAuthorizationRecordStore {
         } finally {if(fd!==undefined)fs.closeSync(fd);}
     }
     write(row) {
-        if(!this.validate(row))throw Error('invalid authorization storage record');
+        if(!this.validate(row)||Buffer.byteLength(JSON.stringify(row),'utf8')>this.maxBytes)throw Error('invalid private storage record');
         const temp=this.path+'.'+randomBytes(8).toString('hex')+'.tmp';
         let fd;
         try {
@@ -307,18 +308,36 @@ export {AuthorizationTrialStore, AUTH_TRIAL_FILE,RemoteAuthorizationStore,REMOTE
 
 const MANAGED_CREDENTIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_credential_evidence.json',import.meta.url));
 function validManagedCredential(row){
-    if(!row||Object.keys(row).sort().join(',')!=='action,generation,group_id,ieee_addr,kind,operation_id,slot,started_at,state,version'||
+    const fields='action,generation,group_id,ieee_addr,kind,operation_id,slot,started_at,state,version';
+    if(!row||![fields,fields.replace(',version',',vault,version'),
+        'action,generation,group_id,ieee_addr,kind,operation_id,pending_pin,profile,slot,started_at,state,vault,version'].includes(Object.keys(row).sort().join(','))||
         row.version!==1||typeof row.ieee_addr!=='string'||normalizedIeee(row.ieee_addr)!==row.ieee_addr||
         !Number.isSafeInteger(row.generation)||row.generation<0||typeof row.operation_id!=='string'||!/^[a-f0-9]{32}$/.test(row.operation_id)||
-        !Number.isSafeInteger(row.started_at)||row.started_at<1577836800000||!Number.isInteger(row.group_id)||row.group_id<1||row.group_id>998||
+        !Number.isSafeInteger(row.started_at)||row.started_at<1577836800000||
         !['pending','confirmed','acknowledged','reviewed_no_effect'].includes(row.state))return false;
+    const validPin=(kind,pin)=>typeof pin==='string'&&(kind==='dynamic'?/^[0-9]{8}$/:/^[0-9]{6}$/).test(pin);
+    const vault=row.vault??[];
+    if(!Array.isArray(vault)||vault.length>256||!vault.every(v=>v&&Object.keys(v).sort().join(',')==='kind,pin,profile,slot'&&
+        validTemporalProfile(v.kind,v.profile)&&validTemporalSlot(v.kind,v.slot)&&validPin(v.kind,v.pin))||
+        new Set(vault.map(v=>temporalKey(v.kind,v.profile))).size!==vault.length||
+        new Set(vault.filter(v=>v.kind==='temporary').map(v=>v.profile.category+':'+v.slot)).size!==vault.filter(v=>v.kind==='temporary').length)return false;
+    if(['temporal_create','temporal_edit','temporal_delete'].includes(row.action)){
+        if(row.group_id!==null||!Array.isArray(row.vault)||!validTemporalProfile(row.kind,row.profile)||
+            (row.action==='temporal_edit'&&(row.kind!=='temporary'||row.profile.category!==32))||
+            (row.action==='temporal_delete'&&row.kind!=='temporary'))return false;
+        const pendingCreate=row.action==='temporal_create'&&row.state==='pending';
+        if(pendingCreate?!validPin(row.kind,row.pending_pin):row.pending_pin!==null)return false;
+        return row.action==='temporal_create'&&['pending','reviewed_no_effect'].includes(row.state)?
+            row.slot===null:validTemporalSlot(row.kind,row.slot);
+    }
+    if('profile' in row||'pending_pin' in row||!Number.isInteger(row.group_id)||row.group_id<1||row.group_id>998)return false;
     if(row.action==='group_delete')return row.kind==='group'&&row.slot===999;
     if(!['enroll','delete'].includes(row.action)||!['pin','bio','rfid'].includes(row.kind))return false;
     if(row.action==='enroll'&&['pending','reviewed_no_effect'].includes(row.state))return row.slot===null;
     return Number.isInteger(row.slot)&&row.slot>=1&&row.slot<=998;
 }
 export class ManagedCredentialStore extends PrivateAuthorizationRecordStore{
-    constructor(path=MANAGED_CREDENTIAL_FILE){super(path,validManagedCredential);}
+    constructor(path=MANAGED_CREDENTIAL_FILE){super(path,validManagedCredential,131072);}
 }
 
 const CREDENTIAL_TRIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_credential_trial.json',import.meta.url));

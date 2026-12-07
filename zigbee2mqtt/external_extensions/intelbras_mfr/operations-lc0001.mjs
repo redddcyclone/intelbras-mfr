@@ -25,7 +25,8 @@ export class LC0001Operations {
         this.credentialAttempt=null;
         this.trialCredentials=new Map();
         this.credentialStore=new CredentialTrialStore();
-        this.managedCredentials=new ManagedCredentials(ports,{busy:()=>this.trialBusy(),legacyStore:this.credentialStore});
+        this.managedCredentials=new ManagedCredentials(ports,{busy:()=>this.trialBusy(),legacyStore:this.credentialStore,
+            legacyTemporal:()=>!!this.temporaryStore.read()||!!this.dynamicStore.read(),clockInitialized:ieee=>this.clockInitialized(ieee)});
         this.temporaryStore=new TemporaryTrialStore();this.temporaryAttempt=null;
         this.dynamicStore=new DynamicTrialStore();this.dynamicAttempt=null;
     }
@@ -132,7 +133,7 @@ export class LC0001Operations {
     async executeOperation(request,target){
         if(request.operation==='volume.set')return this.volumeTrial({...target,volume:request.parameters.level,mode:'plaintext',request});
         if(request.operation==='clock.sync')return this.clockTrial({...target,timeZone:request.parameters.time_zone,request});
-        if(request.operation.startsWith('credential.')||request.operation==='group.delete')return this.managedCredentials.execute(request,target);
+        if(request.operation.startsWith('credential.')||request.operation.startsWith('temporal.')||request.operation==='group.delete')return this.managedCredentials.execute(request,target);
         return this.managedAuthorization.execute(request,target);
     }
 
@@ -620,12 +621,14 @@ export class LC0001Operations {
     }
     async temporaryTrial({ieeeAddr,networkAddress,action,category,reference,group,confirm,startDelay,duration,days,from,to}={}) {
         this.temporaryTarget(ieeeAddr,networkAddress);
+                if(!this.managedCredentials.legacyAllowed(ieeeAddr))fail('legacy temporal trial disabled by managed mailbox');
         if(!['CREATE','EDIT','DELETE','FORGET_INACTIVE','DELETE_EMPTY_GROUP'].includes(action))fail('invalid temporary trial action');
         if(this.trialBusy())fail('MFR 7000 trial: wait 45 seconds between individual probes');
         const deadline=Date.now()+15000;
         return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
             expiredMessage:'temporary trial expired while queued'},async lease=>{
                 this.temporaryTarget(ieeeAddr,networkAddress);
+                if(!this.managedCredentials.legacyAllowed(ieeeAddr))fail('legacy temporal trial disabled by managed mailbox');
                 const old=this.temporaryStore.read(),now=Math.floor(Date.now()/1000);
                 if(old&&old.ieeeAddr!==ieeeAddr)fail('temporary trial store belongs to another lock');
                 let profile=null;
@@ -740,6 +743,7 @@ export class LC0001Operations {
     }
     async dynamicTrial({ieeeAddr,networkAddress,action,confirm}={}){
         this.dynamicTarget(ieeeAddr,networkAddress);
+                if(!this.managedCredentials.legacyAllowed(ieeeAddr))fail('legacy temporal trial disabled by managed mailbox');
         if(!((action==='CREATE'&&confirm==='OWNER_VERIFIED_NO_ACTIVE_DYNAMIC_PIN')||
             (action==='FORGET_EXPIRED'&&confirm==='OWNER_VERIFIED_EXPIRED_TEST_PIN')))
             fail('invalid owner-confirmed dynamic trial action');
@@ -748,6 +752,7 @@ export class LC0001Operations {
         return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
             expiredMessage:'dynamic trial expired while queued'},async lease=>{
                 this.dynamicTarget(ieeeAddr,networkAddress);
+                if(!this.managedCredentials.legacyAllowed(ieeeAddr))fail('legacy temporal trial disabled by managed mailbox');
                 const old=this.dynamicStore.read(),now=Math.floor(Date.now()/1000);
                 if(old&&old.ieeeAddr!==ieeeAddr)fail('dynamic trial store belongs to another lock');
                 if(action==='FORGET_EXPIRED'){

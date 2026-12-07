@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 _ID = re.compile(r"[a-f0-9]{32}")
 _IEEE = re.compile(r"0x[0-9a-f]{16}")
 from .model_catalog import model_capabilities, supports_operation_v1, valid_volume
+from .temporal_profile import validate_profile
 _MAX_TTL_MS = 15000
 
 
@@ -33,6 +34,23 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
             ZoneInfo(zone)
         except (ValueError, ZoneInfoNotFoundError):
             raise ValueError("unknown v1 time zone") from None
+    elif operation.startswith("temporal.") or operation == "credential.inactive":
+        generation, kind, profile = (parameters.get(k) for k in ("generation", "kind", "profile"))
+        validate_profile(kind, profile)
+        if type(generation) is not int or not 0 <= generation <= 9007199254740991:
+            raise ValueError("invalid generation")
+        slot = parameters.get("slot")
+        valid_slot = slot is None if kind == "dynamic" else type(slot) is int and 1 <= slot <= 998
+        if operation == "temporal.create" and set(parameters) == {"confirm","generation","kind","profile"} and parameters["confirm"] == "OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY":
+            pass
+        elif operation == "temporal.edit" and set(parameters) == {"generation","kind","profile","slot"} and kind == "temporary" and profile["category"] == 32 and valid_slot:
+            pass
+        elif operation == "temporal.delete" and set(parameters) == {"confirm","generation","kind","profile","slot"} and kind == "temporary" and valid_slot and parameters["confirm"] == "OWNER_APPROVED_CREDENTIAL_DELETE":
+            pass
+        elif operation == "credential.inactive" and set(parameters) == {"confirm","generation","kind","profile","slot"} and valid_slot and parameters["confirm"] == "OWNER_VERIFIED_INACTIVE_CREDENTIAL":
+            pass
+        else:
+            raise ValueError("invalid temporal operation")
     elif operation.startswith("credential.") or operation == "group.delete":
         generation, group, kind = (parameters.get(k) for k in ("generation", "group_id", "kind"))
         valid_gen = type(generation) is int and 0 <= generation <= 9007199254740991
@@ -100,7 +118,7 @@ def matches_result(result, request):
             and all(result[k] == request[k] for k in ("operation_id", "operation", "target"))
             and result["stage"] in ("submission", "delivery")
             and result["submission"] in ("accepted", "unknown", "not_sent")
-            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume", "credential.result", "credential.ack", "credential.review") and result["stage"] == "submission" and result["delivery"] is None))
+            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume", "credential.result", "credential.ack", "credential.review", "credential.inactive") and result["stage"] == "submission" and result["delivery"] is None))
             and result["delivery"] in (None, "confirmed", "expired", "failed")
             and (result["stage"] != "delivery" or result["delivery"] is not None)
             and result["application_confirmed"] is False and result["physical_confirmed"] is False)
