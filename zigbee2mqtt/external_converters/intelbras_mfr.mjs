@@ -338,6 +338,15 @@ const mfr7000TemporaryTrial={key:['mfr7000_temporary_trial_action'],convertSet:a
     const result=await getBridge().mfr7000TemporaryTrial({...assertTarget(meta),...value});
     if(result?.transportAccepted!==true)throw Error('MFR: temporary trial not accepted locally');
 }};
+const mfr7000DynamicTrial={key:['mfr7000_dynamic_trial_action'],convertSet:async(_entity,key,value,meta)=>{
+    if(key!=='mfr7000_dynamic_trial_action'||!value||typeof value!=='object'||Array.isArray(value)||
+        Object.keys(value).sort().join(',')!=='action,confirm'||
+        !['CREATE','FORGET_EXPIRED'].includes(value.action))
+        throw Error('MFR: invalid dynamic trial request');
+    if(meta?.options?.mfr7000_dynamic_trial!==true)throw Error('MFR: dynamic trial disabled');
+    const result=await getBridge().mfr7000DynamicTrial({...assertTarget(meta),...value});
+    if(result?.transportAccepted!==true)throw Error('MFR: dynamic trial not accepted locally');
+}};
 const ignoreMfr7000ZclState={cluster:'closuresDoorLock',type:['attributeReport','readResponse'],convert:()=>undefined};
 
 function definition(modelID, model) {
@@ -351,7 +360,7 @@ function definition(modelID, model) {
         ...(modelID === '4UYLTLTE' ? {icon: 'device_icons/mfr3000v.png'} : {}),
         description: 'Zigbee smart lock with fingerprint and PIN access',
         fromZigbee: [lastMessageRssi, batteryPercentage,...(trial?[ignoreMfr7000ZclState]:[])],
-        toZigbee: trial ? [mfr7000VolumeTrial,mfr7000RemoteTrial,mfr7000ClockTrial,mfr7000AuthorizationTrial,mfr7000PersistenceTrial,mfr7000CredentialTrial,mfr7000TemporaryTrial] : [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
+        toZigbee: trial ? [mfr7000VolumeTrial,mfr7000RemoteTrial,mfr7000ClockTrial,mfr7000AuthorizationTrial,mfr7000PersistenceTrial,mfr7000CredentialTrial,mfr7000TemporaryTrial,mfr7000DynamicTrial] : [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
         options: trial ? [e.binary('mfr7000_volume_trial',ea.SET,true,false)
             .withLabel('Experimental volume trial')
             .withDescription('Enable only for controlled volume probes; disable after testing.'),
@@ -375,7 +384,10 @@ function definition(modelID, model) {
                 .withDescription('Owner-present enrollment and deletion of new test credentials only. Keep alternate entry.'),
             e.binary('mfr7000_temporary_trial',ea.SET,true,false)
                 .withLabel('Experimental temporary PIN trial')
-                .withDescription('Owner-present disposable PINs and explicitly verified empty test group deletion; local sensitive file.')] : [e.binary('mfr_basic_controls', ea.SET, true, false)
+                .withDescription('Owner-present disposable PINs and explicitly verified empty test group deletion; local sensitive file.'),
+            e.binary('mfr7000_dynamic_trial',ea.SET,true,false)
+                .withLabel('Experimental dynamic PIN trial')
+                .withDescription('Owner-present five-minute disposable PIN; no deletion supported; local sensitive file.')] : [e.binary('mfr_basic_controls', ea.SET, true, false)
             .withLabel('Basic Zigbee2MQTT controls')
             .withDescription('Enable only after restricting frontend and MQTT access to trusted users. Disabled by default.')],
         // Keep administrative operations private to the existing MQTT contract.

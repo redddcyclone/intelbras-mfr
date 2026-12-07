@@ -363,3 +363,38 @@ class TemporaryTrialStore {
     }
 }
 export {TemporaryTrialStore,TEMP_TRIAL_FILE};
+
+const DYNAMIC_TRIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_dynamic_trial.json',import.meta.url));
+function validDynamicTrialRecord(row){
+    return !!row&&Object.keys(row).sort().join(',')==='end,ieeeAddr,pin,start,status'&&
+        typeof row.ieeeAddr==='string'&&normalizedIeee(row.ieeeAddr)===row.ieeeAddr&&
+        typeof row.pin==='string'&&/^[0-9]{8}$/.test(row.pin)&&Number.isInteger(row.start)&&Number.isInteger(row.end)&&
+        row.start>=1577836800&&row.end<=4102444800&&row.end-row.start===300&&['pending','confirmed'].includes(row.status);
+}
+class DynamicTrialStore {
+    constructor(path=DYNAMIC_TRIAL_FILE){this.path=path;}
+    read(){
+        let fd;
+        try{
+            fd=fs.openSync(this.path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+            const st=fs.fstatSync(fd);
+            if(!st.isFile()||st.size>2048||(st.mode&0o077)!==0)throw Error();
+            const row=JSON.parse(fs.readFileSync(fd,'utf8'));
+            if(row!==null&&!validDynamicTrialRecord(row))throw Error();
+            return row;
+        }catch(e){if(e?.code==='ENOENT')return null;throw Error('dynamic trial storage invalid or inaccessible');}
+        finally{if(fd!==undefined)fs.closeSync(fd);}
+    }
+    write(row){
+        if(row!==null&&!validDynamicTrialRecord(row))throw Error('invalid dynamic trial record');
+        const temp=this.path+'.'+randomBytes(8).toString('hex')+'.tmp';
+        let fd;
+        try{
+            fd=fs.openSync(temp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(row),'utf8');fs.fsyncSync(fd);
+            fs.closeSync(fd);fd=undefined;fs.renameSync(temp,this.path);
+            if(process.platform!=='win32'){const d=fs.openSync(dirname(this.path),'r');try{fs.fsyncSync(d);}finally{fs.closeSync(d);}}
+        }catch(_){throw Error('dynamic trial storage write failed');}
+        finally{if(fd!==undefined)try{fs.closeSync(fd);}catch(_){}try{fs.unlinkSync(temp);}catch(_){}}
+    }
+}
+export {DynamicTrialStore,DYNAMIC_TRIAL_FILE};

@@ -252,6 +252,16 @@ function encodeMfr7000TemporaryTrial({ieeeAddr,action,profile,group}) {
     }
     return Buffer.concat([Buffer.from([seq=(seq+1)&127]),clear]);
 }
+const MFR7000_DYNAMIC_SECONDS=300;
+function encodeMfr7000DynamicTrial({ieeeAddr,pin,start,end}) {
+    if(!normalizedIeee(ieeeAddr)||typeof pin!=='string'||!/^[0-9]{8}$/.test(pin)||
+        !Number.isInteger(start)||!Number.isInteger(end)||start<1577836800||end>4102444800||
+        end-start!==MFR7000_DYNAMIC_SECONDS)fail('invalid dynamic PIN trial record');
+    const data=Buffer.alloc(16);
+    data[0]=seq=(seq+1)&127;data[1]=0xc1;data.writeUInt16BE(12,2);
+    data.writeUInt32BE(end,4);data.write(pin,8,8,'ascii');
+    return data;
+}
 function volumeClear(v) {
     if (!Number.isInteger(v) || v < 0 || v > 5) throw new RangeError('volume 0..5');
     return frame(0xd3,4,Buffer.from([v]));
@@ -528,4 +538,4 @@ const codec = {
     remoteControl: ({value,ieeeAddr,modelId}) => encrypt({ieeeAddr,modelId,clear:controlClear(value)}),
 };
 
-export {codec, validMfr7000TemporaryProfile, encodeMfr7000TemporaryTrial, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};
+export {codec, MFR7000_DYNAMIC_SECONDS, encodeMfr7000DynamicTrial, validMfr7000TemporaryProfile, encodeMfr7000TemporaryTrial, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};

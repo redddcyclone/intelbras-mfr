@@ -4,7 +4,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {MFR_MODELS, deviceModelId, normalizedIeee, isMfrDevice, CLUSTER, MAX_PAYLOAD, fail, userId, hexByte, TEMPORARY_TX_LIMIT} from './common.mjs';
 import {codec, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
 import {resolveTransport} from './transport.mjs';
-import {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh, AuthorizationTrialStore, CredentialTrialStore, TemporaryTrialStore} from './persistence.mjs';
+import {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh, AuthorizationTrialStore, CredentialTrialStore, TemporaryTrialStore, DynamicTrialStore} from './persistence.mjs';
 const AUTO_ZCL_DEFAULT_RESPONSE = true;
 // Bound the number of outstanding default responses.
 const MAX_INFLIGHT_DEFAULT_RESPONSES = 1;
@@ -113,6 +113,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000TrialCredentials=new Map();
         this.mfr7000CredentialStore=new CredentialTrialStore();
         this.mfr7000TemporaryStore=new TemporaryTrialStore();this.mfr7000TemporaryAttempt=null;
+        this.mfr7000DynamicStore=new DynamicTrialStore();this.mfr7000DynamicAttempt=null;
         this.warnedAmbiguous = false;
     }
 
@@ -146,7 +147,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000AutoClockZone=null;this.mfr7000ClockRequest=null;this.mfr7000LastClockRequestAt=null;
             this.mfr7000AuthorizationAttempt=null;
             this.mfr7000AuthorizationRecords.clear();
-            this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();this.mfr7000TemporaryAttempt=null;
+            this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();this.mfr7000TemporaryAttempt=null;this.mfr7000DynamicAttempt=null;
             this.clockTimeZone = null;
             this.clockLastSentAt = null;
             this.lastTx = null;
@@ -218,6 +219,7 @@ export default class IntelbrasMFRAPS {
             mfr7000AuthorizationTrial: async request => this.mfr7000AuthorizationTrial(request),
             mfr7000CredentialTrial: async request => this.mfr7000CredentialTrial(request),
             mfr7000TemporaryTrial: async request => this.mfr7000TemporaryTrial(request),
+            mfr7000DynamicTrial: async request => this.mfr7000DynamicTrial(request),
             createUser: async ({ieeeAddr, networkAddress, userId: id, operationId=null, profile=null}) => this.sendCoded('createUser', ieeeAddr, networkAddress, id, operationId, profile),
             editUserPolicy: async ({ieeeAddr, networkAddress, userId, profile, operationId}) =>
                 this.sendUserPolicy(ieeeAddr,networkAddress,userId,profile,operationId),
@@ -252,6 +254,7 @@ export default class IntelbrasMFRAPS {
             this.recoverAccesses();
             this.checkMfr7000CredentialReply();
             this.checkMfr7000TemporaryReply();
+            this.checkMfr7000DynamicReply();
             void this.pumpMfr7000ClockRequest();
         }, RECOVERY_POLL_MS);
 
@@ -267,7 +270,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000AutoClockZone=null;this.mfr7000ClockRequest=null;this.mfr7000LastClockRequestAt=null;
         this.mfr7000AuthorizationAttempt=null;
         this.mfr7000AuthorizationRecords.clear();
-        this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();this.mfr7000TemporaryAttempt=null;
+        this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();this.mfr7000TemporaryAttempt=null;this.mfr7000DynamicAttempt=null;
         clearInterval(this.recoveryTimer);
         this.recoveryTimer = null;
         this.clearTemporaryConfirmations();
@@ -702,7 +705,7 @@ export default class IntelbrasMFRAPS {
         const now=Date.now();
         return this.mfr7000VolumeInFlight || !!this.mfr7000CredentialSession ||
             !!(this.mfr7000ClockRequest&&now>=this.mfr7000ClockRequest.at&&now-this.mfr7000ClockRequest.at<15000) ||
-            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000ClockAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000CredentialAttempt,this.mfr7000TemporaryAttempt]
+            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000ClockAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000CredentialAttempt,this.mfr7000TemporaryAttempt,this.mfr7000DynamicAttempt]
             .some(job=>job && (now<job.at || now-job.at<(job.automatic?5000:45000)));
     }
 
@@ -829,7 +832,7 @@ export default class IntelbrasMFRAPS {
         }
         // Never interrupt an active enrollment or a just-submitted operation.
         if(this.mfr7000VolumeInFlight||this.mfr7000CredentialSession||
-            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000ClockAttempt,this.mfr7000CredentialAttempt,this.mfr7000TemporaryAttempt]
+            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000ClockAttempt,this.mfr7000CredentialAttempt,this.mfr7000TemporaryAttempt,this.mfr7000DynamicAttempt]
             .some(v=>v&&(now<v.at||now-v.at<10000)))return;
         this.mfr7000VolumeInFlight=true;
         try{
@@ -1228,6 +1231,87 @@ export default class IntelbrasMFRAPS {
             this.mfr7000TemporaryStore.write(job.action==='DELETE'?null:{...row,slot:job.reply.slot_ref,status:'confirmed'});
             this.mfr7000TemporaryReport(job,job.action==='DELETE'?'test_pin_deleted':'test_pin_saved',{slot_ref:job.reply.slot_ref});
         }catch(_){this.mfr7000TemporaryReport(job,'temporary_storage_error',{detail:'owner review required'});}
+    }
+
+    mfr7000DynamicTarget(ieeeAddr,networkAddress) {
+        if(!this.live||this.targetIeee!==normalizedIeee(ieeeAddr)||this.selectedLockModelId!=='LC0001'||
+            this.transport?.name!=='Ember (experimental)'||!this.acceptsSource(networkAddress)||
+            this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_dynamic_trial!==true||
+            !this.basicMqttGuardReady()||this.basicMqttContext.getStore()?.blocked!==false)
+            fail('MFR 7000 dynamic trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+    }
+    mfr7000DynamicReport(job,event,extra={}){
+        const payload={model_id:'LC0001',ieee_addr:job.ieeeAddr,observed_at:new Date().toISOString(),
+            transaction_id:job.transactionId,action:job.action,expires_at:job.end,event,application_confirmed:false,...extra};
+        this.logger.info?.('[MFR7000-DYNAMIC] '+JSON.stringify(payload));
+        this.mqtt?.publish?.('intelbras_mfr/mfr7000_dynamic_trial',JSON.stringify(payload),{clientOptions:{retain:false}});
+    }
+    async mfr7000DynamicTrial({ieeeAddr,networkAddress,action,confirm}={}){
+        this.mfr7000DynamicTarget(ieeeAddr,networkAddress);
+        if(!((action==='CREATE'&&confirm==='OWNER_VERIFIED_NO_ACTIVE_DYNAMIC_PIN')||
+            (action==='FORGET_EXPIRED'&&confirm==='OWNER_VERIFIED_EXPIRED_TEST_PIN')))
+            fail('invalid owner-confirmed dynamic trial action');
+        if(this.mfr7000TrialBusy())fail('MFR 7000 trial: wait 45 seconds between independent probes');
+        const deadline=Date.now()+15000;
+        this.mfr7000VolumeInFlight=true;
+        try{
+            return await this.transport.execute(async()=>{
+                this.mfr7000DynamicTarget(ieeeAddr,networkAddress);
+                if(Date.now()>=deadline)fail('dynamic trial expired while queued');
+                const old=this.mfr7000DynamicStore.read(),now=Math.floor(Date.now()/1000);
+                if(old&&old.ieeeAddr!==ieeeAddr)fail('dynamic trial store belongs to another lock');
+                if(action==='FORGET_EXPIRED'){
+                    if(!old||now<old.end+60)fail('wait until 60 seconds after requested expiry and verify physical refusal');
+                    this.mfr7000DynamicStore.write(null);
+                    this.mfr7000DynamicReport({ieeeAddr,action,end:old.end,transactionId:null},'owner_verified_expired_no_tx');
+                    return {transportAccepted:true,applicationConfirmed:false};
+                }
+                if(old||!this.mfr7000AutoClockZone)
+                    fail('create requires empty dynamic trial store and manual clock initialization');
+                const record={ieeeAddr,pin:String(randomInt(10000000,100000000)),start:now,end:now+300,status:'pending'};
+                const job={ieeeAddr,networkAddress,action,end:record.end,at:Date.now(),transactionId:this.transport.nextTransactionId(),accepted:false};
+                this.mfr7000DynamicStore.write(record);
+                this.mfr7000DynamicAttempt=job;
+                this.mfr7000DynamicReport(job,'submitting');
+                let receipt;
+                try{receipt=await this.transport.sendMfr7000DynamicTrial({destination:networkAddress,transactionId:job.transactionId,ieeeAddr,record});}
+                catch(_){this.mfr7000DynamicReport(job,'submit_error',{detail:'outcome unknown; wait for expiry; no retry'});fail('dynamic trial submission uncertain');}
+                job.accepted=receipt.accepted;
+                this.mfr7000DynamicReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
+                if(!receipt.accepted)fail('dynamic trial rejected; owner review required');
+                this.finishMfr7000DynamicTrial(job);
+                return {transportAccepted:true,applicationConfirmed:false};
+            });
+        }finally{this.mfr7000VolumeInFlight=false;}
+    }
+    checkMfr7000DynamicReply(){
+        const job=this.mfr7000DynamicAttempt,now=Date.now();
+        if(!this.live||!job||job.ieeeAddr!==this.targetIeee||!this.acceptsSource(job.networkAddress)||
+            job.replySeen||job.timeoutReported||now<job.at||now-job.at<10000)return;
+        job.timeoutReported=true;
+        this.mfr7000DynamicReport(job,'application_reply_timeout',{detail:'outcome unknown; no retry'});
+    }
+    observeMfr7000DynamicTrial(decoded,sourceNwk){
+        const job=this.mfr7000DynamicAttempt,now=Date.now();
+        if(!job||job.ieeeAddr!==this.targetIeee||job.networkAddress!==sourceNwk||now<job.at||now-job.at>=45000)return;
+        for(const ev of decoded.events){
+            if(ev.event!=='dynamic_pin_observation'||ev.status!==0||job.replySeen)continue;
+            job.replySeen=true;
+            this.mfr7000DynamicReport(job,'application_reply_observed',{status:0});
+            this.finishMfr7000DynamicTrial(job);
+        }
+    }
+    finishMfr7000DynamicTrial(job){
+        if(job.done||!job.accepted||job.deliveryOk!==true||!job.replySeen||
+            this.mfr7000DynamicAttempt!==job||this.targetIeee!==job.ieeeAddr)return;
+        job.done=true;
+        try{
+            const row=this.mfr7000DynamicStore.read();
+            if(!row||row.ieeeAddr!==job.ieeeAddr||row.end!==job.end||row.status!=='pending')
+                fail('dynamic trial storage mismatch');
+            this.mfr7000DynamicStore.write({...row,status:'confirmed'});
+            this.mfr7000DynamicReport(job,'dynamic_pin_saved');
+        }catch(_){this.mfr7000DynamicReport(job,'dynamic_storage_error',{detail:'owner review required'});}
     }
 
     basicControlsEnabled(ieeeAddr) {
@@ -1679,6 +1763,14 @@ export default class IntelbrasMFRAPS {
             this.finishPersistentAuthorization(authorization);
             return;
         }
+        const dynamic=this.mfr7000DynamicAttempt;
+        if(sourceEndpoint===0&&dynamic?.transactionId===transactionId&&this.targetIeee===dynamic.ieeeAddr&&
+            this.selectedLockModelId==='LC0001'&&this.acceptsSource(dynamic.networkAddress)){
+            dynamic.deliveryOk=outcome==='confirmed';
+            this.mfr7000DynamicReport(dynamic,'delivery_callback',{outcome,detail,aps_ack_requested:true});
+            this.finishMfr7000DynamicTrial(dynamic);
+            return;
+        }
         const temporary=this.mfr7000TemporaryAttempt;
         if(sourceEndpoint===0&&temporary?.transactionId===transactionId&&this.targetIeee===temporary.ieeeAddr&&
             this.selectedLockModelId==='LC0001'&&this.acceptsSource(temporary.networkAddress)){
@@ -1890,6 +1982,7 @@ export default class IntelbrasMFRAPS {
         if(!decoded)return;
         this.observeMfr7000CredentialTrial(decoded,sourceNwk);
         this.observeMfr7000TemporaryTrial(decoded,sourceNwk);
+        this.observeMfr7000DynamicTrial(decoded,sourceNwk);
         if(decoded.events.some(e=>e.event==='heartbeat'))this.observeMfr7000ClockRequest(sourceNwk);
         for(const event of decoded.events){
             if(event.event==='access'||event.event==='lock_state')continue;

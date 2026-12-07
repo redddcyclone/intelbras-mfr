@@ -1,5 +1,5 @@
 import {CLUSTER, MAX_PAYLOAD, fail} from './common.mjs';
-import {encodeMfr7000TemporaryTrial, validMfr7000TemporaryProfile, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
+import {encodeMfr7000DynamicTrial, MFR7000_DYNAMIC_SECONDS, encodeMfr7000TemporaryTrial, validMfr7000TemporaryProfile, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
 
 const DIRECT = 0;
 const PROFILE_ZDO = 0x0000;
@@ -153,6 +153,15 @@ export class EmberTransport {
         return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'temporary'});
     }
 
+    async sendMfr7000DynamicTrial({destination,transactionId,ieeeAddr,record}) {
+        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 dynamic trial requires selected LC0001');
+        const now=Math.floor(Date.now()/1000);
+        if(!record||record.start>now||record.end<=now||record.end-now>MFR7000_DYNAMIC_SECONDS)
+            fail('dynamic PIN trial record outside its validity');
+        const data=encodeMfr7000DynamicTrial({ieeeAddr,...record});
+        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'dynamic'});
+    }
+
     async #submit({destination,sourceEndpoint,transactionId,data,requestAck,trial}) {
         if (!this.running || !this.isLive() || !validNwk(destination) || !this.acceptsSource(destination) ||
             !Number.isSafeInteger(transactionId) ||
@@ -183,6 +192,10 @@ export class EmberTransport {
                             data[24]<=23&&data[25]<=59&&data[26]<=23&&data[27]<=59&&
                             validMfr7000TemporaryProfile({category:data[8],reference:data[9],start:data.readUInt32BE(14),end:data.readUInt32BE(18),
                                 days:data[23],from:data[24]*60+data[25],to:data[26]*60+data[27],pin:data.subarray(29).toString('ascii')}))) :
+                    trial==='dynamic' ? (data.length===16&&data.subarray(1,4).equals(Buffer.from('c1000c','hex'))&&
+                    /^[0-9]{8}$/.test(data.subarray(8).toString('ascii'))&&
+                    data.readUInt32BE(4)>Math.floor(Date.now()/1000)&&
+                    data.readUInt32BE(4)-Math.floor(Date.now()/1000)<=MFR7000_DYNAMIC_SECONDS) :
                     trial==='clock' ? (data.length===12 && data.subarray(1,4).equals(Buffer.from('240008','hex')) &&
                     Math.abs(data.readUInt32BE(4)-data.readUInt32BE(8))<=14*3600) :
                     (trial===true && data.length===9 && data.subarray(1,8).equals(Buffer.from('04000513040001','hex')) && data[8]<=3))) :
