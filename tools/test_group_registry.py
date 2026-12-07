@@ -111,6 +111,9 @@ class DashboardCapabilityTests(unittest.TestCase):
         self.assertNotIn("intelbras-mfr-result-summary-card",rendered)
         self.assertIn("intelbras-mfr-volume-form-card",rendered)
         self.assertIn("intelbras-mfr-authorization-form-card",rendered)
+        self.assertIn("path: operacoes-pendentes",rendered)
+        self.assertIn("kind: managed_recovery",rendered)
+        self.assertNotIn("perform_action: intelbras_mfr.finalize_credential_removal",rendered)
         self.assertNotIn("intelbras-mfr-authorization-form-card",template)
         self.assertIn("intelbras-mfr-quick-navigation-card",rendered)
         self.assertIn("intelbras-mfr-people-card",rendered)
@@ -119,7 +122,7 @@ class DashboardCapabilityTests(unittest.TestCase):
         self.assertIn("intelbras-mfr-access-history-card",rendered)
         self.assertIn("intelbras-mfr-alert-preferences-card",rendered)
         self.assertIn('preference_keys: ["repeated_failures", "low_battery", "battery_threshold", "each_access"]',rendered)
-        self.assertEqual(rendered.count("model_id: LC0001"),12)
+        self.assertEqual(rendered.count("model_id: LC0001"),13)
         self.assertNotIn("show_entity_picture: true",rendered)
         for bad in ("gfj5esbz","w1ulysrx","unknown"):
             with self.assertRaises(ValueError):

@@ -199,18 +199,96 @@ const registryPrefix=(d,fields,h)=>{
     }
   }
   if(!customElements.get('intelbras-mfr-authorization-form-card'))customElements.define('intelbras-mfr-authorization-form-card',AuthorizationFormCard);
+  Object.assign(localEN,{
+    'Operações pendentes':'Pending operations','Nenhuma operação pendente.':'No pending operation.',
+    'Operação sem confirmação':'Unconfirmed operation','Finalização no Z2M pendente':'Z2M finalization pending',
+    'Revisão de inatividade pendente':'Inactivity review pending','Restauração física preparada':'Physical factory reset prepared',
+    'Reconciliação da restauração pendente':'Factory reset reconciliation pending','Aguardando janela de segurança':'Waiting for safety window',
+    'Consultar evidência existente':'Retrieve existing evidence','Cancelar cadastro':'Cancel enrollment',
+    'Confirmar ausência de efeito':'Confirm no effect','Confirmar inatividade':'Confirm inactivity',
+    'Finalizar reconciliação':'Finalize reconciliation','Revisar operação ausente no Z2M':'Review missing Z2M operation',
+    'Preparar restauração física':'Prepare physical reset','Confirmar restauração física':'Confirm physical reset',
+    'Consultar resultado da restauração':'Retrieve reset result','Reconciliar restauração':'Reconcile reset',
+    'Solicitação enviada. Aguarde a atualização.':'Request sent. Await status update.',
+    'Aguarde até':'Wait until','Operações bloqueadas enquanto não houver confirmação.':'Operations blocked pending confirmation.',
+    'Confirme somente se verificou presencialmente que esta operação não alterou a fechadura.':'Confirm only if you verified in person that this operation did not change the lock.',
+    'Confirme somente se verificou que a senha não funciona mais na fechadura.':'Confirm only if you verified the password no longer works on the lock.',
+    'Confirme que não houve efeito na fechadura e que a operação correspondente não existe no Z2M.':'Confirm there was no effect on the lock and the corresponding operation does not exist in Z2M.',
+    'Preparar o bloqueio administrativo para uma restauração física? Nenhuma restauração será transmitida. Tenha outra forma de acesso.':'Prepare the administrative fence for a physical reset? No reset will be transmitted. Have alternate access.',
+    'Confirme somente após restaurar fisicamente a fechadura e verificar que os acessos anteriores foram apagados. O registro local será reiniciado; o histórico será preservado.':'Confirm only after physically resetting the lock and verifying that previous credentials were erased. The local registry will reset; history is preserved.',
+    'Cancelar o cadastro atual na fechadura?':'Cancel current enrollment on the lock?'});
+  const recoveryActions={
+    replay:['Consultar evidência existente','managed_operation_replay'],
+    cancel:['Cancelar cadastro','managed_enrollment_cancel','Cancelar o cadastro atual na fechadura?','OWNER_APPROVED'],
+    review_no_effect:['Confirmar ausência de efeito','managed_operation_review','Confirme somente se verificou presencialmente que esta operação não alterou a fechadura.','OWNER_VERIFIED_NO_EFFECT'],
+    review_inactive:['Confirmar inatividade','managed_operation_review','Confirme somente se verificou que a senha não funciona mais na fechadura.','OWNER_VERIFIED_INACTIVE_CREDENTIAL'],
+    reconcile:['Finalizar reconciliação','managed_operation_reconcile'],
+    missing_mailbox:['Revisar operação ausente no Z2M','managed_operation_missing_mailbox','Confirme que não houve efeito na fechadura e que a operação correspondente não existe no Z2M.','OWNER_VERIFIED_NO_MAILBOX_EFFECT'],
+    inactive_reconcile:['Finalizar reconciliação','managed_inactive_reconcile'],
+    reset_prepare:['Preparar restauração física','managed_reset_prepare','Preparar o bloqueio administrativo para uma restauração física? Nenhuma restauração será transmitida. Tenha outra forma de acesso.','OWNER_APPROVED_PREPARE_FACTORY_RESET'],
+    reset_verify:['Confirmar restauração física','managed_reset_verify','Confirme somente após restaurar fisicamente a fechadura e verificar que os acessos anteriores foram apagados. O registro local será reiniciado; o histórico será preservado.','OWNER_VERIFIED_FACTORY_RESET'],
+    reset_result:['Consultar resultado da restauração','managed_reset_result'],
+    reset_reconcile:['Reconciliar restauração','managed_reset_reconcile','Confirme somente após restaurar fisicamente a fechadura e verificar que os acessos anteriores foram apagados. O registro local será reiniciado; o histórico será preservado.','OWNER_VERIFIED_FACTORY_RESET']
+  };
+  const recoveryPhases={idle:'Nenhuma operação pendente.',uncertain:'Operação sem confirmação',mailbox_pending:'Finalização no Z2M pendente',inactive_pending:'Revisão de inatividade pendente',reset_prepared:'Restauração física preparada',reset_pending:'Reconciliação da restauração pendente',settling:'Aguardando janela de segurança'};
+  const recoveryOk=d=>d?.model_id==='LC0001'&&d.transmitted===false&&Number.isSafeInteger(d.generation)&&d.generation>=0&&/^0x[0-9a-f]{16}$/.test(d.ieee_addr)&&Object.hasOwn(recoveryPhases,d.phase)&&Array.isArray(d.actions)&&d.actions.every(a=>Object.hasOwn(recoveryActions,a))&&(d.target===null||/^[a-f0-9]{32}$/.test(d.target?.id||''));
   class ConfirmationFormCard extends LocalForm {
-    setConfig(config){if(!['enrollment','credential','user','policy'].includes(config.kind))throw Error('Confirmação inválida');this._kind=config.kind;this._confirmationAction=config.action;this._reviewOnly=config.review_only===true;super.setConfig();}
-    get _title(){return 'Revisão presencial';}get _action(){return 'Confirmar revisão';}
-    get _usesSelection(){return this._kind!=='enrollment';}
+    setConfig(config){this._managed=config.model_id==='LC0001'&&config.kind==='managed_recovery';if(!this._managed&&!['enrollment','credential','user','policy'].includes(config.kind))throw Error('Confirmação inválida');this._kind=config.kind;this._confirmationAction=config.action;this._reviewOnly=config.review_only===true;super.setConfig();}
+    get _title(){return this._managed?'Operações pendentes':'Revisão presencial';}get _action(){return this._managed?(recoveryActions[this._value]?.[0]||'Atualizar'):'Confirmar revisão';}
+    connectedCallback(){super.connectedCallback();if(this._managed&&!this._poll)this._poll=setInterval(()=>this._pollRecovery(),2000);}
+    disconnectedCallback(){clearInterval(this._poll);this._poll=null;super.disconnectedCallback();}
+    _acceptRecovery(d){if(!recoveryOk(d))throw Error('invalid response');this._data=d;if(!d.actions.includes(this._value))this._value='';}
+    async _pollRecovery(){
+      if(!this._allowed||!this.isConnected||this._busy||this._readingRecovery)return;
+      const epoch=this._epoch,prior=this._data;this._readingRecovery=true;
+      try{
+        const d=await window.IntelbrasMFRPageUI.readTimeout(this._call('managed_recovery_dashboard_snapshot'));
+        if(epoch!==this._epoch||!this.isConnected||!this._allowed||this._busy||this._data!==prior)return;
+        if(JSON.stringify(d)!==JSON.stringify(prior)){this._acceptRecovery(d);this._render();}
+      }catch(_){if(epoch===this._epoch&&this.isConnected&&!this._busy&&this._data===prior){this._data=null;this._value='';this._render();}}
+      finally{this._readingRecovery=false;}
+    }
+    _buildRecovery(card){
+      const d=this._data;card.append(this._label('p',recoveryPhases[d.phase]));
+      if(d.target?.label)card.append(el('p',d.target.label));
+      if(d.wait_until)card.append(el('p',this._t('Aguarde até')+' '+new Date(d.wait_until*1000).toLocaleTimeString()));
+      if(!d.actions.length&&d.phase!=='idle')card.append(this._label('p','Operações bloqueadas enquanto não houver confirmação.'));
+      if(!d.actions.length)return;
+      const select=el('select');select.style.cssText='font:inherit;padding:8px;color:var(--primary-text-color);background:var(--card-background-color)';
+      const placeholder=el('option',this._t('Selecione'));placeholder.value='';select.append(placeholder);
+      for(const a of d.actions){const opt=el('option',this._t(recoveryActions[a][0]));opt.value=a;select.append(opt);}
+      select.value=this._value||'';select.onchange=()=>{this._value=select.value;this._refresh();};this._view.input=select;card.append(select);
+    }
+    async _submitRecovery(){
+      if(!this._canSubmit()||this._busy)return;
+      const d=this._data,a=this._value,entry=recoveryActions[a],epoch=this._epoch;
+      const current=()=>epoch===this._epoch&&this.isConnected&&this._allowed&&this._data===d&&this._value===a&&!this._busy;
+      if(entry[2]&&!await window.IntelbrasMFRPageUI.confirm(this,this._t(entry[2])))return;
+      if(!current())return;
+      const payload={};
+      if(a==='reset_prepare'||a==='reset_verify'){payload.ieee_addr=d.ieee_addr;payload.expected_generation=d.generation;if(a==='reset_verify')payload.preparation_id=d.target.id;}
+      else if(a==='reset_result'||a==='reset_reconcile')payload.reset_id=d.target.id;
+      else if(a==='inactive_reconcile')payload.review_id=d.target.id;
+      else payload.operation_id=d.target.id;
+      if(entry[3])payload.confirmation=entry[3];
+      await this._task(async valid=>{
+        try{
+          await window.IntelbrasMFRPageUI.readTimeout(this._call(entry[1],payload),12000);
+          if(valid())this._notice='Solicitação enviada. Aguarde a atualização.';
+        }finally{if(valid()){this._data=null;this._value='';}}
+      },'Não foi possível confirmar. Confira o estado antes de repetir.');
+      await this._pollRecovery();
+    }
+    _refresh(){super._refresh();if(this._managed&&this._view?.submit)this._view.submit.textContent=this._t(this._action);}
+    get _usesSelection(){return !this._managed&&this._kind!=='enrollment';}
     set hass(hass){super.hass=hass;this._watchSelection();}
-    async _load(){if(!this._kind||this._busy||!this._allowed)return;const epoch=this._epoch;this._data=null;this._value='';await this._task(async current=>{const data=await this._call('confirmation_form_read',{kind:this._kind});if(current()){if(data?.kind!==this._kind||data.transmitted!==false||typeof data.available!=='boolean'||typeof data.label!=='string'||typeof data.phrase!=='string'||(data.available&&(!bindingOk(data.binding)||!data.phrase)))throw Error('invalid response');this._data=data;this._value='';}},'Não foi possível consultar a confirmação. Recarregue.');if(epoch===this._epoch&&this.isConnected)this._initialReady=true;}
-    _dirty(){return typeof this._value==='string'&&this._value.length>0;}
-    _canSubmit(){return !!this._data?.available&&bindingOk(this._data.binding)&&(!this._reviewOnly||this._data.phrase==='REVISEI');}
-    _hint(){return this._data&&!this._canSubmit()?'Nenhuma revisão disponível.':'Confirme somente após verificar a fechadura.';}
-    _build(card){if(this._canSubmit())card.append(el('p',this._data.label));}
+    async _load(){if(this._managed){await this._pollRecovery();if(this.isConnected)this._initialReady=true;return;}if(!this._kind||this._busy||!this._allowed)return;const epoch=this._epoch;this._data=null;this._value='';await this._task(async current=>{const data=await this._call('confirmation_form_read',{kind:this._kind});if(current()){if(data?.kind!==this._kind||data.transmitted!==false||typeof data.available!=='boolean'||typeof data.label!=='string'||typeof data.phrase!=='string'||(data.available&&(!bindingOk(data.binding)||!data.phrase)))throw Error('invalid response');this._data=data;this._value='';}},'Não foi possível consultar a confirmação. Recarregue.');if(epoch===this._epoch&&this.isConnected)this._initialReady=true;}
+    _dirty(){return !this._managed&&typeof this._value==='string'&&this._value.length>0;}
+    _canSubmit(){if(this._managed)return recoveryOk(this._data)&&this._data.actions.includes(this._value);return !!this._data?.available&&bindingOk(this._data.binding)&&(!this._reviewOnly||this._data.phrase==='REVISEI');}
+    _hint(){if(this._managed)return '';return this._data&&!this._canSubmit()?'Nenhuma revisão disponível.':'Confirme somente após verificar a fechadura.';}
+    _build(card){if(this._managed)return this._buildRecovery(card);if(this._canSubmit())card.append(el('p',this._data.label));}
     _render(){super._render();this.hidden=this._reviewOnly&&!this._canSubmit();this.style.display=this.hidden?'none':'';}
-    async _submit(){if(!this._canSubmit())return;const binding=this._data.binding,value=this._data.phrase;if(!await window.IntelbrasMFRPageUI.confirm(this,this._t('Você conferiu pessoalmente o resultado na fechadura?')))return;if(!this.isConnected||!this._allowed||this._data?.binding!==binding||this._data?.phrase!==value)return;await this._task(async current=>{const response=await this._call('confirmation_form_save',{kind:this._kind,binding,value});if(current()){if(response?.kind!==this._kind||response.saved!==true||response.transmitted!==false)throw Error('invalid response');const actions={enrollment:'review_enrollment',policy:'review_user_policy_edit'};if(this._confirmationAction===actions[this._kind])await this._hass.callService('intelbras_mfr',this._confirmationAction,{});if(current()){this._data={...this._data,binding:null};this._value='';this._notice='Revisão solicitada. Confira o resultado.';}}},'Confirmação recusada. Confira o resultado antes de repetir.');}
+    async _submit(){if(this._managed)return this._submitRecovery();if(!this._canSubmit())return;const binding=this._data.binding,value=this._data.phrase;if(!await window.IntelbrasMFRPageUI.confirm(this,this._t('Você conferiu pessoalmente o resultado na fechadura?')))return;if(!this.isConnected||!this._allowed||this._data?.binding!==binding||this._data?.phrase!==value)return;await this._task(async current=>{const response=await this._call('confirmation_form_save',{kind:this._kind,binding,value});if(current()){if(response?.kind!==this._kind||response.saved!==true||response.transmitted!==false)throw Error('invalid response');const actions={enrollment:'review_enrollment',policy:'review_user_policy_edit'};if(this._confirmationAction===actions[this._kind])await this._hass.callService('intelbras_mfr',this._confirmationAction,{});if(current()){this._data={...this._data,binding:null};this._value='';this._notice='Revisão solicitada. Confira o resultado.';}}},'Confirmação recusada. Confira o resultado antes de repetir.');}
   }
   if(!customElements.get('intelbras-mfr-confirmation-form-card'))customElements.define('intelbras-mfr-confirmation-form-card',ConfirmationFormCard);
   if(!customElements.get('intelbras-mfr-volume-form-card'))customElements.define('intelbras-mfr-volume-form-card',VolumeFormCard);
@@ -619,7 +697,7 @@ const epoch=this._epoch,conn=this._h.connection;
     constructor(){super();this.attachShadow({mode:'open'});}
     setConfig(c){this._managed=c?.model_id==='LC0001';this._render();} set hass(h){const admin=h?.user?.is_admin===true;const changed=language(this._h)!==language(h);this._h=h;if(admin!==this._admin||changed){this._admin=admin;this._render();}}
     _render(){const css=el('style',style+`:host{display:block;padding:0!important;box-sizing:border-box; margin-block:0; }.links{display:grid;margin:14px 0;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:8px}.links button{box-sizing:border-box;display:flex;align-items:center;justify-content:center;align-self:stretch;width:100%;height:100%;min-height:50px;margin:0;gap:8px;background:var(--card-background-color);text-align:center;line-height:1.3;padding:10px 8px}.links ha-icon{display:block;flex:0 0 24px;width:24px;height:24px;--mdc-icon-size:24px}.links span{display:block;min-width:0;overflow-wrap:anywhere}`),links=el('div',undefined,'links');
-      for(const [label,ico,path] of [['Pessoas','mdi:account-group-outline','pessoas'],['Senhas temporárias','mdi:key','senhas-temporarias']]){if(path==='pessoas'&&this._admin!==true)continue;const b=el('button');b.type='button';b.append(icon(ico),el('span',t(this._h,label)));b.onclick=()=>go(path);links.append(b);}if(this._admin!==true)links.style.gridTemplateColumns='1fr';if(this._managed&&this._admin!==true){this.hidden=true;this.shadowRoot.replaceChildren();return;}this.hidden=false;this.shadowRoot.replaceChildren(css,links);}
+      for(const [label,ico,path] of [['Pessoas','mdi:account-group-outline','pessoas'],['Senhas temporárias','mdi:key','senhas-temporarias'],...(this._managed&&this._admin===true?[['Operações pendentes','mdi:clipboard-check-outline','operacoes-pendentes']]:[])]){if(path==='pessoas'&&this._admin!==true)continue;const b=el('button');b.type='button';b.append(icon(ico),el('span',path==='operacoes-pendentes'&&english(this._h)?'Pending operations':t(this._h,label)));b.onclick=()=>go(path);links.append(b);}if(this._admin!==true)links.style.gridTemplateColumns='1fr';if(this._managed&&this._admin!==true){this.hidden=true;this.shadowRoot.replaceChildren();return;}this.hidden=false;this.shadowRoot.replaceChildren(css,links);}
   }
   if(!customElements.get('intelbras-mfr-quick-navigation-card'))customElements.define('intelbras-mfr-quick-navigation-card',QuickNavigation);
   if(!customElements.get('intelbras-mfr-overview-header-card'))customElements.define('intelbras-mfr-overview-header-card',OverviewHeader);

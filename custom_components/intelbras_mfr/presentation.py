@@ -68,7 +68,7 @@ def dashboard_capabilities(model_id):
         alerts = ["jammed", "tamper", *alerts]
     # Only mount views with a complete runtime adapter. Extend these gates
     # as shared cards gain managed adapters, not by enabling legacy writes.
-    views = (["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa", "historico", "cadastro-acesso", "ajustes", "senhas-temporarias"] if managed else
+    views = (["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa", "historico", "cadastro-acesso", "ajustes", "operacoes-pendentes", "senhas-temporarias"] if managed else
              ["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa",
               "permissoes", "historico", "cadastro-acesso", "ajustes",
               "operacoes-pendentes", "senhas-temporarias"])
@@ -112,6 +112,13 @@ def adapt_dashboard(template, model_id):
         cards = [parts[0]]
         if path == "senhas-temporarias":
             cards[0] = cards[0].replace("route_guard: temporary", "route_guard: admin")
+        if path == "operacoes-pendentes":
+            cards[0] = cards[0].replace("route_guard: recovery","route_guard: admin")
+            cards.append("      - type: custom:intelbras-mfr-confirmation-form-card\n"
+                         "        model_id: LC0001\n        kind: managed_recovery\n"
+                         "        grid_options:\n          columns: 12\n")
+            out.append("".join(cards))
+            continue
         if path == "cadastro-acesso":
             # Reuse the existing enrollment mode card; managed observations
             # replace the CBC-specific nested gates and Jinja summary.

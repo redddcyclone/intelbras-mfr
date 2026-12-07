@@ -1077,6 +1077,88 @@ class ManagedCredentialRuntime:
                 raise ValueError("History unavailable")
             return {"cleared": await history.clear(), "transmitted": False}
 
+    async def recovery_dashboard_snapshot(self, user_id):
+        """Local read-only projection of durable recovery gates, never a PIN or proof."""
+        from .group_registry_state import GroupRegistryState
+        async with self._lock:
+            await self._admin(user_id)
+            if self._closed or not self._started or self.persistence.fault:
+                raise ValueError("Registry unavailable")
+            data = self.persistence.committed
+            gen = data["registry"]["generation"]
+            now = self._now()//1000
+            can_submit = False
+            try:
+                self._ticket(transmit=True)
+                can_submit = self.controls.idle(self._now()) and self._native_pending is None
+            except ValueError:
+                pass
+            preparation = data.get("reset_preparation")
+            reset = next((o for o in reversed(data["operations"]) if o["action"]=="factory_reset"),None)
+            inactive = data.get("inactive_review")
+            op = self._latest_operation()
+            phase, actions, target, wait = "idle", [], None, None
+            if preparation:
+                phase = "reset_prepared"
+                target = {"id":preparation["preparation_id"],"label":""}
+                actions = ["reset_verify"]
+            elif reset and reset["new_generation"] == gen and "reconciled_at" not in reset:
+                phase = "reset_pending"
+                target = {"id":reset["operation_id"],"label":""}
+                actions = ["reset_result","reset_reconcile"]
+            elif reset and reset["new_generation"] == gen and self._now() < reset.get("reconciled_at",0)+15000:
+                phase = "settling"
+                wait = (reset["reconciled_at"]+15999)//1000
+            elif inactive:
+                phase = "inactive_pending"
+                row = next((x for x in data["registry"]["credentials"] if x["record_id"]==inactive["record_id"]),None)
+                target = {"id":inactive["review_id"],"label":row["label"] if row else ""}
+                actions = ["inactive_reconcile"]
+            elif op and (op["state"] not in _LOCAL_ACTION or op.get("mailbox_reconciled") is not True):
+                target = {"id":op["operation_id"],"label":op["label"],"kind":op["kind"],
+                          "action":op["action"],"state":op["state"]}
+                quiet = max(op.get("dispatch_at",self._started_at),op.get("cancel_at",0))+135
+                if op["state"] in ("reserved","uncertain"):
+                    phase = "uncertain"
+                    actions = ["replay"]
+                    if op["action"]=="enroll":
+                        status = self._enrollment_snapshot(op)
+                        if status.get("cancel_available") is True:
+                            actions.append("cancel")
+                    if now >= quiet:
+                        actions.append("review_no_effect")
+                        if op["action"].startswith("temporal_"):
+                            state = GroupRegistryState(self.persistence.ieee_addr,data)
+                            end = op["profile"]["end"]
+                            if op["record_id"] is not None:
+                                end = max(end,state._effective_profile(op["record_id"])["end"])
+                            if now >= end+60:
+                                actions.append("review_inactive")
+                    else:
+                        wait = quiet
+                elif op["state"] in _LOCAL_ACTION:
+                    phase = "mailbox_pending"
+                    actions = ["reconcile"]
+                    if op["state"]=="reviewed_no_effect" and now>=quiet:
+                        try:
+                            missing_mailbox_request(self.persistence,op["operation_id"],now_ms=self._now())
+                        except ValueError:
+                            pass
+                        else:
+                            actions.append("missing_mailbox")
+            latest = max(self._started_at,op.get("dispatch_at",0) if op else 0,
+                         op.get("cancel_at",0) if op else 0,(inactive or {}).get("reviewed_at",0))
+            if phase not in ("reset_prepared","reset_pending","settling") and now >= latest+135:
+                actions.append("reset_prepare")
+            # Prevent repeated local requests from the UI while their result
+            # window is live. Backend still checks exact durable identity.
+            outstanding = any(req[0]["expires_at"]>self._now() for req in self._local_requests.values())
+            if not can_submit or outstanding:
+                actions = []
+            return {"model_id":"LC0001","generation":gen,"ieee_addr":self.persistence.ieee_addr,
+                    "phase":phase,"target":target,"actions":actions,"wait_until":wait,
+                    "transmitted":False}
+
     async def inactive_status(self, user_id):
         async with self._lock:
             await self._admin(user_id)

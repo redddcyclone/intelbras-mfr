@@ -192,6 +192,7 @@ def register_managed_services(hass, runtime):
             lambda u,d: runtime.control_request(u,"volume.set",{"level":d["level"]}))
         add("managed_clock_sync", {vol.Required("time_zone"): str, vol.Required("confirmation"): OWNER},
             lambda u,d: runtime.control_request(u,"clock.sync",{"time_zone":d["time_zone"]}))
+        add("managed_recovery_dashboard_snapshot", {}, lambda u,d: runtime.recovery_dashboard_snapshot(u))
         add("managed_inactive_status", {}, lambda u,d: runtime.inactive_status(u))
         add("managed_inactive_review", {vol.Required("record_id"): ID,
             vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_INACTIVE_CREDENTIAL"])},

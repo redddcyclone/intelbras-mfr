@@ -1792,5 +1792,56 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("authorization.renew",fresh["actions"])
         self.assertEqual(len(sent),2)
 
+    async def test_managed_dashboard_recovery_projection_and_restart(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[rt._now()];rt._now=lambda:now[0]
+        with self.assertRaises(ValueError):
+            await rt.recovery_dashboard_snapshot("viewer")
+        idle=await rt.recovery_dashboard_snapshot("admin")
+        self.assertEqual(idle["phase"],"idle")
+        self.assertEqual(idle["actions"],[])
+        self.assertEqual(sent,[])
+        oid=await rt.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","Acesso",owner_confirmed=True)
+        pending=await rt.recovery_dashboard_snapshot("admin")
+        self.assertEqual(pending["target"]["id"],oid)
+        self.assertEqual(pending["phase"],"uncertain")
+        self.assertIn("replay",pending["actions"])
+        self.assertNotIn("review_no_effect",pending["actions"])
+        self.assertEqual(len(sent),1)
+        now[0]+=136000
+        pending=await rt.recovery_dashboard_snapshot("admin")
+        self.assertIn("review_no_effect",pending["actions"])
+        await rt.review_operation("admin",oid,confirmation="OWNER_VERIFIED_NO_EFFECT")
+        pending=await rt.recovery_dashboard_snapshot("admin")
+        self.assertEqual(pending["phase"],"mailbox_pending")
+        self.assertEqual(pending["actions"],[])
+        self.assertEqual(sent[-1][1]["operation"],"credential.review")
+        await rt.close()
+        q=self.persistence();await q.load()
+        restarted,_,again,_=await self.managed_runtime(q)
+        restarted._now=lambda:now[0]
+        pending=await restarted.recovery_dashboard_snapshot("admin")
+        self.assertEqual(pending["target"]["id"],oid)
+        self.assertIn("reconcile",pending["actions"])
+        self.assertIn("missing_mailbox",pending["actions"])
+        self.assertEqual(again,[])
+        now[0]+=136000
+        prepared=await restarted.prepare_reset("admin",ieee_addr=IEEE,expected_generation=0,
+                                              confirmation="OWNER_APPROVED_PREPARE_FACTORY_RESET")
+        snapshot=await restarted.recovery_dashboard_snapshot("admin")
+        self.assertEqual(snapshot["phase"],"reset_prepared")
+        self.assertEqual(snapshot["target"]["id"],prepared["preparation_id"])
+        self.assertEqual(snapshot["actions"],["reset_verify"])
+        self.assertEqual(again,[])
+        await restarted.verify_reset("admin",ieee_addr=IEEE,expected_generation=0,
+            preparation_id=prepared["preparation_id"],confirmation="OWNER_VERIFIED_FACTORY_RESET")
+        snapshot=await restarted.recovery_dashboard_snapshot("admin")
+        self.assertEqual(snapshot["generation"],1)
+        self.assertEqual(snapshot["phase"],"reset_pending")
+        self.assertEqual(snapshot["actions"],["reset_result","reset_reconcile"])
+        self.assertEqual(again[-1][1]["operation"],"registry.reset_reconcile")
+        self.assertNotIn("profile",snapshot)
+
 if __name__ == "__main__":
     unittest.main()
