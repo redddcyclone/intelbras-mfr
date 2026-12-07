@@ -259,12 +259,18 @@ export class MFR3000VOperations {
             temporaryCreationMode:operation==='temporaryCreate'?p.mode:null,
             credentialId:(deleting||operation==='temporaryEdit')?p.credential_id:null});
     }
-    async sendClockSync(ieeeAddr,networkAddress,timeZone) {
+    async executeOperation(request,{ieeeAddr,networkAddress}){
+        if(request.operation==='volume.set')return this.sendVolume(ieeeAddr,networkAddress,request.parameters.level,request);
+        if(request.operation==='clock.sync')return this.sendClockSync(ieeeAddr,networkAddress,request.parameters.time_zone,request);
+        fail('unsupported MFR 3000 V operation');
+    }
+
+    async sendClockSync(ieeeAddr,networkAddress,timeZone,request=null) {
         // Explicit installation timezone from HA is required for an RTC write.
         const zone=validatedClockZone(timeZone);
         const clock=zoneClock(Date.now(),zone);
         const data=this.ports.codec().syncClock({ieeeAddr,modelId:this.modelIdFor(ieeeAddr),clock});
-        const result=await this.sendRaw({ieeeAddr,networkAddress,data,operation:'clockSync'});
+        const result=await this.sendRaw({ieeeAddr,networkAddress,data,operation:'clockSync',request});
         if (result.transportAccepted) {
             this.clockLastSentAt=Date.now();
             this.clockTimeZone=zone;
@@ -387,11 +393,11 @@ export class MFR3000VOperations {
         return this.sendRaw({ieeeAddr,networkAddress,data,operation:'deleteCredential',
             userId, credentialId, credentialKind:kind});
     }
-    async sendVolume(ieeeAddr, networkAddress, volume) {
+    async sendVolume(ieeeAddr, networkAddress, volume,request=null) {
         if (!Number.isInteger(volume) || volume < 0 || volume > 5) fail('volume must be 0..5');
         if (!this.ports.codec()?.setVolume) fail('volume codec unavailable');
         const data = this.ports.codec().setVolume({ieeeAddr, modelId:this.modelIdFor(ieeeAddr), volume});
-        return this.sendRaw({ieeeAddr, networkAddress, data, operation:'setVolume', volume});
+        return this.sendRaw({ieeeAddr, networkAddress, data, operation:'setVolume', volume,request});
     }
     async sendRemoteControl(ieeeAddr, networkAddress, value, remoteOperationId=null) {
         if (value !== 0 && value !== 1) fail('unsupported remote control value');
@@ -465,7 +471,7 @@ export class MFR3000VOperations {
         finally { this.explicitTxInFlight--; }
     }
 
-    async sendRawOnce({ieeeAddr, networkAddress, data, operation, userId: id = null, credentialId = null, credentialKind = null, volume = null, controlValue = null, operationId = null, profile = null, profileBodyHex = null, temporaryReferenceId = null, autoClockZone = null, temporaryCreationMode = null, basicAuthorizationDeadline = undefined, remoteOperationId = null}) {
+    async sendRawOnce({ieeeAddr, networkAddress, data, operation, userId: id = null, credentialId = null, credentialKind = null, volume = null, controlValue = null, operationId = null, profile = null, profileBodyHex = null, temporaryReferenceId = null, autoClockZone = null, temporaryCreationMode = null, basicAuthorizationDeadline = undefined, remoteOperationId = null,request=null}) {
         if (!this.ports.isLive()) fail('extension is not active');
         if (!this.ports.targetIeee() || normalizedIeee(ieeeAddr) !== this.ports.targetIeee()) {
             this.armedUntil = 0; // Invalid targets must consume one-shot authorization.
@@ -473,7 +479,7 @@ export class MFR3000VOperations {
         }
         if (!Buffer.isBuffer(data) || data.length < 2 || data.length > MAX_PAYLOAD) fail('APS data length invalid');
         const basic = basicAuthorizationDeadline !== undefined;
-        const authorizationDeadline = basic ? basicAuthorizationDeadline : this.armedUntil;
+        const authorizationDeadline = Math.min(basic ? basicAuthorizationDeadline : this.armedUntil,request?.expires_at??Infinity);
         if (!basic) this.armedUntil = 0; // Consume BEFORE async work. Never auto-retry.
         if (Date.now() >= authorizationDeadline) fail('not armed; authorize each TX first');
         if (basic && (!this.basicInFlight || !this.basicControlsEnabled(ieeeAddr)))
@@ -498,7 +504,7 @@ export class MFR3000VOperations {
         const authorizedModelId = this.modelIdFor(authorizedIeee);
         let remoteAttempt=null;
         const result = await this.ports.transactions.execute({ieeeAddr:authorizedIeee,networkAddress:currentShort,
-            deadline:authorizationDeadline,scope:'cbc-explicit'},async lease=>{
+            deadline:authorizationDeadline,scope:'cbc-explicit',requestId:request?.operation_id??null},async lease=>{
             // The adapter may queue this work. Recheck identity and address
             // immediately before sending; a stale short address is unsafe.
             if (Date.now() >= authorizationDeadline) fail('authorization expired while awaiting transport; no frame sent');

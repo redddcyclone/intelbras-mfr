@@ -9,6 +9,7 @@ import {AccessOutbox, ACCESS_FILE, accessFresh} from './persistence.mjs';
 import {MFR3000VOperations} from './operations-mfr3000v.mjs';
 import {LC0001Operations} from './operations-lc0001.mjs';
 import {TransactionCoordinator} from './transaction-coordinator.mjs';
+import {OperationGateway} from './operation-contract.mjs';
 const RECOVERY_POLL_MS = 5000;
 
 /* Application logic uses normalized transport receipts and confirmations. */
@@ -62,6 +63,7 @@ export default class IntelbrasMFRAPS {
         this.mfr3000v=new MFR3000VOperations(ports);
         this.lc0001=new LC0001Operations(ports);
         this.operationServices=new Map([['mfr3000v',this.mfr3000v],['lc0001',this.lc0001]]);
+        this.operationGateway=new OperationGateway({...ports,activeOperations:()=>this.activeOperations()});
         this.warnedAmbiguous = false;
     }
 
@@ -118,6 +120,7 @@ export default class IntelbrasMFRAPS {
             arm: async request => this.mfr3000v.arm(request),
             disarm: async () => this.mfr3000v.disarm(),
             sendBasic: async request => this.mfr3000v.sendBasic(request),
+            executeOperationV1: async request => this.operationGateway.execute(request),
             mfr7000VolumeTrial: async request => this.lc0001.volumeTrial(request),
             mfr7000RemoteTrial: async request => this.lc0001.remoteTrial(request),
             mfr7000ClockTrial: async request => this.lc0001.clockTrial(request),
@@ -467,7 +470,11 @@ export default class IntelbrasMFRAPS {
 
     onTransportConfirm(confirmation) {
         if (!this.live||!this.targetIeee) return;
-        if(this.transactions.acceptConfirmation(confirmation))this.activeOperations()?.onConfirm(confirmation);
+        if(this.transactions.acceptConfirmation(confirmation)){
+            const evidence=this.transactions.snapshot().find(row=>row.sourceEndpoint===confirmation.sourceEndpoint&&row.transactionId===confirmation.transactionId);
+            this.operationGateway.onDelivery(evidence);
+            this.activeOperations()?.onConfirm(confirmation);
+        }
     }
 
     onTransportRx({source, sourceNwk, aps, metadata:extra = {}, responseSequence = null}) {

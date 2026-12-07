@@ -38,7 +38,7 @@ export class TransactionCoordinator {
             fail(lease.expiredMessage||'authorization expired while awaiting transport; no frame sent');
     }
 
-    async execute({ieeeAddr,networkAddress,deadline,scope,exclusive=false,expiredMessage},task){
+    async execute({ieeeAddr,networkAddress,deadline,scope,exclusive=false,expiredMessage,requestId=null},task){
         const p=this.#ports,ieee=normalizedIeee(ieeeAddr),selected=p.targetIeee();
         const modelId=p.modelId(),transport=p.transport(),now=Date.now();
         if(!p.isLive()||!ieee||ieee!==selected||!modelId||!transport||
@@ -46,11 +46,11 @@ export class TransactionCoordinator {
             !p.acceptsSource(networkAddress))fail('target changed while awaiting transport; no frame sent');
         if(!Number.isSafeInteger(deadline)||deadline<=now)
             fail(expiredMessage||'authorization expired while awaiting transport; no frame sent');
-        if(typeof scope!=='string'||!scope||typeof task!=='function')fail('invalid transaction lease');
+        if(typeof scope!=='string'||!scope||typeof task!=='function'||(requestId!==null&&(typeof requestId!=='string'||!/^[a-f0-9]{32}$/.test(requestId))))fail('invalid transaction lease');
         if(this.#leases.size>=MAX_LEASES||
             [...this.#leases].some(other=>other.exclusive||exclusive))fail('another transaction is in progress');
         const lease=Object.freeze({ieeeAddr:ieee,networkAddress,modelId,transport,deadline,
-            scope,exclusive,generation:this.#generation,createdAt:now,expiredMessage});
+            scope,exclusive,generation:this.#generation,createdAt:now,expiredMessage,requestId});
         this.#leases.add(lease);
         try{
             return await transport.execute(async()=>{
@@ -76,7 +76,7 @@ export class TransactionCoordinator {
         // Register before submission: delivery can precede local acceptance.
         const row={at:now,generation:lease.generation,ieeeAddr:lease.ieeeAddr,
             networkAddress:lease.networkAddress,modelId:lease.modelId,transport:lease.transport,
-            sourceEndpoint,transactionId,operation,local:'pending',delivery:null};
+            sourceEndpoint,transactionId,operation,requestId:lease.requestId,local:'pending',delivery:null};
         this.#receipts.set(key,row);
         try{
             const receipt=await send();

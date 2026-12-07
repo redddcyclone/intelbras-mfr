@@ -1,0 +1,93 @@
+// Versioned semantic MQTT contract. No raw opcodes, secrets or arbitrary
+// bridge method names. The first migration admits only volume and clock.
+import {normalizedIeee,fail} from './common.mjs';
+import {validatedClockZone} from './wire.mjs';
+const ID=/^[a-f0-9]{32}$/;
+const MODELS=new Set(['4UYLTLTE','LC0001']);
+const WINDOW_MS=15000;
+const HISTORY_MS=120000;
+const MAX_REQUESTS=256;
+const keys=(value,expected)=>!!value&&typeof value==='object'&&!Array.isArray(value)&&
+    Object.keys(value).sort().join(',')===expected;
+
+export function parseOperationRequest(value,now=Date.now()){
+    if(typeof value!=='string'||value.length>1024)fail('invalid v1 operation envelope');
+    let r;try{r=JSON.parse(value);}catch{fail('invalid v1 operation JSON');}
+    if(!keys(r,'expires_at,operation,operation_id,parameters,target,version')||r.version!==1||
+        typeof r.operation_id!=='string'||!ID.test(r.operation_id)||
+        !keys(r.target,'ieee_addr,model_id')||normalizedIeee(r.target.ieee_addr)!==r.target.ieee_addr||
+        !r.target.ieee_addr||!MODELS.has(r.target.model_id)||
+        !Number.isSafeInteger(r.expires_at)||r.expires_at<=now||r.expires_at-now>WINDOW_MS)
+        fail('invalid or expired v1 operation envelope');
+    let parameters;
+    if(r.operation==='volume.set'){
+        const max=r.target.model_id==='LC0001'?3:5;
+        if(!keys(r.parameters,'level')||!Number.isInteger(r.parameters.level)||r.parameters.level<0||r.parameters.level>max)
+            fail('invalid v1 volume parameters');
+        parameters={level:r.parameters.level};
+    }else if(r.operation==='clock.sync'){
+        if(!keys(r.parameters,'time_zone'))fail('invalid v1 clock parameters');
+        parameters={time_zone:validatedClockZone(r.parameters.time_zone)};
+    }else fail('unsupported v1 operation');
+    return Object.freeze({version:1,operation_id:r.operation_id,operation:r.operation,
+        target:Object.freeze({...r.target}),expires_at:r.expires_at,parameters:Object.freeze(parameters)});
+}
+
+export class OperationGateway {
+    #ports;
+    #requests=new Map();
+    constructor(ports){this.#ports=Object.freeze({...ports});}
+    #prune(now){
+        for(const [id,row] of this.#requests)
+            if(row.finished&&now>=row.at&&now-row.at>=HISTORY_MS)this.#requests.delete(id);
+    }
+    #publish(row,stage,submission,delivery,reason){
+        const p=this.#ports;
+        const result={version:1,operation_id:row.id,operation:row.operation,target:row.target,
+            observed_at:new Date().toISOString(),stage,submission,delivery,
+            application_confirmed:false,physical_confirmed:false,reason};
+        // A publication failure is not a reason to repeat the RF operation.
+        try{Promise.resolve(p.mqtt?.publish?.('intelbras_mfr/operation_result_v1',JSON.stringify(result),
+            {clientOptions:{retain:false,qos:1}})).catch(()=>p.logger.warn?.('[MFR] v1 result publication failed'));}
+        catch{p.logger.warn?.('[MFR] v1 result publication failed');}
+    }
+    async execute({ieeeAddr,networkAddress,value}={}){
+        const p=this.#ports,now=Date.now(),request=parseOperationRequest(value,now);
+        // Untrusted/retained/duplicate packet metadata must not reserve IDs or
+        // publish a result that could be mistaken for a legitimate request.
+        if(!p.mqttGuardReady()||p.mqttContext.getStore()?.blocked!==false)
+            fail('v1 operation requires fresh non-retained MQTT publish');
+        const active=p.targetIeee();
+        if(!p.isLive()||active!==ieeeAddr||request.target.ieee_addr!==active||
+            request.target.model_id!==p.modelId()||!p.acceptsSource(networkAddress))
+            fail('v1 operation target mismatch');
+        this.#prune(now);
+        if(this.#requests.has(request.operation_id))fail('duplicate v1 operation ID; no retry');
+        if(this.#requests.size>=MAX_REQUESTS)fail('v1 operation history full; no frame sent');
+        const row={id:request.operation_id,operation:request.operation,target:request.target,
+            at:now,finished:false,delivery:null,submission:'unknown'};
+        this.#requests.set(row.id,row);
+        try{
+            const service=p.activeOperations();
+            if(!service?.executeOperation)fail('v1 operation unavailable');
+            const receipt=await service.executeOperation(request,{ieeeAddr,networkAddress});
+            if(receipt?.transportAccepted!==true)fail('v1 operation not accepted');
+            row.submission='accepted';row.finished=true;
+            this.#publish(row,'submission',row.submission,row.delivery,'local_transport_accepted');
+            return receipt;
+        }catch{
+            // Do not expose exceptions from adapters or infer that a failed
+            // call necessarily means no RF frame was transmitted.
+            row.submission='unknown';row.finished=true;
+            this.#publish(row,'submission',row.submission,row.delivery,'operation_failed_or_uncertain');
+            fail('v1 operation failed or uncertain; inspect evidence, do not retry automatically');
+        }
+    }
+    onDelivery(evidence){
+        const row=this.#requests.get(evidence?.requestId);
+        if(!row||row.delivery!==null||row.target.ieee_addr!==evidence.ieeeAddr||
+            row.target.model_id!==evidence.modelId||!['confirmed','expired','failed'].includes(evidence.delivery))return;
+        row.delivery=evidence.delivery;
+        if(row.finished)this.#publish(row,'delivery',row.submission,row.delivery,'transport_delivery_observed');
+    }
+}

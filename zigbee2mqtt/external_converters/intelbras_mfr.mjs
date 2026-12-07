@@ -347,6 +347,13 @@ const mfr7000DynamicTrial={key:['mfr7000_dynamic_trial_action'],convertSet:async
     const result=await getBridge().mfr7000DynamicTrial({...assertTarget(meta),...value});
     if(result?.transportAccepted!==true)throw Error('MFR: dynamic trial not accepted locally');
 }};
+// Private versioned contract, deliberately absent from frontend exposes.
+const operationV1={key:['mfr_operation_v1'],convertSet:async(_entity,key,value,meta)=>{
+    if(key!=='mfr_operation_v1'||typeof value!=='string'||value.length>1024)
+        throw Error('MFR: invalid v1 operation request');
+    const result=await getBridge().executeOperationV1({...assertTarget(meta),value});
+    if(result?.transportAccepted!==true)throw Error('MFR: v1 operation not accepted');
+}};
 const ignoreMfr7000ZclState={cluster:'closuresDoorLock',type:['attributeReport','readResponse'],convert:()=>undefined};
 
 function definition(modelID, model) {
@@ -360,7 +367,7 @@ function definition(modelID, model) {
         ...(modelID === '4UYLTLTE' ? {icon: 'device_icons/mfr3000v.png'} : {}),
         description: 'Zigbee smart lock with fingerprint and PIN access',
         fromZigbee: [lastMessageRssi, batteryPercentage,...(trial?[ignoreMfr7000ZclState]:[])],
-        toZigbee: trial ? [mfr7000VolumeTrial,mfr7000RemoteTrial,mfr7000ClockTrial,mfr7000AuthorizationTrial,mfr7000PersistenceTrial,mfr7000CredentialTrial,mfr7000TemporaryTrial,mfr7000DynamicTrial] : [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
+        toZigbee: trial ? [mfr7000VolumeTrial,mfr7000RemoteTrial,mfr7000ClockTrial,mfr7000AuthorizationTrial,mfr7000PersistenceTrial,mfr7000CredentialTrial,mfr7000TemporaryTrial,mfr7000DynamicTrial,operationV1] : [arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl, ...(modelID==='4UYLTLTE'?[operationV1]:[])),
         options: trial ? [e.binary('mfr7000_volume_trial',ea.SET,true,false)
             .withLabel('Experimental volume trial')
             .withDescription('Enable only for controlled volume probes; disable after testing.'),

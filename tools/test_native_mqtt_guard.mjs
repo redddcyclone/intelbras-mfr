@@ -285,3 +285,19 @@ test('target selection A -> ambiguous -> A invalidates queued CBC authorization'
     assert.equal(record.operation,'setVolume');
     assert.equal(record.delivery,null);
 });
+
+test('v1 CBC volume uses existing arm, target binding and common transaction evidence',async t=>{
+    const f=await fixture(t);
+    const request={version:1,operation_id:'a'.repeat(32),operation:'volume.set',
+        target:{ieee_addr:ieeeAddr,model_id:'4UYLTLTE'},expires_at:Date.now()+10000,parameters:{level:5}};
+    const args={ieeeAddr,networkAddress,value:JSON.stringify(request)};
+    await assert.rejects(f.packet('executeOperationV1',args),/failed or uncertain/);
+    assertNoTx(f);
+    await f.packet('arm',arm());
+    await assert.rejects(f.packet('executeOperationV1',args),/duplicate v1/);
+    assertNoTx(f);
+    request.operation_id='b'.repeat(32);args.value=JSON.stringify(request);
+    assertAccepted(await f.packet('executeOperationV1',args));
+    assertOneTx(f,'setVolume');
+    assert.equal(f.ext.transactions.snapshot()[0].requestId,request.operation_id);
+});

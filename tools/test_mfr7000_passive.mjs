@@ -1324,3 +1324,25 @@ test('LC0001 uses common transport evidence and rejects duplicate delivery',asyn
     assert.equal(f.ext.transactions.count(),0);
     assert.equal(f.ext.lc0001.writeInFlight,false);
 });
+
+test('v1 LC0001 volume preserves trial opt-in and publishes only transport evidence',async t=>{
+    const f=await fixture(t);
+    const request={version:1,operation_id:'a'.repeat(32),operation:'volume.set',
+        target:{ieee_addr:ieeeAddr,model_id:'LC0001'},expires_at:Date.now()+10000,parameters:{level:3}};
+    const args={ieeeAddr,networkAddress,value:JSON.stringify(request)};
+    await assert.rejects(f.packet('executeOperationV1',args),/failed or uncertain/);
+    assert.equal(f.adapter.frames.length,0);
+    f.entity.options.mfr7000_volume_trial=true;
+    request.operation_id='b'.repeat(32);args.value=JSON.stringify(request);
+    assert.equal((await f.packet('executeOperationV1',args)).transportAccepted,true);
+    assert.equal(f.adapter.frames.length,1);
+    const [type,destination,frame,tag]=f.adapter.frames.at(-1);
+    f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+    const rows=f.pub.filter(x=>x.topic==='intelbras_mfr/operation_result_v1').map(x=>x.data);
+    assert.equal(rows.at(-2).submission,'accepted');
+    assert.equal(rows.at(-1).delivery,'confirmed');
+    assert.equal(rows.at(-1).application_confirmed,false);
+    assert.equal(rows.at(-1).physical_confirmed,false);
+    await assert.rejects(f.packet('executeOperationV1',args),/duplicate v1/);
+    assert.equal(f.adapter.frames.length,1);
+});

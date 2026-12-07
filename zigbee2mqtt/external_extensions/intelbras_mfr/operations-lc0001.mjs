@@ -118,14 +118,20 @@ export class LC0001Operations {
         this.ports.mqtt?.publish?.('intelbras_mfr/mfr7000_volume_trial',JSON.stringify(payload),{clientOptions:{retain:false}});
     }
 
-    async volumeTrial({ieeeAddr,networkAddress,volume,mode}={}) {
+    async executeOperation(request,target){
+        if(request.operation==='volume.set')return this.volumeTrial({...target,volume:request.parameters.level,mode:'plaintext',request});
+        if(request.operation==='clock.sync')return this.clockTrial({...target,timeZone:request.parameters.time_zone,request});
+        fail('unsupported LC0001 operation');
+    }
+
+    async volumeTrial({ieeeAddr,networkAddress,volume,mode,request=null}={}) {
         this.trialTarget(ieeeAddr,networkAddress);
         if (!Number.isInteger(volume)||volume<0||volume>3||mode!=='plaintext')
             fail('MFR 7000 trial requires plaintext and integer volume 0..3');
         if(this.trialBusy())
             fail('MFR 7000 trial: wait 45 seconds between individual probes');
-        const deadline=Date.now()+15000;
-        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
+        const deadline=Math.min(Date.now()+15000,request?.expires_at??Infinity);
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,requestId:request?.operation_id??null,
             expiredMessage:'MFR 7000 trial authorization expired while queued'},async lease=>{
                 this.trialTarget(ieeeAddr,networkAddress);
                 const job={ieeeAddr,networkAddress,volume,mode,at:Date.now(),transactionId:this.ports.transport().nextTransactionId()};
@@ -212,12 +218,12 @@ export class LC0001Operations {
         this.ports.mqtt?.publish?.('intelbras_mfr/mfr7000_clock_trial',JSON.stringify(payload),{clientOptions:{retain:false}});
     }
 
-    async clockTrial({ieeeAddr,networkAddress,timeZone}={}) {
+    async clockTrial({ieeeAddr,networkAddress,timeZone,request=null}={}) {
         this.clockTarget(ieeeAddr,networkAddress);
         const zone=validatedClockZone(timeZone);
         if(this.trialBusy())fail('MFR 7000 trial: wait 45 seconds between individual probes');
-        const deadline=Date.now()+15000;
-        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
+        const deadline=Math.min(Date.now()+15000,request?.expires_at??Infinity);
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,requestId:request?.operation_id??null,
             expiredMessage:'MFR 7000 trial authorization expired while queued'},async lease=>{
                 this.clockTarget(ieeeAddr,networkAddress);
                 const job={ieeeAddr,networkAddress,timeZone:zone,at:Date.now(),transactionId:this.ports.transport().nextTransactionId()};

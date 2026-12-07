@@ -1,0 +1,62 @@
+"""Pure v1 MQTT contract helpers. Not connected to runtime HA services yet."""
+from __future__ import annotations
+
+import json
+import re
+from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+_ID = re.compile(r"[a-f0-9]{32}")
+_IEEE = re.compile(r"0x[0-9a-f]{16}")
+_MODELS = {"4UYLTLTE": 5, "LC0001": 3}
+_MAX_TTL_MS = 15000
+
+
+def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=10000, operation_id=None):
+    """Build a non-secret semantic request; authorization is a separate step."""
+    if (not isinstance(model_id, str) or model_id not in _MODELS
+            or not isinstance(ieee_addr, str) or not _IEEE.fullmatch(ieee_addr)
+            or type(now_ms) is not int or now_ms <= 0 or type(ttl_ms) is not int
+            or not 1 <= ttl_ms <= _MAX_TTL_MS or type(parameters) is not dict):
+        raise ValueError("invalid v1 target or deadline")
+    operation_id = uuid4().hex if operation_id is None else operation_id
+    if not isinstance(operation_id, str) or not _ID.fullmatch(operation_id):
+        raise ValueError("invalid v1 operation ID")
+    if operation == "volume.set":
+        if set(parameters) != {"level"} or type(parameters["level"]) is not int or not 0 <= parameters["level"] <= _MODELS[model_id]:
+            raise ValueError("invalid v1 volume")
+    elif operation == "clock.sync":
+        zone = parameters.get("time_zone")
+        if set(parameters) != {"time_zone"} or not isinstance(zone, str) or not re.fullmatch(r"[A-Za-z0-9_+./-]{1,64}", zone):
+            raise ValueError("invalid v1 time zone")
+        try:
+            ZoneInfo(zone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError("unknown v1 time zone") from None
+    else:
+        raise ValueError("unsupported v1 operation")
+    return {"version": 1, "operation_id": operation_id, "operation": operation,
+            "target": {"ieee_addr": ieee_addr, "model_id": model_id},
+            "expires_at": now_ms + ttl_ms, "parameters": dict(parameters)}
+
+
+def mqtt_payload(request):
+    """Existing device /set topic; no new subscription or write on import."""
+    return {"mfr_operation_v1": json.dumps(request, separators=(",", ":"))}
+
+
+def matches_result(result, request):
+    """Only match identity and the explicitly non-confirming v1 evidence."""
+    if type(result) is not dict or set(result) != {
+        "version", "operation_id", "operation", "target", "observed_at",
+        "stage", "submission", "delivery", "application_confirmed",
+        "physical_confirmed", "reason"
+    }:
+        return False
+    return (type(result["version"]) is int and result["version"] == 1
+            and all(result[k] == request[k] for k in ("operation_id", "operation", "target"))
+            and result["stage"] in ("submission", "delivery")
+            and result["submission"] in ("accepted", "unknown")
+            and result["delivery"] in (None, "confirmed", "expired", "failed")
+            and (result["stage"] != "delivery" or result["delivery"] is not None)
+            and result["application_confirmed"] is False and result["physical_confirmed"] is False)
