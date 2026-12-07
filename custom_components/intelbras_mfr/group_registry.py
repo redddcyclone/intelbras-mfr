@@ -180,6 +180,14 @@ class GroupRegistry:
             raise ValueError("unknown current credential")
         return row
 
+    def rename_credential(self, record_id, label):
+        """Change local permanent metadata, never the physical credential."""
+        row = self._credential(record_id)
+        if row["kind"] not in PERMANENT:
+            raise ValueError("permanent credential required")
+        row["label"] = _label(label)
+        return deepcopy(row)
+
     def edit_temporal_validity(self, record_id, *, start, end):
         """Change scheduled validity after independently correlated edit evidence."""
         row = self._credential(record_id)

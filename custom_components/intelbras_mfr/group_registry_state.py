@@ -540,6 +540,10 @@ class GroupRegistryState:
         self._idle()
         return self.registry.rename_group(profile_id, label)
 
+    def rename_credential(self, record_id, label):
+        self._idle()
+        return self.registry.rename_credential(record_id, label)
+
     def set_account_link(self, profile_id, *, account_id, since):
         self._idle()
         return self.registry.set_account_link(profile_id, account_id=account_id, since=since)

@@ -486,7 +486,8 @@ class ManagedCredentialRuntime:
                 challenge.close()
 
     async def reserve_and_send(self, user_id, method, *args, owner_confirmed=False, expected_owner=None, expected_generation=None,
-                               expected_schedule_zone=None, expected_temporal_profile=None, **kwargs):
+                               expected_schedule_zone=None, expected_temporal_profile=None,
+                               expected_credential=None, **kwargs):
         """Only a new durable reservation can originate a radio operation.
 
         Mark uncertain BEFORE publishing, including if HA dies before publish.
@@ -518,9 +519,13 @@ class ManagedCredentialRuntime:
                 if state._effective_profile(args[0]) != expected_temporal_profile:
                     raise ValueError("Schedule changed")
             if expected_owner is not None:
-                if method != "reserve_enroll" or not args:
-                    raise ValueError("Unexpected enrollment target")
+                if method not in ("reserve_enroll", "reserve_group_delete") or not args:
+                    raise ValueError("Unexpected person target")
                 self._bound_person(args[0], *expected_owner)
+            if expected_credential is not None:
+                if method != "reserve_delete" or not args:
+                    raise ValueError("Unexpected credential target")
+                self._bound_credential(args[0], *expected_credential)
             self._drop_pin_job()
             op = await self.persistence.mutate_group(method, *args, **kwargs)
             request = reserved_request(self.persistence, op["operation_id"], now_ms=self._now())
@@ -1061,6 +1066,30 @@ class ManagedCredentialRuntime:
                 raise ValueError("Person changed")
             row = await self.persistence.mutate_group("rename_group", profile_id, label)
             return {"profile_id": row["profile_id"], "name": row["label"], "transmitted": False}
+
+    def _bound_credential(self, record_id, profile_id, generation, kind, slot, expected_label):
+        data = self.persistence.committed["registry"]
+        if (type(generation) is not int or generation != data["generation"]
+                or type(slot) is not int or kind not in ("bio", "pin", "rfid")):
+            raise ValueError("Credential changed")
+        rows = [r for r in data["credentials"] if r["record_id"] == record_id
+                and r["profile_id"] == profile_id and r["generation"] == generation
+                and r["kind"] == kind and r["slot"] == slot
+                and r["state"] == "confirmed" and r["label"] == expected_label]
+        if len(rows) != 1:
+            raise ValueError("Credential changed")
+        return rows[0]
+
+    async def rename_credential(self, user_id, record_id, profile_id, generation, kind, slot,
+                                expected_label, label):
+        async with self._lock:
+            await self._admin(user_id)
+            if not self._started or self._closed or self.persistence.fault or not self.hass.is_running:
+                raise ValueError("Registry unavailable")
+            self._require_idle_mailbox()
+            self._bound_credential(record_id, profile_id, generation, kind, slot, expected_label)
+            row = await self.persistence.mutate_group("rename_credential", record_id, label)
+            return {"record_id": row["record_id"], "label": row["label"], "transmitted": False}
 
     async def history_snapshot(self, user_id, before_id=None):
         await self._admin(user_id)

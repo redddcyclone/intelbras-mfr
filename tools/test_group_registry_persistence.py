@@ -1662,6 +1662,40 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await rt.people_snapshot("admin"))["values"]["users"][0]["name"],"Novo")
         self.assertEqual(sent,[])
 
+    async def test_managed_credential_rename_and_removal_target_binding(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        op=await p.mutate_group("reserve_enroll",g["profile_id"],"rfid","Tag")
+        await p.mutate_group("confirm",self.proof(op,slot=1))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        row=(await rt.people_snapshot("admin"))["values"]["users"][0]["credentials"][0]
+        rid=row["record_id"]
+        target=(g["profile_id"],0,"rfid",1,"Tag")
+        with self.assertRaises(ValueError):
+            await rt.rename_credential("viewer",rid,*target,"Nova")
+        with self.assertRaises(ValueError):
+            await rt.rename_credential("admin",rid,g["profile_id"],1,"rfid",1,"Tag","Nova")
+        with self.assertRaises(ValueError):
+            await rt.rename_credential("admin",rid,*target,"123456")
+        result=await rt.rename_credential("admin",rid,*target,"Nova")
+        self.assertEqual(result,{"record_id":rid,"label":"Nova","transmitted":False})
+        self.assertEqual(p.committed["operations"][0]["label"],"Tag")
+        with self.assertRaises(ValueError):
+            await rt.reserve_and_send("admin","reserve_delete",rid,owner_confirmed=True,expected_credential=target)
+        with self.assertRaises(ValueError):
+            await rt.reserve_and_send("admin","reserve_group_delete",g["profile_id"],owner_confirmed=True,
+                                      owner_verified_empty=True,expected_owner=(0,5,"Morador"))
+        self.assertEqual(sent,[])
+        oid=await rt.reserve_and_send("admin","reserve_delete",rid,owner_confirmed=True,
+                                      expected_credential=(g["profile_id"],0,"rfid",1,"Nova"))
+        self.assertEqual(len(sent),1)
+        self.assertEqual(p.committed["registry"]["credentials"][0]["state"],"confirmed")
+        self.assertEqual(p.committed["operations"][-1]["operation_id"],oid)
+        with self.assertRaises(ValueError):
+            await rt.reserve_and_send("admin","reserve_delete",rid,owner_confirmed=True,
+                                      expected_credential=(g["profile_id"],0,"rfid",1,"Nova"))
+        self.assertEqual(len(sent),1)
+
     async def test_dashboard_managed_creation_and_enrollment_binding(self):
         p,g=await self.setup_group()
         rt,_,sent,receive=await self.managed_runtime(p)

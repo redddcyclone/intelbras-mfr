@@ -89,6 +89,20 @@ def register_managed_services(hass, runtime):
             vol.Required("generation"): vol.All(int,vol.Range(min=0)),
             vol.Required("expected_name"): LABEL, vol.Required("label"): LABEL},
             lambda u,d: runtime.rename_person(u,d["profile_id"],d["generation"],d["expected_name"],d["label"]))
+        credential_target = {vol.Required("record_id"): ID, vol.Required("profile_id"): ID,
+            vol.Required("generation"): vol.All(int,vol.Range(min=0)),
+            vol.Required("kind"): vol.In(["bio","pin","rfid"]),
+            vol.Required("slot"): vol.All(int,vol.Range(min=1,max=65535)),
+            vol.Required("expected_label"): LABEL}
+        credential_args = lambda d: (d["profile_id"],d["generation"],d["kind"],d["slot"],d["expected_label"])
+        add("managed_credential_label_set", {**credential_target, vol.Required("label"): LABEL},
+            lambda u,d: runtime.rename_credential(u,d["record_id"],*credential_args(d),d["label"]))
+        add("managed_credential_remove", {**credential_target,vol.Required("confirmation"): OWNER},
+            lambda u,d: reserve(u,"reserve_delete",d["record_id"],expected_credential=credential_args(d)))
+        add("managed_person_remove", {**enrollment_target,
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_EMPTY_GROUP"])},
+            lambda u,d: reserve(u,"reserve_group_delete",d["profile_id"],owner_verified_empty=True,
+                expected_owner=(d["generation"],d["group_id"],d["expected_name"])))
         add("access_history_snapshot", {vol.Optional("before_id"): vol.All(int,vol.Range(min=1,max=2**63-1))},
             lambda u,d: runtime.history_snapshot(u,d.get("before_id")))
         add("dashboard_history_clear", {vol.Required("kind"): vol.In(["access"])},

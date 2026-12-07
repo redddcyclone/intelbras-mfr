@@ -94,3 +94,15 @@ test('managed enrollment uses the existing mode card and reads the managed proje
     response.values.model_id='4UYLTLTE';
     await assert.rejects(Card.prototype._readTarget.call(fake),/registry unavailable/);
 });
+
+test('managed credential metadata targets the exact permanent identity',async()=>{
+    const code=readFileSync(new URL('../custom_components/intelbras_mfr/local-forms.js',import.meta.url),'utf8');
+    const defined=new Map();
+    const context={window:{},HTMLElement:class {},customElements:{get:n=>defined.get(n),define:(n,c)=>defined.set(n,c)}};
+    vm.runInNewContext(code,context);
+    const Card=defined.get('intelbras-mfr-people-card');
+    const u={profile_id:'a'.repeat(32),generation:2};
+    const c={record_id:'b'.repeat(32),kind:'rfid',id:1,label:'Tag'};
+    const target=Card.prototype._credentialTarget.call({},u,c);
+    assert.equal(JSON.stringify(target),JSON.stringify({record_id:c.record_id,profile_id:u.profile_id,generation:2,kind:'rfid',slot:1,expected_label:'Tag'}));
+});
