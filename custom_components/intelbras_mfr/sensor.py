@@ -27,10 +27,11 @@ SENSOR_SPECS = {
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     ctx = hass.data[DOMAIN]
-    async_add_entities([IntelbrasMFRTelemetrySensor(ctx, entry.entry_id, key)
-                        for key in SENSOR_SPECS] + [
-        IntelbrasMFRDiagnosticSensor(ctx, entry.entry_id, key) for key in DIAGNOSTIC_SPECS
-    ])
+    entities = [IntelbrasMFRTelemetrySensor(ctx, entry.entry_id, key)
+                for key in SENSOR_SPECS]
+    if ctx.get("managed_runtime") is None:
+        entities += [IntelbrasMFRDiagnosticSensor(ctx, entry.entry_id, key) for key in DIAGNOSTIC_SPECS]
+    async_add_entities(entities)
 
 
 class IntelbrasMFRTelemetrySensor(SensorEntity):
@@ -66,7 +67,8 @@ class IntelbrasMFRTelemetrySensor(SensorEntity):
 
     @property
     def available(self) -> bool:
-        return self._ctx["router"].available
+        runtime = self._ctx.get("managed_runtime")
+        return runtime.native_available() if runtime is not None else self._ctx["router"].available
 
     @property
     def native_value(self) -> int | float | str | None:

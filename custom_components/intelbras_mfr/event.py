@@ -24,6 +24,8 @@ class IntelbrasMFRAccessEvent(EventEntity):
 
     def __init__(self, ctx, entry_id):
         self._ctx = ctx
+        if ctx.get("managed_runtime") is not None:
+            self._attr_event_types = list(EVENT_TYPES) + ["rfid"]
         self._attr_unique_id = f"intelbras_mfr_{entry_id}_access_event"
         self._attr_device_info = device_info(entry_id, ctx.get("router"))
 
@@ -40,7 +42,7 @@ class IntelbrasMFRAccessEvent(EventEntity):
         method = ALIASES.get(method, method) if isinstance(method, str) else "unknown"
         # State attributes are visible to ordinary HA users. No identity,
         # credential details, raw packets, PIN or emergency flag here.
-        self._trigger_event(method if method in EVENT_TYPES else "unknown")
+        self._trigger_event(method if method in self._attr_event_types else "unknown")
         self.async_write_ha_state()
 
 

@@ -13,6 +13,7 @@ import time
 from .credential_bridge import commit_evidence, mailbox_request, reserved_request
 from .operation_contract import mqtt_payload, matches_result, build_request
 from .managed_controls import ManagedControls, CONTROL_OPERATIONS
+from .telemetry import ManagedTelemetry
 from .managed_enrollment import EnrollmentObservation, READINGS
 from .reset_bridge import commit_reset_evidence, require_reconciled
 
@@ -65,6 +66,12 @@ class ManagedCredentialRuntime:
         self._enrollment = None
         self._pin_job = None
         self.controls = ManagedControls()
+        self.native = ManagedTelemetry(router, lambda: self._now())
+        self._inventory_lock = asyncio.Lock()
+        self._state_unsub = None
+        self._state_topic = None
+        self._state_token = None
+        self._native_pending = None
         self._unsubs = []
         self._started = False
         self._closed = False
@@ -85,6 +92,8 @@ class ManagedCredentialRuntime:
                 (self.topic(_PROGRESS), self._enrollment_progress),
                 (self.topic(_PIN_SEALED), self._pin_response),
                 (self.topic(_AUTH_STATUS), self._authorization_status),
+                (self.topic("events"), self._native_event),
+                (self.topic("volume_reported"), self._native_volume),
             ):
                 self._unsubs.append(await self._subscribe(channel, handler, qos=1))
             self._started = True
@@ -101,29 +110,89 @@ class ManagedCredentialRuntime:
         self._local_requests.clear()
         self._enrollment = None
         self._drop_pin_job()
+        self.native.notify()
+        async with self._inventory_lock:
+            self._remove_state_subscription()
         # Drain any mutation already in progress before the entry can reload.
         async with self._lock:
             pass
 
+    def _remove_state_subscription(self):
+        self._state_token = None
+        self._state_topic = None
+        if self._state_unsub is not None:
+            self._state_unsub()
+            self._state_unsub = None
+
     async def _inventory(self, msg):
-        if not self._closed and msg.topic == self.router.bridge_devices_topic:
+        async with self._inventory_lock:
+            if self._closed or msg.topic != self.router.bridge_devices_topic:
+                return
             before = self.router.transport_generation
             self.router.update(msg.payload)
             if before != self.router.transport_generation:
                 self.controls.invalidate()
+                self.native.route_changed(inventory=True)
             self._invalidate_pin_route()
+            topic = (f"{self.router.base_topic}/{self.router.friendly_name}"
+                     if self.router.ready else None)
+            if topic == self._state_topic and self._state_unsub is not None:
+                return
+            self._remove_state_subscription()
+            if topic is None:
+                return
+            token = object()
+            self._state_topic, self._state_token = topic, token
+
+            async def on_state(message):
+                if (self._closed or self._state_token is not token
+                        or message.topic != topic or not self.router.ready):
+                    return
+                try:
+                    raw = message.payload
+                    if isinstance(raw, str) and len(raw) <= 64000:
+                        self.native.snapshot(json.loads(raw, object_pairs_hook=_unique_object))
+                except (ValueError, TypeError, RecursionError):
+                    return
+
+            try:
+                self._state_unsub = await self._subscribe(topic, on_state, qos=1)
+            except Exception:
+                self._remove_state_subscription()
+                _LOGGER.warning("MFR: native device-state subscription unavailable")
 
     async def _bridge_state(self, msg):
         if not self._closed and msg.topic == self.router.bridge_state_topic:
             if self.router.update_bridge_state(msg.payload):
                 self.controls.invalidate()
+                self.native.route_changed()
             self._invalidate_pin_route()
 
     def broker_state(self, connected):
         if not self._closed:
             if self.router.update_broker_state(connected):
                 self.controls.invalidate()
+                self.native.route_changed()
             self._invalidate_pin_route()
+
+    async def _native_event(self, msg):
+        if not self._started or self._closed:
+            return
+        try:
+            self.native.event(self._decode(msg, "events"))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return
+
+    async def _native_volume(self, msg):
+        if not self._started or self._closed:
+            return
+        try:
+            self.native.volume(self._decode(msg, "volume_reported"))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return
+
+    def native_available(self):
+        return self._started and not self._closed and self.native.available()
 
     def _ticket(self, *, transmit):
         if (not self._started or self._closed or self.persistence.fault
@@ -332,7 +401,7 @@ class ManagedCredentialRuntime:
         if op and (op["state"] not in _LOCAL_ACTION or op.get("mailbox_reconciled") is not True):
             raise ValueError("Previous administrative operation requires reconciliation")
 
-    async def control_request(self, user_id, operation, parameters):
+    async def control_request(self, user_id, operation, parameters, *, expected_ticket=None):
         """Explicit v1 control intent, not a physical state change."""
         if operation not in CONTROL_OPERATIONS:
             raise ValueError("Unsupported control operation")
@@ -340,6 +409,8 @@ class ManagedCredentialRuntime:
             await self._admin(user_id)
             ticket = self._ticket(transmit=True)
             self._require_idle_mailbox()
+            if expected_ticket is not None and expected_ticket != ticket:
+                raise ValueError("MQTT route changed")
             request = build_request(model_id="LC0001", ieee_addr=ticket["ieee"],
                 operation=operation, parameters=parameters, now_ms=self._now())
             self.controls.start(request, ticket, self._now())
@@ -347,6 +418,53 @@ class ManagedCredentialRuntime:
             await self._send(request, ticket)
             return {"operation_id":request["operation_id"],"state":"submitted_unconfirmed",
                     "physical_confirmed":False}
+
+    async def native_position_request(self, user_id, expected):
+        """The shared LockEntity waits for application AND fresh position evidence."""
+        if expected not in ("locked", "unlocked") or self._native_pending is not None:
+            raise ValueError("Native lock unavailable or busy")
+        ticket = self._ticket(transmit=True)
+        previous = self.native.position_at
+        pending = asyncio.get_running_loop().create_future()
+        self._native_pending = pending
+        operation = "remote.lock" if expected == "locked" else "remote.unlock"
+        request_id = None
+
+        def observe():
+            if pending.done():
+                return
+            try:
+                if self._ticket(transmit=True) != ticket:
+                    raise ValueError()
+            except ValueError:
+                pending.set_result("unavailable")
+                return
+            job = self.controls.job
+            if not request_id or not job or job["request"]["operation_id"] != request_id:
+                return
+            if job["state"] in ("remote_refused_requires_review","storage_requires_review"):
+                pending.set_result("refused")
+                return
+            stamp = self.native.position_at
+            if (job["state"] == "remote_application_accepted" and stamp is not None
+                    and (previous is None or stamp > previous) and stamp >= job["sent_at"]
+                    and self.native.data["lock_state_source"] == "mqtt_report"
+                    and self.native.data["lock_state"] == expected):
+                pending.set_result(expected)
+
+        self.native.data["listeners"].add(observe)
+        try:
+            result = await self.control_request(user_id, operation, {}, expected_ticket=ticket)
+            request_id = result["operation_id"]
+            observe()
+            result = await asyncio.wait_for(pending, 15)
+            if result != expected:
+                raise ValueError("Native lock position unconfirmed")
+        finally:
+            self.native.data["listeners"].discard(observe)
+            if not pending.done():
+                pending.cancel()
+            self._native_pending = None
 
     async def control_status(self, user_id):
         async with self._lock:
@@ -359,6 +477,7 @@ class ManagedCredentialRuntime:
             try:
                 ticket = self._ticket(transmit=False)
                 self.controls.authorization(self._decode(msg, _AUTH_STATUS), ticket, self._now())
+                self.native.notify()
             except (ValueError,TypeError,KeyError,RecursionError):
                 return
 
@@ -378,6 +497,7 @@ class ManagedCredentialRuntime:
                 ticket = self._ticket(transmit=False)
                 result = self._decode(msg, _RESULT)
                 self.controls.result(result, ticket, self._now())
+                self.native.notify()
                 oid = result.get("operation_id")
                 pending = self._local_requests.get(oid)
                 if not pending:
@@ -506,10 +626,12 @@ class ManagedCredentialRuntime:
 async def async_setup_managed_entry(hass, entry, cfg):
     """HA composition root for the managed model (admission remains gated).
 
-    Only the credential runtime is wired in this slice. Native entities,
-    services, reset initiation and private PIN WebSocket are subsequent work.
+    Shared lock, telemetry and access platforms are composed here.
+    Model admission, alert preferences, durable access history and dashboard
+    adaptation remain separate release gates.
     """
     from homeassistant.components import mqtt
+    from homeassistant.core import callback
     from homeassistant.components.mqtt.const import MQTT_CONNECTION_STATE
     from homeassistant.helpers.dispatcher import async_dispatcher_connect
     from homeassistant.helpers.storage import Store
@@ -521,6 +643,7 @@ async def async_setup_managed_entry(hass, entry, cfg):
         return False
     runtime = None
     remove_broker = None
+    platforms_started = False
     try:
         ieee = normalize_ieee(cfg.get("ieee_addr"))
         router = MFRDeviceRouter(mqtt_base(cfg.get("base_topic"), cfg.get("mqtt_topic")),
@@ -534,13 +657,16 @@ async def async_setup_managed_entry(hass, entry, cfg):
                 or not fresh and not await hass.async_add_executor_job(persistence.path.exists)):
             raise ValueError("Managed registry startup refused")
         await persistence.load()
-        ctx = {"entry_id": entry.entry_id, "router": router, "persistence": persistence}
         runtime = ManagedCredentialRuntime(hass, persistence, router,
             subscribe=lambda *a, **kw: mqtt.async_subscribe(hass, *a, **kw),
             publish=lambda *a, **kw: mqtt.async_publish(hass, *a, **kw),
             allow_transmit=lambda: hass.data.get(DOMAIN) is ctx and cfg.get("allow_transmit") is True)
-        ctx["managed_runtime"] = runtime
-        remove_broker = async_dispatcher_connect(hass, MQTT_CONNECTION_STATE, runtime.broker_state)
+        ctx = runtime.native.data
+        ctx.update(entry_id=entry.entry_id, persistence=persistence, managed_runtime=runtime)
+        @callback
+        def on_broker_state(connected):
+            runtime.broker_state(connected)
+        remove_broker = async_dispatcher_connect(hass, MQTT_CONNECTION_STATE, on_broker_state)
         runtime.broker_state(initial_broker_state(hass))
         await runtime.start()
         hass.data[DOMAIN] = ctx
@@ -548,12 +674,19 @@ async def async_setup_managed_entry(hass, entry, cfg):
         ctx["remove_managed_services"] = register_managed_services(hass, runtime)
         from .managed_pin_websocket import register_pin_websocket
         register_pin_websocket(hass)
+        platforms_started = True
+        await hass.config_entries.async_forward_entry_setups(entry, ["lock", "sensor", "event"])
         entry.async_on_unload(remove_broker)
         async def reload_entry(hass, entry):
             await hass.config_entries.async_reload(entry.entry_id)
         entry.async_on_unload(entry.add_update_listener(reload_entry))
         return True
     except BaseException as ex:
+        if platforms_started:
+            try:
+                await hass.config_entries.async_unload_platforms(entry, ["lock", "sensor", "event"])
+            except Exception:
+                _LOGGER.warning("MFR: managed platform rollback incomplete")
         if remove_broker is not None:
             remove_broker()
         if runtime is not None:

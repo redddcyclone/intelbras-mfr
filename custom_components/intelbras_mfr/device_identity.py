@@ -10,6 +10,9 @@ DEFAULT_MODEL_ID = LEGACY_HA_MODEL_ID
 
 def model_name(router=None):
     model_id = getattr(router, "model_id", None)
+    if model_id == "LC0001":
+        from .model_catalog import model_profile
+        return model_profile(model_id)["name"]
     return SUPPORTED_MODELS.get(model_id, SUPPORTED_MODELS[DEFAULT_MODEL_ID]) if isinstance(model_id, str) else SUPPORTED_MODELS[DEFAULT_MODEL_ID]
 
 def device_name(router=None):

@@ -778,5 +778,98 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await restarted.control_request("admin","remote.lock",{})
 
+    async def test_managed_native_telemetry_binding_and_freshness(self):
+        from datetime import datetime, timezone
+        p,g=await self.setup_group()
+        rt,callbacks,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000]
+        rt._now=lambda:now[0]
+        data=rt.native.data
+        state="lab/z2m/lock"
+        events=rt.topic("events")
+        await receive(state,json.dumps(dict(battery=73,linkquality=120,mfr_last_message_rssi=-65,
+            mfr_volume_reported=5,mfr_lock_state="locked")),True)
+        self.assertEqual(data["telemetry"],dict(battery=73,linkquality=120,mfr_last_message_rssi=-65))
+        self.assertEqual(data["lock_state_source"],"mqtt_cached")
+        def position(stamp, value, **kw):
+            return dict(ieee_addr=IEEE,observed_at=datetime.fromtimestamp(stamp/1000,timezone.utc).isoformat(),
+                        event="lock_state",lock_state=value) | kw
+        now[0]+=1000
+        event=position(now[0],"unlocked")
+        await receive(events,json.dumps(event),True)
+        await receive(events,json.dumps(event | {"ieee_addr":"0x0011223344556678"}))
+        self.assertEqual(data["lock_state"],"locked")
+        await receive(events,json.dumps(event))
+        self.assertEqual(data["lock_state_source"],"mqtt_report")
+        self.assertEqual(data["lock_state"],"unlocked")
+        await receive(state,json.dumps(dict(mfr_lock_state="locked")))
+        await receive(events,json.dumps(position(now[0]-500,"locked")))
+        self.assertEqual(data["lock_state"],"unlocked")
+        await receive(rt.topic("volume_reported"),json.dumps(dict(ieee_addr=IEEE,observed_at=event["observed_at"],volume=3)))
+        await receive(state,json.dumps(dict(mfr_volume_reported=0)))
+        self.assertEqual(data["telemetry"]["mfr_volume_reported"],3)
+        old=callbacks[state]
+        await receive(rt.router.bridge_devices_topic,json.dumps([
+            dict(model_id="LC0001",ieee_address=IEEE,friendly_name="renamed")]),True)
+        self.assertNotIn(state,callbacks)
+        await old(SimpleNamespace(topic=state,payload='{"battery":1}',retain=False))
+        self.assertNotIn("battery",data["telemetry"])
+        await receive("lab/z2m/renamed",'{"battery":71}',True)
+        self.assertEqual(data["telemetry"]["battery"],71)
+        self.assertEqual(sent,[])
+        await rt.close()
+        self.assertEqual(callbacks,{})
+
+    async def test_managed_native_access_only_verified_methods(self):
+        from datetime import datetime, timezone
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        methods=[]
+        rt.native.data["access_event_listeners"].add(methods.append)
+        topic=rt.topic("events")
+        event=dict(ieee_addr=IEEE,observed_at=datetime.fromtimestamp(rt._now()/1000,timezone.utc).isoformat(),
+                   event="access",method="rfid",access_ref_be32=1234)
+        await receive(topic,json.dumps(event),True)
+        await receive(topic,json.dumps(event | {"method":"dynamic_pin"}))
+        await receive(topic,json.dumps(event | {"pin":"123456"}))
+        self.assertEqual(methods,[])
+        await receive(topic,json.dumps(event))
+        await receive(topic,json.dumps(event))
+        await receive(topic,json.dumps(event | {"method":"fingerprint"}))
+        await receive(topic,json.dumps(event | {"method":"pin"}))
+        self.assertEqual(methods,["rfid","fingerprint","pin"])
+        self.assertEqual(sent,[])
+
+    async def test_managed_native_lock_requires_application_and_position(self):
+        from datetime import datetime, timezone
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000]
+        rt._now=lambda:now[0]
+        await rt.control_request("admin","authorization.inspect",{})
+        req=sent[-1][1]
+        await receive(rt.topic("remote_authorization_status"),json.dumps(self.auth_message(req,now[0],"status",
+            state="registered",expires_at=now[0]//1000+600,registration_operation_id="a"*32,control_operation_id=None)))
+        now[0]+=15000
+        import asyncio
+        task=asyncio.create_task(rt.native_position_request("admin","unlocked"))
+        for _ in range(30):
+            if len(sent)==2:
+                break
+            await asyncio.sleep(0)
+        self.assertEqual(sent[-1][1]["operation"],"remote.unlock")
+        req=sent[-1][1]
+        await receive("lab/z2m/lock",'{"mfr_lock_state":"unlocked"}')
+        await receive(rt.topic("remote_authorization_status"),json.dumps(self.auth_message(req,now[0],
+            "remote_application_accepted",physical_confirmed=False)))
+        self.assertFalse(task.done())
+        now[0]+=1000
+        await receive(rt.topic("events"),json.dumps(dict(ieee_addr=IEEE,
+            observed_at=datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat(),
+            event="lock_state",lock_state="unlocked")))
+        await asyncio.wait_for(task,1)
+        self.assertEqual(rt.native.data["lock_state_source"],"mqtt_report")
+        self.assertEqual(len(sent),2)
+
 if __name__ == "__main__":
     unittest.main()

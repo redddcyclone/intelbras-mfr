@@ -219,6 +219,7 @@
               "inside": "Porta aberta por dentro",
               "fingerprint": "Biometria",
               "pin": "Senha pessoal",
+              "rfid": "Tag RFID",
               "temporary_pin": "Senha temporária",
               "administrator_pin": "Senha de administrador",
               "remote": "Abertura remota",

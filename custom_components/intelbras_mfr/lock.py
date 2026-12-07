@@ -60,7 +60,8 @@ class IntelbrasMFRLock(LockEntity):
 
     @property
     def available(self) -> bool:
-        return self._ctx["router"].available
+        runtime = self._ctx.get("managed_runtime")
+        return runtime.native_available() if runtime is not None else self._ctx["router"].available
 
     @property
     def assumed_state(self) -> bool:
@@ -125,6 +126,16 @@ class IntelbrasMFRLock(LockEntity):
 
     async def _send(self, key: str) -> None:
         context = self._context
+        runtime = self._ctx.get("managed_runtime")
+        if runtime is not None:
+            if self._removed or self.hass.data.get(DOMAIN) is not self._ctx:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="lock_unavailable")
+            try:
+                await runtime.native_position_request(getattr(context, "user_id", None),
+                    "locked" if key == "mfr_remote_lock" else "unlocked")
+            except (ValueError, OSError, asyncio.TimeoutError) as exc:
+                raise HomeAssistantError("Operação não confirmada ou indisponível. Consulte a autorização e a posição física antes de repetir.") from exc
+            return
         await require(self.hass, self._ctx, context, system=True)
         # Do not queue another remote intent while awaiting a physical report.
         ctx = self._ctx

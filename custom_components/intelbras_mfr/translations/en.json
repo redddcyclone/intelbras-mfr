@@ -219,6 +219,7 @@
               "inside": "Door opened from inside",
               "fingerprint": "Fingerprint",
               "pin": "Personal PIN",
+              "rfid": "RFID tag",
               "temporary_pin": "Temporary PIN",
               "administrator_pin": "Administrator PIN",
               "remote": "Remote access",
