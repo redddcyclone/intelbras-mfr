@@ -53,6 +53,7 @@
   "custom_components/intelbras_mfr/feedback_form.py",
   "custom_components/intelbras_mfr/fresh_install.py",
   "custom_components/intelbras_mfr/group_registry.py",
+  "custom_components/intelbras_mfr/group_registry_state.py",
   "custom_components/intelbras_mfr/internal_actions.py",
   "custom_components/intelbras_mfr/local-forms.js",
   "custom_components/intelbras_mfr/lock.py",

@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import asyncio
 import os
 from pathlib import Path
 import tempfile
 
 from .const import STORAGE_KEY, STORAGE_VERSION
 from .registry import Registry
+from .group_registry_state import GroupRegistryState
+from .model_catalog import LEGACY_HA_MODEL_ID
 
 
 class RegistryStorageError(RuntimeError):
@@ -33,6 +36,12 @@ def validate_data(data):
     Deliberately not a full business-rule validator: historic duplicate physical
     IDs and retired records are legitimate. Never repair or drop records here.
     """
+    if isinstance(data, dict) and type(data.get('schema')) is int and data['schema'] == 2:
+        try:
+            GroupRegistryState(data.get('ieee_addr'), data)
+        except (ValueError, TypeError, KeyError) as ex:
+            raise RegistryStorageError('Invalid model-bound registry') from ex
+        return data
     if (not isinstance(data, dict) or type(data.get('schema')) is not int
             or data['schema'] != 1 or not _int(data.get('generation'))
             or not isinstance(data.get('users'), dict)):
@@ -202,7 +211,15 @@ def _verify(path, expected):
 
 class RegistryPersistence:
     """Serialize via HA Store (atomic writes), verify against disk and checkpoint."""
-    def __init__(self, hass, store):
+    def __init__(self, hass, store, *, model_id=LEGACY_HA_MODEL_ID, ieee_addr=None):
+        if model_id not in (LEGACY_HA_MODEL_ID, 'LC0001'):
+            raise RegistryStorageError('Unsupported registry model')
+        if model_id == 'LC0001':
+            # Validate binding without opening or creating a file.
+            GroupRegistryState(ieee_addr)
+        self.model_id = model_id
+        self.ieee_addr = ieee_addr
+        self._lock = asyncio.Lock()
         self.hass = hass
         self.store = store
         self.path = Path(hass.config.path('.storage', STORAGE_KEY))
@@ -213,21 +230,35 @@ class RegistryPersistence:
     async def _io(self, fn, *args):
         return await self.hass.async_add_executor_job(fn, *args)
 
+    def _check_binding(self, data):
+        if data is None:
+            return
+        if self.model_id == LEGACY_HA_MODEL_ID:
+            if data.get('schema') != 1:
+                raise RegistryStorageError('Stored registry belongs to another model')
+        elif (data.get('schema') != 2 or data.get('model_id') != self.model_id
+              or data.get('ieee_addr') != self.ieee_addr):
+            raise RegistryStorageError('Stored registry belongs to another model or IEEE')
+
     async def load(self):
         # Inspect before Store.async_load: HA may otherwise move corrupt JSON
         # aside and return None (indistinguishable from first installation).
         on_disk = await self._io(_prepare, self.path, self.backup)
+        self._check_binding(on_disk)
         stored = await self.store.async_load()
         if stored != on_disk:
             raise RegistryStorageError('Leitura do HA diverge do arquivo Registry')
         if stored is None:
             # Genuine first install: create a durable empty database and marker.
-            stored = Registry().data
+            stored = (Registry().data if self.model_id == LEGACY_HA_MODEL_ID
+                      else GroupRegistryState(self.ieee_addr).data)
             await self.store.async_save(deepcopy(stored))
             await self._io(_verify, self.path, stored)
         # Backup the exact validated envelope, even if no local edit occurs.
         await self._io(_checkpoint, self.path, self.backup, stored)
         self.committed = deepcopy(stored)
+        if self.model_id == 'LC0001':
+            return GroupRegistryState(self.ieee_addr, stored)
         repo = Registry(deepcopy(stored))
         from .user_id_lifecycle import initialize_identities
         identities_changed = initialize_identities(repo.data)
@@ -236,12 +267,37 @@ class RegistryPersistence:
             await self.save(repo.data)
         return repo
 
+    async def mutate_group(self, method, *args, **kwargs):
+        """Commit a group operation before returning any result to a caller.
+
+        No radio I/O here. Work on a copy of the last verified snapshot under
+        one lock, and never publish or return uncommitted state.
+        """
+        allowed = {"create_group", "rename_group", "reserve_enroll", "reserve_delete",
+                   "mark_uncertain", "confirm", "review_no_effect"}
+        async with self._lock:
+            if self.model_id != 'LC0001' or self.committed is None or self.fault or method not in allowed:
+                raise RegistryStorageError('Group registry unavailable')
+            candidate = GroupRegistryState(self.ieee_addr, self.committed)
+            result = getattr(candidate, method)(*args, **kwargs)
+            await self._save(candidate.data)
+            return result
+
     async def save(self, data):
+        # Existing CBC callers use their existing external serialization.
+        # Group callers must use mutate_group; never accept arbitrary snapshots.
+        if self.model_id != LEGACY_HA_MODEL_ID:
+            raise RegistryStorageError('Use transactional group mutation')
+        async with self._lock:
+            await self._save(data)
+
+    async def _save(self, data):
         if self.fault:
             raise RegistryStorageError('Registry bloqueado apos falha de armazenamento; revisar e reiniciar')
         try:
             snapshot = deepcopy(data)
             validate_data(snapshot)
+            self._check_binding(snapshot)
             # Keep the last verified version until the next successful save or
             # startup. Never rotate over it using an invalid main file.
             await self._io(_checkpoint, self.path, self.backup, self.committed)
