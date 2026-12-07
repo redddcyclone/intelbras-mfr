@@ -33,7 +33,9 @@ test('capability evidence and HA admission are independent; unknown limits are n
     assert.equal(modelProfile('LC0001').ha_admitted,false);
     assert.equal(modelCapabilities('gfj5esbz'),null);
     assert.equal(modelCapabilities('w1ulysrx'),null);
-    assert.ok(Object.values(lc.credential_limits).every(v=>v===null));
+    assert.deepEqual(lc.credential_limits,{bio:100,pin:null,rfid:100,temporary:null,dynamic:null});
+    assert.equal(lc.documented_capacity.passwords,8);
+    assert.equal(lc.documented_capacity.smart_mode_password_split,null);
     assert.deepEqual(cbc.credential_limits,{bio:100,pin:100,temporary:10});
     assert.ok(lc.credential_kinds.includes('rfid'));
     assert.ok(lc.credential_kinds.includes('dynamic'));

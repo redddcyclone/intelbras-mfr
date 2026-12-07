@@ -110,9 +110,9 @@
           "dynamic"
         ],
         "credential_limits": {
-          "bio": null,
+          "bio": 100,
           "pin": null,
-          "rfid": null,
+          "rfid": 100,
           "temporary": null,
           "dynamic": null
         },
@@ -146,7 +146,18 @@
           "authorization.resume",
           "remote.lock",
           "remote.unlock"
-        ]
+        ],
+        "documented_capacity": {
+          "source": "https://backend.intelbras.com/sites/default/files/2025-01/Manual_instalacao_MFR7000_02-24_site.pdf",
+          "section": "2. Especificações técnicas",
+          "biometrics": 100,
+          "rfid": 100,
+          "passwords": 8,
+          "administrator_passwords": 1,
+          "smart_mode_password_split": null,
+          "commercial_password_count": 15,
+          "commercial_source": "https://apploja.intelbras.com.br/fechadura-embutir-mfr-7000/p"
+        }
       }
     }
   ]

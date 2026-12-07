@@ -1,0 +1,94 @@
+import sys
+from pathlib import Path
+from types import ModuleType
+import unittest
+
+package = ModuleType("intelbras_mfr")
+package.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/intelbras_mfr")]
+sys.modules[package.__name__] = package
+from intelbras_mfr.credential_identity import physical_identity, legacy_identity
+from intelbras_mfr.group_registry import GroupRegistry
+
+IEEE = "0x0011223344556677"
+NOW = 1796640000
+
+
+class GroupTests(unittest.TestCase):
+    def setUp(self):
+        self.r = GroupRegistry(IEEE)
+        self.g = self.r.create_group(5,"Morador")
+
+    def add(self,kind,slot,op):
+        return self.r.record_confirmed(operation_id=f"{op:032x}",kind=kind,slot=slot,
+                                       profile_id=self.g["profile_id"],label="Acesso")
+
+    def test_identity(self):
+        row = {"user_id":5,"credential_id":1,"kind":"bio"}
+        self.assertEqual(legacy_identity(row),("4UYLTLTE","bio",5,1))
+        self.assertEqual(row,{"user_id":5,"credential_id":1,"kind":"bio"})
+        self.assertNotEqual(physical_identity("LC0001","pin",owner_id=5,slot=1),
+                            physical_identity("LC0001","rfid",owner_id=5,slot=1))
+        with self.assertRaises(ValueError):
+            physical_identity("LC0001","bio",owner_id=5,slot=999)
+
+    def test_slots(self):
+        pin = self.add("pin",1,1)
+        self.add("rfid",1,2)
+        self.add("bio",1,3)
+        with self.assertRaises(ValueError):
+            self.add("pin",1,4)
+        with self.assertRaises(ValueError):
+            self.r.retire_empty_group(self.g["profile_id"],owner_verified=True)
+        self.r.retire_confirmed(pin["record_id"],owner_verified=True)
+        new = self.add("pin",1,4)
+        self.assertNotEqual(pin["record_id"],new["record_id"])
+        self.assertEqual(GroupRegistry(IEEE,self.r.data).data,self.r.data)
+
+    def test_limits(self):
+        for i in range(1,101):
+            self.add("bio",i,i)
+        self.assertEqual(self.r.capacity("bio"),{"used":100,"limit":100,"physical_inventory_known":False})
+        with self.assertRaises(ValueError):
+            self.add("bio",101,101)
+        self.assertIsNone(self.r.capacity("pin")["limit"])
+        self.assertEqual(self.r.capacity("rfid")["limit"],100)
+
+    def test_temporary_dynamic(self):
+        otp = self.r.record_confirmed(operation_id="a"*32,kind="temporary",label="Visita",slot=1,category=0,reference=1,start=NOW,end=NOW+86400)
+        self.r.record_confirmed(operation_id="b"*32,kind="temporary",label="Serviço",slot=1,category=32,reference=1,start=NOW,end=NOW+600)
+        with self.assertRaises(ValueError):
+            self.r.record_confirmed(operation_id="e"*32,kind="temporary",label="Outro",slot=2,category=0,reference=1,start=NOW,end=NOW+86400)
+        dynamic = self.r.record_confirmed(operation_id="c"*32,kind="dynamic",label="Visita",start=NOW,end=NOW+300)
+        with self.assertRaises(ValueError):
+            self.r.record_confirmed(operation_id="d"*32,kind="dynamic",label="Outro",start=NOW,end=NOW+300)
+        with self.assertRaises(ValueError):
+            self.r.mark_inactive(dynamic["record_id"],owner_verified=True,at=NOW+299)
+        self.r.mark_inactive(dynamic["record_id"],owner_verified=True,at=NOW+300)
+        self.r.mark_inactive(otp["record_id"],owner_verified=True,at=NOW+1)
+        self.assertEqual(self.r.capacity("temporary")["used"],1)
+        self.assertEqual(self.r.capacity("dynamic")["used"],0)
+        self.assertEqual(GroupRegistry(IEEE,self.r.data).data,self.r.data)
+
+    def test_binding_and_history(self):
+        self.add("pin",1,1)
+        with self.assertRaises(ValueError):
+            GroupRegistry("0x0011223344556678",self.r.data)
+        invalid=self.r.data
+        invalid["credentials"][0]["pin"]="123456"
+        with self.assertRaises(ValueError):
+            GroupRegistry(IEEE,invalid)
+        with self.assertRaises(ValueError):
+            self.add("pin",2,1)
+        snapshot=self.r.data
+        snapshot["groups"].clear()
+        self.assertEqual(len(self.r.data["groups"]),1)
+
+    def test_group_reuse(self):
+        self.r.rename_group(self.g["profile_id"],"Pessoa")
+        self.r.retire_empty_group(self.g["profile_id"],owner_verified=True)
+        new=self.r.create_group(5,"Outro")
+        self.assertNotEqual(new["profile_id"],self.g["profile_id"])
+        self.assertEqual(len(self.r.data["groups"]),2)
+
+if __name__ == "__main__":
+    unittest.main()
