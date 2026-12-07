@@ -58,7 +58,31 @@ def inspect():
           ('main', 'common', 'models', 'wire', 'codec', 'codec-cbc', 'codec-lc0001',
            'persistence', 'operations-lc0001', 'operations-mfr3000v', 'transaction-coordinator', 'operation-contract', 'remote-authorization', 'transport', 'zstack', 'ember')),
     }
+    required.add('external_extensions/intelbras_mfr/model_catalog.json')
     assert set(z2m) == {Z2M_ROOT + name for name in required}, 'Z2M inventory mismatch'
+    ha_catalog = ROOT / HA / 'model_catalog.json'
+    z2m_catalog = ROOT / Z2M_ROOT / 'external_extensions/intelbras_mfr/model_catalog.json'
+    assert ha_catalog.read_bytes() == z2m_catalog.read_bytes(), 'Model catalogue copies differ'
+    catalogue = json.loads(ha_catalog.read_text(encoding='utf-8'))
+    assert catalogue['schema_version'] == 1
+    profiles = catalogue['models']
+    assert len({p['id'] for p in profiles}) == len(profiles), 'Duplicate model ID'
+    assert catalogue['legacy_ha_model_id'] in {p['id'] for p in profiles if p['ha_admitted']}
+    for profile in profiles:
+        if profile['validation'] == 'unverified':
+            assert profile['capabilities'] is None and not profile['ha_admitted']
+        if profile['ha_admitted']:
+            assert profile['validation'] == 'physically_validated' and profile['capabilities'] is not None
+        capabilities = profile['capabilities']
+        if capabilities is None:
+            continue
+        assert capabilities['evidence'] == profile['validation']
+        assert set(capabilities['credential_limits']) == set(capabilities['credential_kinds'])
+        assert all(limit is None or type(limit) is int and limit > 0 for limit in capabilities['credential_limits'].values())
+        assert len(capabilities['volume_levels']) == len(set(capabilities['volume_levels']))
+        assert len(capabilities['contract_v1']) == len(set(capabilities['contract_v1']))
+        if capabilities['remote_authorization'] == 'zero_bytes':
+            assert not any(op.startswith('authorization.') for op in capabilities['contract_v1'])
     actual = {p.relative_to(ROOT).as_posix() for p in (ROOT / Z2M_ROOT).rglob('*') if p.is_file()}
     assert actual == set(z2m), 'Unexpected or missing Z2M source files'
     loader = (ROOT / Z2M_ROOT / 'external_extensions/intelbras_mfr-aps.mjs').as_uri()

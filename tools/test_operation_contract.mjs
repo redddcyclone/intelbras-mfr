@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseOperationRequest} from '../zigbee2mqtt/external_extensions/intelbras_mfr/operation-contract.mjs';
+import {modelCapabilities,modelProfile,supportsOperationV1} from '../zigbee2mqtt/external_extensions/intelbras_mfr/models.mjs';
 const now=1796640000000;
 const base={version:1,operation_id:'a'.repeat(32),operation:'volume.set',
     target:{ieee_addr:'0x0011223344556677',model_id:'LC0001'},expires_at:now+10000,parameters:{level:3}};
@@ -20,4 +21,26 @@ test('managed authorization operations are LC0001-only and explicit',()=>{
     assert.throws(()=>parse({...base,operation:'authorization.register',parameters:{}}));
     assert.throws(()=>parse({...base,target:{...base.target,model_id:'4UYLTLTE'},operation:'remote.unlock',parameters:{}}));
     assert.throws(()=>parse({...base,operation:'remote.lock',parameters:{code:'12345678'}}));
+});
+
+test('capability evidence and HA admission are independent; unknown limits are not guessed',()=>{
+    const cbc=modelCapabilities('4UYLTLTE'),lc=modelCapabilities('LC0001');
+    assert.deepEqual(cbc.volume_levels,[0,1,2,3,4,5]);
+    assert.deepEqual(lc.volume_levels,[0,1,2,3]);
+    assert.equal(cbc.remote_authorization,'zero_bytes');
+    assert.equal(lc.remote_authorization,'registered_code');
+    assert.equal(modelProfile('4UYLTLTE').ha_admitted,true);
+    assert.equal(modelProfile('LC0001').ha_admitted,false);
+    assert.equal(modelCapabilities('gfj5esbz'),null);
+    assert.equal(modelCapabilities('w1ulysrx'),null);
+    assert.ok(Object.values(lc.credential_limits).every(v=>v===null));
+    assert.deepEqual(cbc.credential_limits,{bio:100,pin:100,temporary:10});
+    assert.ok(lc.credential_kinds.includes('rfid'));
+    assert.ok(lc.credential_kinds.includes('dynamic'));
+    assert.equal(lc.dynamic_pin_seconds,300);
+    assert.equal(lc.group_policy,'not_observed');
+    assert.equal(supportsOperationV1('4UYLTLTE','authorization.register'),false);
+    assert.equal(supportsOperationV1('LC0001','authorization.register'),true);
+    assert.throws(()=>lc.volume_levels.push(4),TypeError);
+    assert.throws(()=>{lc.credential_limits.rfid=100;},TypeError);
 });

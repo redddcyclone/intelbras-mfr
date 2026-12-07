@@ -8,13 +8,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _ID = re.compile(r"[a-f0-9]{32}")
 _IEEE = re.compile(r"0x[0-9a-f]{16}")
-_MODELS = {"4UYLTLTE": 5, "LC0001": 3}
+from .model_catalog import model_capabilities, supports_operation_v1, valid_volume
 _MAX_TTL_MS = 15000
 
 
 def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=10000, operation_id=None):
     """Build a non-secret semantic request; authorization is a separate step."""
-    if (not isinstance(model_id, str) or model_id not in _MODELS
+    if (not isinstance(model_id, str) or not supports_operation_v1(model_id, operation)
             or not isinstance(ieee_addr, str) or not _IEEE.fullmatch(ieee_addr)
             or type(now_ms) is not int or now_ms <= 0 or type(ttl_ms) is not int
             or not 1 <= ttl_ms <= _MAX_TTL_MS or type(parameters) is not dict):
@@ -23,7 +23,7 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
     if not isinstance(operation_id, str) or not _ID.fullmatch(operation_id):
         raise ValueError("invalid v1 operation ID")
     if operation == "volume.set":
-        if set(parameters) != {"level"} or type(parameters["level"]) is not int or not 0 <= parameters["level"] <= _MODELS[model_id]:
+        if set(parameters) != {"level"} or type(parameters["level"]) is not int or not valid_volume(model_id, parameters["level"]):
             raise ValueError("invalid v1 volume")
     elif operation == "clock.sync":
         zone = parameters.get("time_zone")
@@ -33,7 +33,7 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
             ZoneInfo(zone)
         except (ValueError, ZoneInfoNotFoundError):
             raise ValueError("unknown v1 time zone") from None
-    elif model_id == "LC0001":
+    elif model_capabilities(model_id)["remote_authorization"] == "registered_code":
         if operation in ("authorization.inspect", "authorization.renew", "remote.lock", "remote.unlock") and not parameters:
             pass
         elif operation == "authorization.register" and parameters == {"confirm": "OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"}:

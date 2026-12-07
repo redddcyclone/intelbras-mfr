@@ -5,6 +5,7 @@ import hashlib
 
 from homeassistant.exceptions import HomeAssistantError
 from .const import DOMAIN
+from .model_catalog import LEGACY_HA_MODEL_ID, valid_volume as model_valid_volume
 from .enrollment_confirmation import committed_registry
 from .enrollment_operation import ACTIVE
 
@@ -15,7 +16,7 @@ def ticket_binding(ticket):
     return hashlib.sha256(json.dumps(ticket, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 def valid_volume(value):
-    return type(value) in (int, float) and value in range(6)
+    return model_valid_volume(LEGACY_HA_MODEL_ID, value)
 
 
 class VolumeControl:
@@ -44,6 +45,10 @@ class VolumeControl:
         except ValueError as exc:
             raise HomeAssistantError(str(exc)) from exc
 
+    def valid_volume(self, value):
+        router = self.ctx.get('router')
+        return model_valid_volume(getattr(router, 'model_id', None), value)
+
     @property
     def value(self):
         if self.selection is not None:
@@ -53,10 +58,10 @@ class VolumeControl:
             except HomeAssistantError:
                 pass
         value = self.ctx.get('telemetry', {}).get('mfr_volume_reported')
-        return int(value) if valid_volume(value) else None
+        return int(value) if self.valid_volume(value) else None
 
     def select(self, value):
-        if not self.active() or self.legacy_present() or self.lock.locked() or not valid_volume(value):
+        if not self.active() or self.legacy_present() or self.lock.locked() or not self.valid_volume(value):
             raise HomeAssistantError('Volume inválido ou controle indisponível.')
         self.ticket = self.route()
         self.selection = int(value)
@@ -110,7 +115,7 @@ class VolumeControl:
         async with self.lock, self.ctx['lock']:
             explicit = requested_volume is not None or binding is not None
             value, revision = (requested_volume if explicit else self.value), self.revision
-            if not valid_volume(value):
+            if not self.valid_volume(value):
                 raise HomeAssistantError('Selecione o volume antes de aplicar.')
             ticket = self.route()
             if explicit:

@@ -3,8 +3,10 @@ from .const import DOMAIN
 
 # Only the physically validated HA model is admitted. Z2M definitions alone
 # do not establish support for administrative operations.
-SUPPORTED_MODELS = {"4UYLTLTE": "MFR 3000 V"}
-DEFAULT_MODEL_ID = "4UYLTLTE"
+from .model_catalog import MODEL_PROFILES, LEGACY_HA_MODEL_ID, admitted_models
+
+SUPPORTED_MODELS = admitted_models()
+DEFAULT_MODEL_ID = LEGACY_HA_MODEL_ID
 
 def model_name(router=None):
     model_id = getattr(router, "model_id", None)
@@ -15,7 +17,7 @@ def device_name(router=None):
 
 PICTURE_READY = "intelbras_mfr_device_picture_registered"
 
-MODEL_PICTURES = {DEFAULT_MODEL_ID: "mfr3000v.png"}
+MODEL_PICTURES = {p["id"]: p["picture"] for p in MODEL_PROFILES if p["ha_admitted"] and p["picture"]}
 
 
 def picture_path(filename):

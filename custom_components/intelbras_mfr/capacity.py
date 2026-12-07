@@ -1,7 +1,10 @@
 """Documented MFR 3000 V smart-mode limits; local inventory, not a physical read."""
 from datetime import datetime, timezone
 
-LIMITS = {'bio': 100, 'pin': 100, 'temporary': 10}
+from .model_catalog import LEGACY_HA_MODEL_ID, model_capabilities
+
+# Current registry is still the 3000 V schema. Do not apply these limits to LC0001.
+LIMITS = dict(model_capabilities(LEGACY_HA_MODEL_ID)['credential_limits'])
 MESSAGES = {
     'bio': 'Limite de 100 digitais atingido. Exclua uma digital para cadastrar outra.',
     'pin': 'Limite de 100 PINs pessoais atingido. Exclua um PIN para cadastrar outro.',

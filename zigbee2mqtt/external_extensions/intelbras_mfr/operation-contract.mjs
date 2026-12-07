@@ -3,7 +3,7 @@
 import {normalizedIeee,fail} from './common.mjs';
 import {validatedClockZone} from './wire.mjs';
 const ID=/^[a-f0-9]{32}$/;
-const MODELS=new Set(['4UYLTLTE','LC0001']);
+import {modelCapabilities,supportsOperationV1} from './models.mjs';
 const WINDOW_MS=15000;
 const HISTORY_MS=120000;
 const MAX_REQUESTS=256;
@@ -16,19 +16,19 @@ export function parseOperationRequest(value,now=Date.now()){
     if(!keys(r,'expires_at,operation,operation_id,parameters,target,version')||r.version!==1||
         typeof r.operation_id!=='string'||!ID.test(r.operation_id)||
         !keys(r.target,'ieee_addr,model_id')||normalizedIeee(r.target.ieee_addr)!==r.target.ieee_addr||
-        !r.target.ieee_addr||!MODELS.has(r.target.model_id)||
+        !r.target.ieee_addr||!supportsOperationV1(r.target.model_id,r.operation)||
         !Number.isSafeInteger(r.expires_at)||r.expires_at<=now||r.expires_at-now>WINDOW_MS)
         fail('invalid or expired v1 operation envelope');
     let parameters;
     if(r.operation==='volume.set'){
-        const max=r.target.model_id==='LC0001'?3:5;
-        if(!keys(r.parameters,'level')||!Number.isInteger(r.parameters.level)||r.parameters.level<0||r.parameters.level>max)
+        const levels=modelCapabilities(r.target.model_id).volume_levels;
+        if(!keys(r.parameters,'level')||!Number.isInteger(r.parameters.level)||!levels.includes(r.parameters.level))
             fail('invalid v1 volume parameters');
         parameters={level:r.parameters.level};
     }else if(r.operation==='clock.sync'){
         if(!keys(r.parameters,'time_zone'))fail('invalid v1 clock parameters');
         parameters={time_zone:validatedClockZone(r.parameters.time_zone)};
-    }else if(r.target.model_id==='LC0001'){
+    }else if(modelCapabilities(r.target.model_id).remote_authorization==='registered_code'){
         const p=r.parameters;
         if(['authorization.inspect','authorization.renew','remote.lock','remote.unlock'].includes(r.operation)&&keys(p,''))parameters={};
         else if(r.operation==='authorization.register'&&keys(p,'confirm')&&p.confirm==='OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION')parameters={confirm:p.confirm};

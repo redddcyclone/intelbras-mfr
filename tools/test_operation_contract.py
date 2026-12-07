@@ -1,11 +1,14 @@
-import importlib.util
 import json
 from pathlib import Path
+import sys
+from types import ModuleType
 import unittest
 
-spec = importlib.util.spec_from_file_location("operation_contract", Path(__file__).resolve().parents[1] / "custom_components/intelbras_mfr/operation_contract.py")
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+package = ModuleType("intelbras_mfr")
+package.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/intelbras_mfr")]
+sys.modules[package.__name__] = package
+from intelbras_mfr import operation_contract as module
+from intelbras_mfr.model_catalog import model_profile, model_capabilities, admitted_models, valid_volume, supports_operation_v1
 
 class ContractTest(unittest.TestCase):
     def test_build(self):
@@ -32,6 +35,25 @@ class ContractTest(unittest.TestCase):
             module.build_request(**args, operation="authorization.register", parameters={})
         with self.assertRaises(ValueError):
             module.build_request(**(args | {"model_id": "4UYLTLTE"}), operation="remote.unlock", parameters={})
+
+    def test_model_catalog(self):
+        self.assertEqual(admitted_models(), {"4UYLTLTE": "MFR 3000 V"})
+        cbc = model_capabilities("4UYLTLTE")
+        lc = model_capabilities("LC0001")
+        self.assertEqual(cbc["remote_authorization"], "zero_bytes")
+        self.assertEqual(lc["remote_authorization"], "registered_code")
+        self.assertEqual(dict(cbc["credential_limits"]), {"bio": 100, "pin": 100, "temporary": 10})
+        self.assertTrue(all(value is None for value in lc["credential_limits"].values()))
+        self.assertIn("rfid", lc["credential_kinds"])
+        self.assertFalse(supports_operation_v1("4UYLTLTE", "authorization.register"))
+        self.assertTrue(supports_operation_v1("LC0001", "authorization.register"))
+        self.assertFalse(valid_volume("LC0001", 4))
+        self.assertTrue(valid_volume("4UYLTLTE", 5))
+        self.assertFalse(valid_volume("4UYLTLTE", True))
+        self.assertIsNone(model_capabilities("gfj5esbz"))
+        self.assertIsNone(model_profile("unknown"))
+        with self.assertRaises(TypeError):
+            cbc["volume_levels"] = (0,)
 
 if __name__ == "__main__":
     unittest.main()

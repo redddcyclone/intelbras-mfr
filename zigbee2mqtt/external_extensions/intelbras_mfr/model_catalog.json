@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "legacy_ha_model_id": "4UYLTLTE",
+  "models": [
+    {
+      "id": "4UYLTLTE",
+      "name": "MFR 3000 V",
+      "wire": "cbc",
+      "operations": "mfr3000v",
+      "validation": "physically_validated",
+      "ha_admitted": true,
+      "picture": "mfr3000v.png",
+      "capabilities": {
+        "volume_levels": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "remote_authorization": "zero_bytes",
+        "clock_modes": [
+          "manual",
+          "temporary_create_followup"
+        ],
+        "clock_zone_owner": "home_assistant",
+        "credential_kinds": [
+          "bio",
+          "pin",
+          "temporary"
+        ],
+        "credential_limits": {
+          "bio": 100,
+          "pin": 100,
+          "temporary": 10
+        },
+        "temporary_modes": [
+          "one_time",
+          "scheduled"
+        ],
+        "user_policy_modes": [
+          "permanent",
+          "period"
+        ],
+        "group_policy": "supported",
+        "dynamic_pin_seconds": null,
+        "access_methods": [
+          "fingerprint",
+          "pin",
+          "temporary_pin",
+          "administrator_pin",
+          "inside",
+          "remote"
+        ],
+        "credential_identity": "user_and_credential",
+        "evidence": "physically_validated",
+        "contract_v1": [
+          "volume.set",
+          "clock.sync"
+        ]
+      }
+    },
+    {
+      "id": "gfj5esbz",
+      "name": "MFR 1001",
+      "wire": "cbc",
+      "operations": "mfr3000v",
+      "validation": "unverified",
+      "ha_admitted": false,
+      "picture": null,
+      "capabilities": null
+    },
+    {
+      "id": "w1ulysrx",
+      "name": "MFR 4000",
+      "wire": "cbc",
+      "operations": "mfr3000v",
+      "validation": "unverified",
+      "ha_admitted": false,
+      "picture": null,
+      "capabilities": null
+    },
+    {
+      "id": "LC0001",
+      "name": "MFR 7000",
+      "wire": "plaintext",
+      "operations": "lc0001",
+      "validation": "experimental_physically_validated",
+      "ha_admitted": false,
+      "picture": null,
+      "capabilities": {
+        "volume_levels": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "remote_authorization": "registered_code",
+        "clock_modes": [
+          "manual",
+          "requested"
+        ],
+        "clock_zone_owner": "zigbee2mqtt_device_option",
+        "credential_kinds": [
+          "bio",
+          "pin",
+          "rfid",
+          "temporary",
+          "dynamic"
+        ],
+        "credential_limits": {
+          "bio": null,
+          "pin": null,
+          "rfid": null,
+          "temporary": null,
+          "dynamic": null
+        },
+        "temporary_modes": [
+          "one_time",
+          "scheduled"
+        ],
+        "user_policy_modes": [],
+        "group_policy": "not_observed",
+        "dynamic_pin_seconds": 300,
+        "access_methods": [
+          "fingerprint",
+          "pin",
+          "rfid",
+          "temporary_pin",
+          "dynamic_pin",
+          "administrator_pin",
+          "inside",
+          "remote"
+        ],
+        "credential_identity": "group_kind_slot",
+        "evidence": "experimental_physically_validated",
+        "contract_v1": [
+          "volume.set",
+          "clock.sync",
+          "authorization.inspect",
+          "authorization.register",
+          "authorization.adopt",
+          "authorization.renew",
+          "authorization.recover",
+          "authorization.resume",
+          "remote.lock",
+          "remote.unlock"
+        ]
+      }
+    }
+  ]
+}
