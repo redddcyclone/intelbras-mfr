@@ -43,7 +43,9 @@ export function parseOperationRequest(value,now=Date.now()){
         if(r.operation==='temporal.create'&&keys(p,'confirm,generation,kind,profile')&&p.confirm==='OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY')parameters={...p};
         else if(r.operation==='temporal.edit'&&keys(p,'generation,kind,profile,slot')&&p.kind==='temporary'&&p.profile.category===32&&validTemporalSlot(p.kind,p.slot))parameters={...p};
         else if(r.operation==='temporal.delete'&&keys(p,'confirm,generation,kind,profile,slot')&&p.kind==='temporary'&&validTemporalSlot(p.kind,p.slot)&&p.confirm==='OWNER_APPROVED_CREDENTIAL_DELETE')parameters={...p};
-        else if(r.operation==='credential.inactive'&&keys(p,'confirm,generation,kind,profile,slot')&&validTemporalSlot(p.kind,p.slot)&&p.confirm==='OWNER_VERIFIED_INACTIVE_CREDENTIAL')parameters={...p};
+        else if(r.operation==='credential.inactive'&&keys(p,'confirm,creation_id,generation,kind,profile,review_id,slot')&&
+            validTemporalSlot(p.kind,p.slot)&&p.confirm==='OWNER_VERIFIED_INACTIVE_CREDENTIAL'&&
+            [p.creation_id,p.review_id].every(v=>typeof v==='string'&&ID.test(v)))parameters={...p};
         else if(r.operation==='credential.reveal'&&keys(p,'confirm,creation_id,generation,kind,profile,public_key,slot')&&
             p.confirm==='OWNER_APPROVED_PIN_REVEAL'&&typeof p.creation_id==='string'&&ID.test(p.creation_id)&&validTemporalSlot(p.kind,p.slot)){
             try{parseRevealKey(p.public_key);}catch{fail('invalid reveal public key');}

@@ -57,7 +57,11 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
             pass
         elif operation == "temporal.delete" and set(parameters) == {"confirm","generation","kind","profile","slot"} and kind == "temporary" and valid_slot and parameters["confirm"] == "OWNER_APPROVED_CREDENTIAL_DELETE":
             pass
-        elif operation == "credential.inactive" and set(parameters) == {"confirm","generation","kind","profile","slot"} and valid_slot and parameters["confirm"] == "OWNER_VERIFIED_INACTIVE_CREDENTIAL":
+        elif (operation == "credential.inactive"
+              and set(parameters) == {"confirm","generation","kind","profile","slot","creation_id","review_id"}
+              and valid_slot and parameters["confirm"] == "OWNER_VERIFIED_INACTIVE_CREDENTIAL"
+              and all(isinstance(parameters[k], str) and _ID.fullmatch(parameters[k])
+                      for k in ("creation_id", "review_id"))):
             pass
         elif (operation == "credential.reveal" and set(parameters) == {"confirm","creation_id","generation","kind","profile","public_key","slot"}
               and valid_slot and parameters["confirm"] == "OWNER_APPROVED_PIN_REVEAL"

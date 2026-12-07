@@ -1799,3 +1799,34 @@ test('reset refuses private records for another IEEE before writing fence',async
     assert.ok(l.authorizationStore.read());
     assert.equal(f.adapter.frames.length,0);
 });
+
+
+test('inactive cleanup atomically removes PIN and persists identity-bound receipt across restart',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    f.entity.options.mfr7000_managed_credentials=true;
+    const now=Math.floor(Date.now()/1000),profile={category:null,reference:null,start:now-400,end:now-100,days:null,from:null,to:null};
+    const creation='a'.repeat(32),review='b'.repeat(32),pin='12345678';
+    const row={version:1,ieee_addr:ieeeAddr,generation:0,operation_id:creation,
+        action:'temporal_create',group_id:null,kind:'dynamic',slot:null,profile,pending_pin:null,
+        started_at:Date.now()-401000,state:'acknowledged',vault:[{creation_id:creation,kind:'dynamic',slot:null,profile,pin}]};
+    m.store.write(row);
+    const params={generation:0,kind:'dynamic',profile,slot:null,creation_id:creation,review_id:review,
+        confirm:'OWNER_VERIFIED_INACTIVE_CREDENTIAL'};
+    await assert.rejects(credentialV1(f,'credential.inactive',{...params,creation_id:'f'.repeat(32)},'c'),/failed or uncertain/);
+    assert.equal(m.store.read().vault.length,1);
+    await credentialV1(f,'credential.inactive',params,'d');
+    assert.equal(m.store.read().vault.length,0);
+    assert.equal(m.store.read().inactive_receipt.review_id,review);
+    assert.equal(f.adapter.frames.length,0);
+    const g=await fixture(t),gm=g.ext.lc0001.managedCredentials;
+    gm.store.path=m.store.path;g.entity.options.mfr7000_managed_credentials=true;
+    await credentialV1(g,'credential.inactive',params,'e');
+    await assert.rejects(credentialV1(g,'credential.inactive',{...params,review_id:'f'.repeat(32)},'f'),/failed or uncertain/);
+    assert.equal(g.adapter.frames.length,0);
+    assert.ok(!JSON.stringify([...f.pub,...g.pub]).includes(pin));
+    // A newer creation replaces the old tombstone and cannot be removed by
+    // a delayed request for the old creation, even with the same wire profile.
+    gm.store.write({...row,operation_id:'1'.repeat(32),vault:[{...row.vault[0],creation_id:'1'.repeat(32)}]});
+    await assert.rejects(credentialV1(g,'credential.inactive',params,'2'),/failed or uncertain/);
+    assert.equal(gm.store.read().vault.length,1);
+});

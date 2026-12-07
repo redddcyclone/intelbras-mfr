@@ -321,7 +321,7 @@ function validManagedCredential(row){
     const fields='action,generation,group_id,ieee_addr,kind,operation_id,slot,started_at,state,version';
     if(row&&Object.hasOwn(row,'cancel_id')&&(row.action!=='enroll'||typeof row.cancel_id!=='string'||!/^[a-f0-9]{32}$/.test(row.cancel_id)||row.cancel_id===row.operation_id))return false;
     if(!row||![fields,fields.replace(',version',',vault,version'),
-        'action,generation,group_id,ieee_addr,kind,operation_id,pending_pin,profile,slot,started_at,state,vault,version'].includes(Object.keys(row).filter(k=>k!=='cancel_id').sort().join(','))||
+        'action,generation,group_id,ieee_addr,kind,operation_id,pending_pin,profile,slot,started_at,state,vault,version'].includes(Object.keys(row).filter(k=>!['cancel_id','inactive_receipt'].includes(k)).sort().join(','))||
         row.version!==1||typeof row.ieee_addr!=='string'||normalizedIeee(row.ieee_addr)!==row.ieee_addr||
         !Number.isSafeInteger(row.generation)||row.generation<0||typeof row.operation_id!=='string'||!/^[a-f0-9]{32}$/.test(row.operation_id)||
         !Number.isSafeInteger(row.started_at)||row.started_at<1577836800000||
@@ -334,6 +334,14 @@ function validManagedCredential(row){
         validTemporalProfile(v.kind,v.profile)&&validTemporalSlot(v.kind,v.slot)&&validPin(v.kind,v.pin))||
         new Set(vault.map(v=>temporalKey(v.kind,v.profile))).size!==vault.length||
         new Set(vault.filter(v=>v.kind==='temporary').map(v=>v.profile.category+':'+v.slot)).size!==vault.filter(v=>v.kind==='temporary').length)return false;
+    if(Object.hasOwn(row,'inactive_receipt')){
+        const v=row.inactive_receipt;
+        if(!v||Object.keys(v).sort().join(',')!=='creation_id,generation,kind,profile,review_id,slot'||
+            !['acknowledged','reviewed_no_effect','reviewed_inactive'].includes(row.state)||
+            v.generation!==row.generation||![v.creation_id,v.review_id].every(x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x))||
+            !validTemporalProfile(v.kind,v.profile)||!validTemporalSlot(v.kind,v.slot)||
+            vault.some(x=>x.creation_id===v.creation_id))return false;
+    }
     if(['temporal_create','temporal_edit','temporal_delete'].includes(row.action)){
         if(row.group_id!==null||!Array.isArray(row.vault)||!validTemporalProfile(row.kind,row.profile)||
             (row.action==='temporal_edit'&&(row.kind!=='temporary'||row.profile.category!==32))||

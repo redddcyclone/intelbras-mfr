@@ -274,6 +274,8 @@ class ManagedCredentialRuntime:
     async def _send(self, request, ticket):
         if request["operation"] not in ("registry.reset_reconcile", "registry.reset_result"):
             require_reconciled(self.persistence.committed, self._now())
+            if self.persistence.committed.get("inactive_review") and request["operation"] != "credential.inactive":
+                raise ValueError("Inactivity cleanup requires reconciliation")
         if self._ticket(transmit=True) != ticket:
             raise ValueError("MQTT route changed")
         if request["expires_at"] <= self._now():
@@ -458,6 +460,8 @@ class ManagedCredentialRuntime:
 
     def _require_idle_mailbox(self):
         require_reconciled(self.persistence.committed, self._now())
+        if self.persistence.committed.get("inactive_review"):
+            raise ValueError("Inactivity cleanup requires reconciliation")
         if not self.controls.idle(self._now()):
             raise ValueError("Control operation still in correlation window")
         op = self._latest_operation()
@@ -576,6 +580,13 @@ class ManagedCredentialRuntime:
                         or result["stage"] != "submission" or result["submission"] != "not_sent"
                         or result["delivery"] is not None or result["reason"] != "local_operation_completed"):
                     return
+                if req["operation"] == "credential.inactive":
+                    pending = self.persistence.committed.get("inactive_review")
+                    if (pending and pending["review_id"] == original
+                            and generation == self.persistence.committed["registry"]["generation"]):
+                        await self.persistence.mutate_group("complete_inactive_review", original)
+                    self._local_requests.pop(oid, None)
+                    return
                 op = self._latest_operation()
                 if (not op or op["operation_id"] != original or op["generation"] != generation
                         or _LOCAL_ACTION.get(op["state"]) != req["operation"]):
@@ -622,6 +633,47 @@ class ManagedCredentialRuntime:
                                       action=_LOCAL_ACTION[op["state"]])
             await self._send_local(request, ticket, op)
 
+    async def inactive_status(self, user_id):
+        async with self._lock:
+            await self._admin(user_id)
+            if not self._started or self._closed or self.persistence.fault:
+                raise ValueError("Registry unavailable")
+            pending = self.persistence.committed.get("inactive_review")
+            return {"pending": dict(pending) if pending else None}
+
+    async def _send_inactive(self, ticket):
+        from .group_registry_state import GroupRegistryState
+        require_reconciled(self.persistence.committed, self._now())
+        state = GroupRegistryState(self.persistence.ieee_addr, self.persistence.committed)
+        params = state.inactive_parameters()
+        request = build_request(model_id="LC0001", ieee_addr=ticket["ieee"],
+            operation="credential.inactive", parameters=params, now_ms=self._now())
+        await self._send_local(request, ticket,
+            {"operation_id":params["review_id"], "generation":params["generation"]})
+        return {"review_id":params["review_id"], "state":"cleanup_requested"}
+
+    async def prepare_inactive(self, user_id, record_id, *, confirmation):
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            self._require_idle_mailbox()
+            if confirmation != "OWNER_VERIFIED_INACTIVE_CREDENTIAL":
+                raise ValueError("Explicit physical inactivity verification required")
+            await self.persistence.mutate_group("prepare_inactive_review", record_id,
+                owner_verified=True, at=self._now()//1000)
+            self._drop_pin_job()
+            await self._admin(user_id)
+            return await self._send_inactive(ticket)
+
+    async def recover_inactive(self, user_id, review_id):
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            pending = self.persistence.committed.get("inactive_review")
+            if not pending or pending["review_id"] != review_id:
+                raise ValueError("Current inactivity review required")
+            return await self._send_inactive(ticket)
+
     async def reset_status(self, user_id):
         async with self._lock:
             await self._admin(user_id)
@@ -641,7 +693,8 @@ class ManagedCredentialRuntime:
             require_reconciled(self.persistence.committed, self._now())
             op = self._latest_operation()
             latest = max(self._started_at, op.get("dispatch_at", 0) if op else 0,
-                         op.get("cancel_at", 0) if op else 0)
+                         op.get("cancel_at", 0) if op else 0,
+                         (self.persistence.committed.get("inactive_review") or {}).get("reviewed_at", 0))
             if (not self.controls.idle(self._now()) or self._native_pending is not None
                     or self._now() // 1000 < latest + 135):
                 raise ValueError("Wait for outstanding operation correlation before reset")

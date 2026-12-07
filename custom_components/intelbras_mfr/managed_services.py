@@ -109,6 +109,12 @@ def register_managed_services(hass, runtime):
             lambda u,d: runtime.control_request(u,"volume.set",{"level":d["level"]}))
         add("managed_clock_sync", {vol.Required("time_zone"): str, vol.Required("confirmation"): OWNER},
             lambda u,d: runtime.control_request(u,"clock.sync",{"time_zone":d["time_zone"]}))
+        add("managed_inactive_status", {}, lambda u,d: runtime.inactive_status(u))
+        add("managed_inactive_review", {vol.Required("record_id"): ID,
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_INACTIVE_CREDENTIAL"])},
+            lambda u,d: runtime.prepare_inactive(u,d["record_id"],confirmation=d["confirmation"]))
+        add("managed_inactive_reconcile", {vol.Required("review_id"): ID},
+            lambda u,d: runtime.recover_inactive(u,d["review_id"]))
         add("managed_reset_status", {}, lambda u,d: runtime.reset_status(u))
         add("managed_reset_prepare", {vol.Required("ieee_addr"): str,
             vol.Required("expected_generation"): int,

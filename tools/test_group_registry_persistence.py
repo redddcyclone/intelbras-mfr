@@ -1065,5 +1065,61 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reloaded.values["low_battery"])
         self.assertEqual(sent,[])
 
+    async def test_managed_inactive_cleanup_blocks_reuse_until_durable_receipt(self):
+        p,g=await self.setup_group()
+        profile=self.dynamic()
+        op=await p.mutate_group("reserve_temporal_create","dynamic","Visita",profile)
+        row=await p.mutate_group("confirm",self.temporal_proof(op,slot=None))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[(profile["end"]+59)*1000];rt._now=lambda:now[0]
+        consent="OWNER_VERIFIED_INACTIVE_CREDENTIAL"
+        with self.assertRaises(ValueError):
+            await rt.prepare_inactive("admin",row["record_id"],confirmation=consent)
+        now[0]+=1000
+        with self.assertRaises(ValueError):
+            await rt.prepare_inactive("viewer",row["record_id"],confirmation=consent)
+        result=await rt.prepare_inactive("admin",row["record_id"],confirmation=consent)
+        review=result["review_id"]
+        req=sent[-1][1]
+        self.assertEqual(req["operation"],"credential.inactive")
+        self.assertEqual(req["parameters"]["creation_id"],op["operation_id"])
+        self.assertEqual(p.committed["registry"]["credentials"][0]["state"],"confirmed")
+        with self.assertRaises(ValueError):
+            await rt.reserve_and_send("admin","reserve_temporal_create","dynamic","Outra",profile,owner_confirmed=True)
+        await rt.close()
+        q=self.persistence();await q.load()
+        rt,_,again,receive=await self.managed_runtime(q);rt._now=lambda:now[0]
+        self.assertEqual((await rt.inactive_status("admin"))["pending"]["review_id"],review)
+        self.assertEqual(again,[])
+        await rt.recover_inactive("admin",review)
+        retry=again[-1][1]
+        self.assertNotEqual(retry["operation_id"],req["operation_id"])
+        self.assertEqual(retry["parameters"],req["parameters"])
+        topic=rt.topic("operation_result_v1")
+        await receive(topic,json.dumps(self.local_completion(req)))
+        await receive(topic,json.dumps(self.local_completion(retry)),True)
+        await receive(topic,json.dumps(self.local_completion(retry) | {"reason":"operation_failed_or_uncertain"}))
+        self.assertEqual(q.committed["registry"]["credentials"][0]["state"],"confirmed")
+        await receive(topic,json.dumps(self.local_completion(retry)))
+        self.assertNotIn("inactive_review",q.committed)
+        self.assertEqual(q.committed["registry"]["credentials"][0]["state"],"expired")
+        self.assertEqual((await self.persistence().load()).data,q.committed)
+        self.assertEqual(GroupRegistryState(IEEE,q.committed).capacity("dynamic")["used"],0)
+
+    async def test_managed_consumed_otp_cleanup_preserves_review_time(self):
+        p,g=await self.setup_group()
+        profile=self.temporal(category=0,duration=86400)
+        op=await p.mutate_group("reserve_temporal_create","temporary","Visita",profile)
+        row=await p.mutate_group("confirm",self.temporal_proof(op))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[(profile["start"]+1)*1000];rt._now=lambda:now[0]
+        result=await rt.prepare_inactive("admin",row["record_id"],confirmation="OWNER_VERIFIED_INACTIVE_CREDENTIAL")
+        now[0]=(profile["end"]+61)*1000
+        await rt.recover_inactive("admin",result["review_id"])
+        await receive(rt.topic("operation_result_v1"),json.dumps(self.local_completion(sent[-1][1])))
+        self.assertEqual(p.committed["registry"]["credentials"][0]["state"],"consumed")
+
 if __name__ == "__main__":
     unittest.main()

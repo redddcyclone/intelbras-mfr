@@ -143,12 +143,22 @@ export class ManagedCredentials {
         if(op==='credential.inactive'){
             if(this.otherBusy()||this.busy()||!old||!['acknowledged','reviewed_no_effect','reviewed_inactive'].includes(old.state)||
                 old.generation!==p.generation)fail('inactive review requires idle current generation');
-            const vault=old.vault??[],found=vault.find(v=>temporalKey(v.kind,v.profile)===temporalKey(p.kind,p.profile));
+            const receipt={review_id:p.review_id,creation_id:p.creation_id,generation:p.generation,
+                kind:p.kind,profile:p.profile,slot:p.slot};
+            const prior=old.inactive_receipt;
+            if(prior?.review_id===p.review_id){
+                if(prior.creation_id!==p.creation_id||prior.generation!==p.generation||
+                    prior.kind!==p.kind||prior.slot!==p.slot||!sameProfile(prior.profile,p.profile))
+                    fail('inactive review receipt mismatch');
+                return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
+            }
+            const vault=old.vault??[],found=vault.find(v=>v.creation_id===p.creation_id&&temporalKey(v.kind,v.profile)===temporalKey(p.kind,p.profile));
             if(!found||found.slot!==p.slot||!sameProfile(found.profile,p.profile))fail('inactive review identity mismatch');
             const now=Math.floor(Date.now()/1000);
             if(now<found.profile.start||(!(found.kind==='temporary'&&found.profile.category===0&&now<found.profile.end)&&now<found.profile.end+60))
                 fail('inactive review requires permanent inactivity');
-            this.store.write({...old,vault:vault.filter(v=>v!==found)});
+            // Commit removal and the non-secret receipt in one atomic file write.
+            this.store.write({...old,vault:vault.filter(v=>v!==found),inactive_receipt:receipt});
             return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
         }
         if(this.otherBusy()||this.busy()||old&&!['acknowledged','reviewed_no_effect','reviewed_inactive'].includes(old.state))

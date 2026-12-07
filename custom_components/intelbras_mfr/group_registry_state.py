@@ -30,7 +30,7 @@ class GroupRegistryState:
             data = {"schema": 2, "model_id": MODEL, "ieee_addr": ieee_addr,
                     "registry": GroupRegistry(ieee_addr).data, "operations": []}
         fields = {"schema", "model_id", "ieee_addr", "registry", "operations"}
-        _require(type(data) is dict and set(data) in (fields, fields | {"reset_preparation"})
+        _require(type(data) is dict and fields <= set(data) <= fields | {"reset_preparation", "inactive_review"}
             and type(data["schema"]) is int and data["schema"] == 2
             and data["model_id"] == MODEL and data["ieee_addr"] == ieee_addr
             and type(data["operations"]) is list, "incompatible registry binding")
@@ -44,7 +44,14 @@ class GroupRegistryState:
                      and _uuid(prep["preparation_id"]) and type(prep["generation"]) is int
                      and prep["generation"] == self.registry.data["generation"]
                      and _epoch(prep["prepared_at"]), "invalid reset preparation")
+        self._inactive_review = deepcopy(data.get("inactive_review"))
         self._validate()
+        if "inactive_review" in data:
+            pending = self._inactive_review
+            _require(type(pending) is dict and set(pending) == {"review_id", "record_id", "reviewed_at"}
+                     and _uuid(pending["review_id"]) and _uuid(pending["record_id"])
+                     and _epoch(pending["reviewed_at"]), "invalid inactivity review")
+            self._inactive_identity(pending["record_id"], pending["reviewed_at"])
 
     @property
     def data(self):
@@ -52,6 +59,8 @@ class GroupRegistryState:
                 "registry": self.registry.data, "operations": deepcopy(self._operations)}
         if self._reset_preparation is not None:
             data["reset_preparation"] = deepcopy(self._reset_preparation)
+        if self._inactive_review is not None:
+            data["inactive_review"] = deepcopy(self._inactive_review)
         return data
 
     @property
@@ -259,6 +268,7 @@ class GroupRegistryState:
             self._operations.append(op)
             self._reset_preparation = None
             self._validate()
+            self._inactive_review = None
         except BaseException:
             self.registry = GroupRegistry(self.ieee_addr, prior)
             self._operations = prior_ops
@@ -401,6 +411,40 @@ class GroupRegistryState:
         _require(row["kind"] == "temporary", "dynamic revocation unsupported")
         return self._new_temporal("temporal_delete", row["kind"], row["label"],
                                   self._effective_profile(record_id), row)
+
+    def _inactive_identity(self, record_id, at):
+        self._idle()
+        row = self.registry._credential(record_id)
+        profile = self._effective_profile(record_id)
+        _require(row["kind"] in TEMPORAL and _epoch(at) and at >= profile["start"]
+                 and ((row["kind"] == "temporary" and profile["category"] == 0 and at < profile["end"])
+                      or at >= profile["end"] + 60), "physical inactivity review required")
+        return row, profile
+
+    def prepare_inactive_review(self, record_id, *, owner_verified, at):
+        """Keep the confirmed credential occupied until private cleanup is verified."""
+        _require(owner_verified is True and self._inactive_review is None,
+                 "explicit inactivity review required")
+        self._inactive_identity(record_id, at)
+        self._inactive_review = dict(review_id=uuid4().hex, record_id=record_id, reviewed_at=at)
+        return deepcopy(self._inactive_review)
+
+    def inactive_parameters(self):
+        pending = self._inactive_review
+        _require(pending is not None, "no pending inactivity review")
+        row, profile = self._inactive_identity(pending["record_id"], pending["reviewed_at"])
+        return dict(confirm="OWNER_VERIFIED_INACTIVE_CREDENTIAL", generation=row["generation"],
+                    kind=row["kind"], profile=profile, slot=row["slot"],
+                    creation_id=row["operation_id"], review_id=pending["review_id"])
+
+    def complete_inactive_review(self, review_id):
+        pending = self._inactive_review
+        _require(pending is not None and pending["review_id"] == review_id,
+                 "inactivity review identity mismatch")
+        result = self.review_temporal_inactive(pending["record_id"], owner_verified=True,
+                                               at=pending["reviewed_at"])
+        self._inactive_review = None
+        return result
 
     def review_temporal_inactive(self, record_id, *, owner_verified, at):
         """Local-only owner review. A clock deadline alone never releases a slot."""
