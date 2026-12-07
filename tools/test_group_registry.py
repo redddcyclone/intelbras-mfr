@@ -117,7 +117,7 @@ class DashboardCapabilityTests(unittest.TestCase):
         self.assertIn("intelbras-mfr-access-history-card",rendered)
         self.assertIn("intelbras-mfr-alert-preferences-card",rendered)
         self.assertIn('preference_keys: ["repeated_failures", "low_battery", "battery_threshold", "each_access"]',rendered)
-        self.assertEqual(rendered.count("model_id: LC0001"),7)
+        self.assertEqual(rendered.count("model_id: LC0001"),9)
         self.assertNotIn("show_entity_picture: true",rendered)
         for bad in ("gfj5esbz","w1ulysrx","unknown"):
             with self.assertRaises(ValueError):

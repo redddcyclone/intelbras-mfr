@@ -68,7 +68,7 @@ def dashboard_capabilities(model_id):
         alerts = ["jammed", "tamper", *alerts]
     # Only mount views with a complete runtime adapter. Extend these gates
     # as shared cards gain managed adapters, not by enabling legacy writes.
-    views = (["pagina-principal", "pessoas", "pessoa", "credencial", "historico", "ajustes"] if managed else
+    views = (["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa", "historico", "cadastro-acesso", "ajustes"] if managed else
              ["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa",
               "permissoes", "historico", "cadastro-acesso", "ajustes",
               "operacoes-pendentes", "senhas-temporarias"])
@@ -110,6 +110,14 @@ def adapt_dashboard(template, model_id):
         if len(parts) < 2 or parts[0].count("custom:intelbras-mfr-page-card") != 1:
             raise ValueError("Unexpected dashboard card structure")
         cards = [parts[0]]
+        if path == "cadastro-acesso":
+            # Reuse the existing enrollment mode card; managed observations
+            # replace the CBC-specific nested gates and Jinja summary.
+            cards.append("      - type: custom:intelbras-mfr-enrollment-mode-card\n"
+                         "        model_id: LC0001\n        bound_start: true\n"
+                         "        name: Tipo de acesso\n        grid_options:\n          columns: 12\n")
+            out.append("".join(cards))
+            continue
         for card in parts[1:]:
             kind = card.splitlines()[0].strip().removeprefix("- type: ")
             if kind in ("custom:intelbras-mfr-result-summary-card",
@@ -117,7 +125,8 @@ def adapt_dashboard(template, model_id):
                 continue
             if kind in ("custom:intelbras-mfr-quick-navigation-card",
                         "custom:intelbras-mfr-people-card",
-                        "custom:intelbras-mfr-credential-card"):
+                        "custom:intelbras-mfr-credential-card",
+                        "custom:intelbras-mfr-new-profile-policy-card"):
                 card = card.replace("\n", "\n        model_id: " + model_id + "\n", 1)
             if kind == "custom:intelbras-mfr-volume-form-card" and not cap["volume_form_ready"]:
                 continue

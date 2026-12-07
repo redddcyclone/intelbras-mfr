@@ -529,6 +529,13 @@ class GroupRegistryState:
         self._idle()
         return self.registry.create_group(group_id, label)
 
+    def create_linked_group(self, group_id, label, *, account_id, since):
+        self._idle()
+        row = self.registry.create_group(group_id, label)
+        if account_id:
+            row = self.registry.set_account_link(row["profile_id"], account_id=account_id, since=since)
+        return row
+
     def rename_group(self, profile_id, label):
         self._idle()
         return self.registry.rename_group(profile_id, label)

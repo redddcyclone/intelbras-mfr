@@ -160,6 +160,11 @@
       if(r?.available!==true||r.transmitted!==false||rows.some(x=>!['idle','blocked','confirmed','unavailable'].includes(x?.state)))throw Error('recovery unavailable');
       return pending||rows.some(x=>x.state!=='idle')?{allowed:true}:deny('Não há operações pendentes.');
     }
+    if(kind==='enrollment'&&v.model_id==='LC0001'){
+      if(!bound||v.display_truncated!==false)return deny();
+      const matches=v.users.filter(u=>u?.status==='confirmed'&&String(u.id)===uid&&String(u.generation)===gen&&u.profile_id===profile&&u.generation===v.generation);
+      return matches.length===1?{allowed:true}:deny('Esta pessoa não está mais disponível.');
+    }
     if(kind==='enrollment'){
       if(v.enrollment_interlocks_ready!==true||flags.some(k=>!['on','off'].includes(v[k])))throw Error('enrollment unavailable');
       if(noTarget){

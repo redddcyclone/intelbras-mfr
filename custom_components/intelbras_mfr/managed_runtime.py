@@ -483,7 +483,7 @@ class ManagedCredentialRuntime:
             if challenge is not None:
                 challenge.close()
 
-    async def reserve_and_send(self, user_id, method, *args, owner_confirmed=False, **kwargs):
+    async def reserve_and_send(self, user_id, method, *args, owner_confirmed=False, expected_owner=None, **kwargs):
         """Only a new durable reservation can originate a radio operation.
 
         Mark uncertain BEFORE publishing, including if HA dies before publish.
@@ -495,6 +495,10 @@ class ManagedCredentialRuntime:
             await self._admin(user_id)
             ticket = self._ticket(transmit=True)
             self._require_idle_mailbox()
+            if expected_owner is not None:
+                if method != "reserve_enroll" or not args:
+                    raise ValueError("Unexpected enrollment target")
+                self._bound_person(args[0], *expected_owner)
             self._drop_pin_job()
             op = await self.persistence.mutate_group(method, *args, **kwargs)
             request = reserved_request(self.persistence, op["operation_id"], now_ms=self._now())
@@ -529,21 +533,25 @@ class ManagedCredentialRuntime:
             op = self._latest_operation()
             if not op or op["action"] != "enroll" or op["operation_id"] != operation_id:
                 raise ValueError("Unknown current enrollment")
-            try:
-                ticket = self._ticket(transmit=False)
-                observation = self._live_enrollment(op, ticket)
-            except ValueError:
-                observation = None
-            if observation:
-                result = observation.snapshot(op)
-                result["cancel_available"] = (result["cancel_available"] and self.hass.is_running
-                                              and self._allow_transmit() is True)
-                return result
-            return {"operation_id": operation_id, "kind": op["kind"],
-                    "state": op["state"] if op["state"] not in ("reserved", "uncertain") else "requires_review",
-                    "expected_readings": READINGS[op["kind"]], "observed_readings": None,
-                    "last_reading": None, "detail": None, "cancel_available": False,
-                    "application_confirmed": op["state"] == "confirmed"}
+            return self._enrollment_snapshot(op)
+
+    def _enrollment_snapshot(self, op):
+        operation_id = op["operation_id"]
+        try:
+            ticket = self._ticket(transmit=False)
+            observation = self._live_enrollment(op, ticket)
+        except ValueError:
+            observation = None
+        if observation:
+            result = observation.snapshot(op)
+            result["cancel_available"] = (result["cancel_available"] and self.hass.is_running
+                                          and self._allow_transmit() is True)
+            return result
+        return {"operation_id": operation_id, "kind": op["kind"],
+                "state": op["state"] if op["state"] not in ("reserved", "uncertain") else "requires_review",
+                "expected_readings": READINGS[op["kind"]], "observed_readings": None,
+                "last_reading": None, "detail": None, "cancel_available": False,
+                "application_confirmed": op["state"] == "confirmed"}
 
     async def cancel_enrollment(self, user_id, operation_id):
         async with self._lock:
@@ -754,6 +762,73 @@ class ManagedCredentialRuntime:
             request = mailbox_request(self.persistence, operation_id, now_ms=self._now(),
                                       action=_LOCAL_ACTION[op["state"]])
             await self._send_local(request, ticket, op)
+
+    def _bound_person(self, profile_id, generation, group_id, expected_name):
+        data = self.persistence.committed["registry"]
+        if type(generation) is not int or generation != data["generation"] or type(group_id) is not int:
+            raise ValueError("Person changed")
+        rows = [g for g in data["groups"] if g["profile_id"] == profile_id
+                and g["generation"] == generation and g["group_id"] == group_id
+                and g["label"] == expected_name and g["state"] == "local"]
+        if len(rows) != 1:
+            raise ValueError("Person changed")
+        return rows[0]
+
+    async def person_create_form(self, user_id):
+        async with self._lock:
+            await self._admin(user_id)
+            if self._closed or not self._started or self.persistence.fault or not self.hass.is_running:
+                raise ValueError("Registry unavailable")
+            data = self.persistence.committed["registry"]
+            used = {g["group_id"] for g in data["groups"] if g["state"] == "local"}
+            suggested = next((n for n in range(1,999) if n not in used), None)
+            ready = True
+            try:
+                self._require_idle_mailbox()
+            except ValueError:
+                ready = False
+            return {"generation": data["generation"], "suggested_group_id": suggested,
+                    "available": ready and suggested is not None, "transmitted": False}
+
+    async def create_person(self, user_id, generation, group_id, label, account_id, confirmation):
+        from datetime import datetime, timezone
+        from .account_link import eligible
+        if confirmation != "OWNER_VERIFIED_UNUSED_GROUP":
+            raise ValueError("Verify unused physical group")
+        async with self._lock:
+            await self._admin(user_id)
+            if self._closed or not self._started or self.persistence.fault or not self.hass.is_running:
+                raise ValueError("Registry unavailable")
+            self._require_idle_mailbox()
+            if type(generation) is not int or self.persistence.committed["registry"]["generation"] != generation:
+                raise ValueError("Generation changed")
+            if account_id and not eligible(await self.hass.auth.async_get_user(account_id)):
+                raise ValueError("Account unavailable")
+            await self._admin(user_id)
+            row = await self.persistence.mutate_group("create_linked_group", group_id, label,
+                account_id=account_id, since=datetime.fromtimestamp(self._now()/1000, timezone.utc).isoformat())
+            return {"user": row, "transmitted": False}
+
+    async def enrollment_form(self, user_id, profile_id, generation, group_id, expected_name):
+        async with self._lock:
+            await self._admin(user_id)
+            if self._closed or not self._started or self.persistence.fault:
+                raise ValueError("Registry unavailable")
+            group = self._bound_person(profile_id, generation, group_id, expected_name)
+            can_start = True
+            try:
+                self._ticket(transmit=True)
+                self._require_idle_mailbox()
+            except ValueError:
+                can_start = False
+            op = self._latest_operation()
+            status = None
+            if op and op["action"] == "enroll" and op["profile_id"] == profile_id:
+                status = self._enrollment_snapshot(op)
+                status["record_id"] = op["record_id"] if op["state"] == "confirmed" else None
+            return {"profile_id": profile_id, "generation": generation, "group_id": group_id,
+                    "name": group["label"], "can_start": can_start, "enrollment": status,
+                    "transmitted": False}
 
     async def people_snapshot(self, user_id):
         from .presentation import managed_people_projection

@@ -71,6 +71,20 @@ def register_managed_services(hass, runtime):
             schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
         names.append("dashboard_access")
         add("registry_projection_snapshot", {}, lambda u,d: runtime.people_snapshot(u))
+        add("managed_person_create_form", {}, lambda u,d: runtime.person_create_form(u))
+        add("managed_person_create", {vol.Required("generation"): vol.All(int,vol.Range(min=0)),
+            vol.Required("group_id"): vol.All(int,vol.Range(min=1,max=998)),
+            vol.Required("label"): LABEL, vol.Required("account_id"): vol.Any("",ID),
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_UNUSED_GROUP"])},
+            lambda u,d: runtime.create_person(u,d["generation"],d["group_id"],d["label"],d["account_id"],d["confirmation"]))
+        enrollment_target = {vol.Required("profile_id"): ID, vol.Required("generation"): vol.All(int,vol.Range(min=0)),
+            vol.Required("group_id"): vol.All(int,vol.Range(min=1,max=998)), vol.Required("expected_name"): LABEL}
+        add("managed_enrollment_form", enrollment_target,
+            lambda u,d: runtime.enrollment_form(u,d["profile_id"],d["generation"],d["group_id"],d["expected_name"]))
+        add("managed_enrollment_start", {**enrollment_target, vol.Required("kind"): vol.In(["bio","pin","rfid"]),
+            vol.Required("label"): LABEL, vol.Required("confirmation"): OWNER},
+            lambda u,d: reserve(u,"reserve_enroll",d["profile_id"],d["kind"],d["label"],
+                expected_owner=(d["generation"],d["group_id"],d["expected_name"])))
         add("managed_person_rename", {vol.Required("profile_id"): ID,
             vol.Required("generation"): vol.All(int,vol.Range(min=0)),
             vol.Required("expected_name"): LABEL, vol.Required("label"): LABEL},

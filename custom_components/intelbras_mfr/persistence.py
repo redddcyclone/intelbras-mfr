@@ -274,7 +274,7 @@ class RegistryPersistence:
         No radio I/O here. Work on a copy of the last verified snapshot under
         one lock, and never publish or return uncommitted state.
         """
-        allowed = {"create_group", "rename_group", "set_account_link", "reserve_enroll", "reserve_delete",
+        allowed = {"create_group", "create_linked_group", "rename_group", "set_account_link", "reserve_enroll", "reserve_delete",
                    "mark_uncertain", "confirm", "review_no_effect",
                    "reserve_temporal_create", "reserve_temporal_edit", "reserve_temporal_delete",
                    "review_temporal_inactive", "review_pending_temporal_inactive",

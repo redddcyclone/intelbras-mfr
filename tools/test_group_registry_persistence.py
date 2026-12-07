@@ -1662,5 +1662,30 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await rt.people_snapshot("admin"))["values"]["users"][0]["name"],"Novo")
         self.assertEqual(sent,[])
 
+    async def test_dashboard_managed_creation_and_enrollment_binding(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        form=await rt.person_create_form("admin")
+        self.assertTrue(form["available"])
+        with self.assertRaises(ValueError):
+            await rt.create_person("admin",0,6,"Nova","","wrong")
+        row=(await rt.create_person("admin",0,6,"Nova","","OWNER_VERIFIED_UNUSED_GROUP"))["user"]
+        self.assertEqual(sent,[])
+        args=(row["profile_id"],0,6,"Nova")
+        self.assertTrue((await rt.enrollment_form("admin",*args))["can_start"])
+        with self.assertRaises(ValueError):
+            await rt.reserve_and_send("admin","reserve_enroll",row["profile_id"],"rfid","Tag",
+                                      owner_confirmed=True,expected_owner=(0,6,"Antiga"))
+        self.assertEqual(sent,[])
+        oid=await rt.reserve_and_send("admin","reserve_enroll",row["profile_id"],"rfid","Tag",
+                                      owner_confirmed=True,expected_owner=(0,6,"Nova"))
+        snapshot=await rt.enrollment_form("admin",*args)
+        self.assertFalse(snapshot["can_start"])
+        self.assertEqual(snapshot["enrollment"]["operation_id"],oid)
+        self.assertEqual(snapshot["enrollment"]["expected_readings"],1)
+        self.assertFalse(snapshot["enrollment"]["application_confirmed"])
+        self.assertIsNone((await rt.enrollment_form("admin",g["profile_id"],0,5,"Morador"))["enrollment"])
+        self.assertEqual(len(sent),1)
+
 if __name__ == "__main__":
     unittest.main()

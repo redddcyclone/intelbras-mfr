@@ -147,6 +147,7 @@
     return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
   }
   const policyTEN={"Permanente":"Permanent","Por período":"Limited period","Digital":"Fingerprint","Nova pessoa":"New person","Permissão de acesso":"Access permission","Permissão atual: ":"Current permission: ","Não informada":"Not set","Formulário disponível somente para administrador conectado.":"Form available to connected administrators only.","Nome da pessoa":"Person name","Usuário do Home Assistant":"Home Assistant user","Nenhum usuário":"No user","Data inicial":"Start date","Data final":"End date","A partir das":"From","Até às (inclusive)":"Until (inclusive)","Confira as datas e horários.":"Check the dates and times.","Dias permitidos":"Allowed days","Todos os dias":"Every day","Segunda a sexta":"Monday to Friday","Fim de semana":"Weekend","Acesso permitido todos os dias, sem restrição de horário.":"Access allowed every day, without time restrictions.","Primeiro acesso":"First credential","Tentar novamente":"Try again","Descartar alterações não salvas?":"Discard unsaved changes?","Criar pessoa e cadastrar acesso":"Create person and enroll credential","Salvar permissões":"Save permissions","Salvar rascunho":"Save draft","Salvando permissões…":"Saving permissions…","Criando pessoa…":"Creating person…","Carregando…":"Loading…","Complete os campos de data e horário.":"Complete the date and time fields.","Alterações não salvas. Salve o rascunho antes de aplicar.":"Unsaved changes. Save the draft before applying.","Selecione pelo menos um dia para aplicar.":"Select at least one day to apply.","Todos os dias selecionados.":"All days selected.","Rascunho carregado. Nenhum comando enviado.":"Draft loaded. No command sent.","Não foi possível carregar o formulário. Tente novamente.":"Could not load the form. Try again.","Rascunho salvo. Nenhum comando enviado à fechadura.":"Draft saved. No command sent to the lock.","Não foi possível salvar. O rascunho pode ter mudado; recarregue antes de tentar novamente.":"Could not save. The draft may have changed; reload before retrying.","Os dados mudaram. Volte à pessoa e abra o formulário novamente.":"The data has changed. Return to the person and reopen the form.","Fique ao lado da fechadura.":"Stay next to the lock.","Mantenha uma forma alternativa de acesso.":"Keep an alternative means of access.","Criar pessoa?":"Create person?","Alterar permissões?":"Change permissions?","Cadastrar":"Enroll","Salvar":"Save","Alteração cancelada.":"Change cancelled.","Permissões salvas com sucesso.":"Permissions saved successfully.","Não foi possível confirmar a alteração. Confira a fechadura antes de repetir.":"Could not confirm the change. Check the lock before retrying.","Solicitação enviada.":"Request sent.","Não foi possível iniciar. Confira se há outra operação em andamento.":"Could not start. Check whether another operation is in progress.","Não foi possível concluir. Confira a fechadura antes de tentar novamente.":"Could not complete. Check the lock before retrying.","Seg":"Mon","Ter":"Tue","Qua":"Wed","Qui":"Thu","Sex":"Fri","Sáb":"Sat","Dom":"Sun","Segunda-feira":"Monday","Terça-feira":"Tuesday","Quarta-feira":"Wednesday","Quinta-feira":"Thursday","Sexta-feira":"Friday","Sábado":"Saturday","Domingo":"Sunday","a":"to","às":"to"};
+  policyEN['Grupo']='Group';policyEN['Confirme que este grupo não contém acessos externos à integração.']='Confirm that this group contains no credentials outside the integration.';
   const policyT=(h,m)=>/^pt(?:[-_]|$)/i.test(h?.locale?.language||h?.language||"pt-BR")?m:policyTEN[m]||m;
   class PolicyFormCard extends HTMLElement {
     _t(message){return policyT(this._hass,message);}
@@ -177,7 +178,36 @@
       finally{if(epoch===this._epoch){this._busy=false;this._render();}}
     }
     async _load(){
+      if(this._config?.model_id==='LC0001')return this._loadManaged();
       const epoch=this._epoch;if(!this._allowed||this._busy)return;await this._task(async current=>{const response=await this._call('policy_form_read',{kind:this._kind});if(current()){const ready=!!this._hass.locale&&await loadHATemporal();if(current()){this._haTemporal=ready;this._accept(response);if(this._config?.compact&&this._kind==='cd'){const n=await this._call('name_form_read',{});if(!current()||n?.transmitted!==false||typeof n.name!=='string')throw Error('Nome indisponível');this._nameBase=n.name;this._name=n.name==='Informe o nome'?'':n.name;const m=await this._call('enrollment_mode_form_read',{});if(!current()||!m.available)throw Error('Modalidade indisponível');this._modeBase=this._mode=m.mode;this._modeEditable=m.editable;const accounts=await this._call('account_link_accounts',{});if(!current()||accounts?.transmitted!==false||!Array.isArray(accounts.accounts))throw Error('Usuários indisponíveis');this._accountOptions=accounts.accounts.filter(a=>a&&typeof a.id==='string'&&typeof a.name==='string');if(!this._accountOptions.some(a=>a.id===this._accountId))this._accountId='';if(this._hass.config?.time_zone)this._fields=this._freshFields(this._base);}else if(this._config?.compact&&this._kind==='ce'){const d=await this._call('registry_projection_snapshot',{}),q=new URLSearchParams(location.search);if(!current()||d.available!==true||d.transmitted!==false||d.values?.registry_storage?.status!=='verified')throw Error('Pessoa indisponível');this._person=d.values.users?.find(u=>String(u.id)===q.get('user')&&String(u.generation)===q.get('generation')&&u.profile_id===q.get('profile')&&u.status==='confirmed')||null;const fresh=this._freshFields(this._base);const evidence=this._person?.policy_evidence,p=evidence?.policy;if(evidence?.status==='confirmed'&&p?.mode==='period'){const stamp=n=>this._dateAt(new Date(n*1000));const time=(h,m)=>String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':00';this._fields={...fresh,mode:'Por período',start_date:stamp(p.start_epoch),end_date:stamp(p.end_epoch),start_time:time(p.from_hh,p.from_mm),end_time:time(p.to_hh,p.to_mm),...Object.fromEntries(DAYS.map(([k],i)=>[k,!!(p.days_mask&(1<<i))]))};if(!valid(this._fields))throw Error('Permissão indisponível');}else this._fields=fresh;}this._notice=this._config?.compact?'':this._t('Rascunho carregado. Nenhum comando enviado.');}}},this._t('Não foi possível carregar o formulário. Tente novamente.'));if(epoch===this._epoch&&this.isConnected)this._initialReady=true;
+    }
+    async _loadManaged(){
+      const epoch=this._epoch;
+      await this._task(async current=>{
+        const [d,a]=await Promise.all([this._call('managed_person_create_form',{}),this._call('account_link_accounts',{})]);
+        if(!current()||!this.isConnected)return;
+        if(d?.transmitted!==false||!Number.isSafeInteger(d.generation)||typeof d.available!=='boolean'||a?.transmitted!==false||!Array.isArray(a.accounts))throw Error('unavailable');
+        this._managedCreate=d;this._managedGroup=d.suggested_group_id;this._fields=this._base={mode:'Permanente'};
+        this._accountOptions=a.accounts.filter(x=>x&&typeof x.id==='string'&&typeof x.name==='string');
+        this._modeEditable=d.available;this._notice=d.available?'':this._t('Não foi possível iniciar. Confira se há outra operação em andamento.');
+      },this._t('Não foi possível carregar o formulário. Tente novamente.'));
+      if(epoch===this._epoch&&this.isConnected)this._initialReady=true;
+    }
+    async _submitManaged(){
+      if(this._busy||this._view?.submit?.disabled||!this._managedCreate?.available)return;
+      const label=this._name.trim(),group_id=this._managedGroup,generation=this._managedCreate.generation,account_id=this._accountId||'';
+      this._submitting=true;
+      try{await this._task(async current=>{
+        const message=this._t('Confirme que este grupo não contém acessos externos à integração.')+'\n'+label+' · #'+group_id;
+        if(!await window.IntelbrasMFRPageUI.confirm(this,message,{title:this._t('Criar pessoa?'),confirmText:this._t('Cadastrar')}))return;
+        if(!current()||!this.isConnected)return;
+        const d=await this._call('managed_person_create',{generation,group_id,label,account_id,confirmation:'OWNER_VERIFIED_UNUSED_GROUP'});
+        if(!current()||!this.isConnected)return;
+        const u=d?.user;if(d.transmitted!==false||u?.generation!==generation||u?.group_id!==group_id||u?.label!==label||!/^[a-f0-9]{32}$/.test(u.profile_id||''))throw Error('unconfirmed');
+        window.history.replaceState({from:'/dashboard-intelbras-mfr/pessoas'},'','/dashboard-intelbras-mfr/cadastro-acesso?user='+group_id+'&generation='+generation+'&profile='+u.profile_id);
+        window.dispatchEvent(new CustomEvent('location-changed',{detail:{replace:true}}));
+      },this._t('Não foi possível concluir. Confira a fechadura antes de tentar novamente.'));}
+      finally{this._submitting=false;this._managedCreate=null;this._refreshStatus();}
     }
     _dateAt(d){const f=new Intl.DateTimeFormat('en-CA',{timeZone:this._hass.config.time_zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d),parts=Object.fromEntries(f.map(x=>[x.type,x.value]));return `${parts.year}-${parts.month}-${parts.day}`;}
     _freshFields(base){const now=new Date();return {...base,mode:'Permanente',start_date:this._dateAt(now),end_date:this._dateAt(new Date(now.getTime()+86400000)),start_time:'00:00:00',end_time:'23:59:00',...Object.fromEntries(DAYS.map(([k])=>[k,true]))};}
@@ -187,6 +217,7 @@
       await this._task(async current=>{const response=await this._call('policy_form_replace',{kind:this._kind,expected,fields});if(current()){this._accept(response);this._notice=this._t('Rascunho salvo. Nenhum comando enviado à fechadura.');}},this._t('Não foi possível salvar. O rascunho pode ter mudado; recarregue antes de tentar novamente.'));
     }
     async _submit(){
+      if(this._config?.model_id==='LC0001')return this._submitManaged();
       if(!this._syncTemporal()||(!this._config?.compact&&!same(this._base,this._fields))||!valid(this._fields)||this._periodInvalid(this._fields)||(this._config?.compact&&this._kind==='cd'&&!this._name?.trim()))return;
       const fields={...this._fields};
       const name=this._name?.trim(),mode=this._mode,person=this._person,accountId=this._accountId||'';
@@ -229,6 +260,10 @@
     }
     _refreshStatus(){
       const f=this._fields,v=this._view;if(!f||!v)return;
+      if(this._config?.model_id==='LC0001'){
+        if(v.submit)v.submit.disabled=this._busy||!this._name?.trim()||!this._managedCreate?.available||!Number.isInteger(this._managedGroup)||this._managedGroup<1||this._managedGroup>998;
+        if(v.notice)v.notice.textContent=this._notice;return;
+      }
       const dirty=!same(this._base,f);
       const invalidInput=f.mode==='Por período'&&Object.entries(v.inputs).some(([key,input])=>!temporalValid(key,temporalValue(key,input))||input.validity?.badInput||input.validity?.valid===false);
       if(v.save)v.save.disabled=this._busy||!dirty||!valid(f)||invalidInput;
@@ -258,6 +293,9 @@
       const f=this._fields;
       if(f){
         if(this._config?.compact&&this._kind==='cd'){const label=el('label',this._t('Nome da pessoa')),input=el('input');input.type='text';input.maxLength=80;input.value=this._name||'';input.disabled=this._busy;input.addEventListener('input',()=>{this._name=input.value;this._refreshStatus();});label.append(input);card.append(label);const accountLabel=el('label',this._t('Usuário do Home Assistant'));const account=el('select');const none=el('option',this._t('Nenhum usuário'));none.value='';account.append(none);for(const row of this._accountOptions||[]){const opt=el('option',row.name);opt.value=row.id;account.append(opt);}account.value=this._accountId||'';account.disabled=this._busy;account.addEventListener('change',()=>{this._accountId=account.value;this._refreshStatus();});accountLabel.append(account);card.append(accountLabel);}
+        if(this._config?.model_id==='LC0001'){
+          const l=el('label',this._t('Grupo')),input=el('input');input.type='number';input.min='1';input.max='998';input.step='1';input.value=String(this._managedGroup??'');input.disabled=this._busy;input.oninput=()=>{this._managedGroup=input.valueAsNumber;this._refreshStatus();};l.append(input);card.append(l,el('p',this._t('Confirme que este grupo não contém acessos externos à integração.')));
+        }else{
         const label=el('label',this._t('Permissão de acesso')),select=el('select');select.disabled=this._busy;view.mode=select;
         for(const mode of ['Permanente','Por período']){const opt=el('option',this._t(mode));opt.value=mode;select.append(opt);}select.value=f.mode;select.addEventListener('change',()=>this._change('mode',select.value));label.append(select);card.append(label);
         if(f.mode==='Por período'){
@@ -277,8 +315,9 @@
           card.append(grid);if(!this._haTemporal)card.append(el('p',this._t('Confira as datas e horários.')));card.append(el('p',this._t('Dias permitidos')));const presets=el('div');presets.className='day-presets';for(const [label,mask] of [[this._t('Todos os dias'),127],[this._t('Segunda a sexta'),31],[this._t('Fim de semana'),96]])presets.append(button(label,()=>this._setDays(mask)));card.append(presets);const days=el('div');days.className='days';days.setAttribute('role','group');days.setAttribute('aria-label',this._t('Dias permitidos'));for(const [key,name,full] of DAYS){const b=button(this._t(name),()=>this._change(key,!this._fields[key]));view.days[key]=b;b.title=this._t(full);b.setAttribute('aria-label',this._t(full));b.setAttribute('aria-pressed',String(f[key]));days.append(b);}card.append(days);
           view.dayWarning=el('p');view.dayWarning.className='day-summary';view.dayWarning.setAttribute('aria-live','polite');card.append(view.dayWarning);
         }else card.append(el('p',this._t('Acesso permitido todos os dias, sem restrição de horário.')));
+        }
       }
-      if(f&&this._config?.compact&&this._kind==='cd'){const label=el('label',this._t('Primeiro acesso')),select=el('select');for(const m of ['Digital','PIN']){const o=el('option',this._t(m));o.value=m;select.append(o);}select.value=this._mode||'';select.disabled=this._busy||!this._modeEditable;select.onchange=()=>{this._mode=select.value;this._refreshStatus();};label.append(select);card.append(label);}
+      if(f&&this._config?.compact&&this._kind==='cd'&&this._config?.model_id!=='LC0001'){const label=el('label',this._t('Primeiro acesso')),select=el('select');for(const m of ['Digital','PIN']){const o=el('option',this._t(m));o.value=m;select.append(o);}select.value=this._mode||'';select.disabled=this._busy||!this._modeEditable;select.onchange=()=>{this._mode=select.value;this._refreshStatus();};label.append(select);card.append(label);}
       const actions=el('div');actions.className='actions';
       if(!f||!this._config?.compact||(this._kind==='cd'&&!this._modeEditable&&this._notice)||(this._kind==='ce'&&!this._person&&this._notice))actions.append(button(this._t('Tentar novamente'),async()=>{if(!this._fields||same(this._base,this._fields)||await window.IntelbrasMFRPageUI.confirm(this,this._t('Descartar alterações não salvas?')))this._load();}));
       if(f){view.submit=button(this._kind==='cd'?this._t('Criar pessoa e cadastrar acesso'):this._t('Salvar permissões'),()=>this._submit(),false,true);if(!this._config?.compact){view.save=button(this._t('Salvar rascunho'),()=>this._save());actions.append(view.save);}actions.append(view.submit);}
