@@ -1667,6 +1667,8 @@ async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     if ctx is None:
         return True
     if ctx.get("managed_runtime") is not None:
+        if ctx.get("remove_managed_services"):
+            ctx["remove_managed_services"]()
         await ctx["managed_runtime"].close()
         hass.data.pop(DOMAIN, None)
         return True

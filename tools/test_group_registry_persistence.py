@@ -521,6 +521,16 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await receive(topic,json.dumps(proof))
         self.assertEqual(len(p.committed["registry"]["credentials"]),1)
         self.assertEqual(sent[-1][1]["operation"],"credential.ack")
+        with self.assertRaises(ValueError):
+            await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"bio","Digital",owner_confirmed=True)
+        req = sent[-1][1]
+        result = self.local_completion(req)
+        await receive(runtime.topic("operation_result_v1"),json.dumps(result),True)
+        self.assertNotIn("mailbox_reconciled",p.committed["operations"][0])
+        await receive(runtime.topic("operation_result_v1"),json.dumps(result | {"reason":"operation_failed_or_uncertain"}))
+        self.assertNotIn("mailbox_reconciled",p.committed["operations"][0])
+        await receive(runtime.topic("operation_result_v1"),json.dumps(result))
+        self.assertTrue(p.committed["operations"][0]["mailbox_reconciled"])
         await runtime.close()
         self.assertEqual(callbacks,{})
 
@@ -565,6 +575,37 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
         self.assertEqual(p.committed["operations"][0]["state"],"uncertain")
         self.assertEqual(sent,[])
+
+    def local_completion(self, req):
+        return dict(version=1, operation_id=req["operation_id"], operation=req["operation"],
+                    target=req["target"], observed_at="2026-12-07T12:00:00Z", stage="submission",
+                    submission="not_sent", delivery=None, application_confirmed=False,
+                    physical_confirmed=False, reason="local_operation_completed")
+
+    async def test_managed_review_reconciliation_survives_restart(self):
+        p,g = await self.setup_group()
+        runtime, _, sent, _ = await self.managed_runtime(p)
+        oid = await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"bio","Digital",owner_confirmed=True)
+        with self.assertRaises(ValueError):
+            await runtime.review_operation("admin",oid,confirmation="OWNER_VERIFIED_NO_EFFECT")
+        runtime._now = lambda: 1796640140000
+        await runtime.review_operation("admin",oid,confirmation="OWNER_VERIFIED_NO_EFFECT")
+        self.assertEqual(p.committed["operations"][0]["state"],"reviewed_no_effect")
+        self.assertEqual(sent[-1][1]["operation"],"credential.review")
+        await runtime.close()
+        q = self.persistence()
+        await q.load()
+        restarted, _, again, receive = await self.managed_runtime(q)
+        self.assertEqual(again, [])
+        with self.assertRaises(ValueError):
+            await restarted.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        await restarted.reconcile_mailbox("admin",oid)
+        req = again[-1][1]
+        self.assertEqual(req["operation"],"credential.review")
+        await receive(restarted.topic("operation_result_v1"),json.dumps(self.local_completion(req)))
+        self.assertTrue(q.committed["operations"][0]["mailbox_reconciled"])
+        await restarted.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        self.assertEqual([req["operation"] for _,req in again],["credential.review","credential.enroll"])
 
 if __name__ == "__main__":
     unittest.main()

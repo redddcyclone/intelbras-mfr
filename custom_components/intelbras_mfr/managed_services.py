@@ -1,0 +1,90 @@
+"""Explicit, administrator-only service boundary for the managed HA runtime.
+
+No raw MQTT payloads, arbitrary method names, evidence or PINs accepted.
+"""
+import re
+import voluptuous as vol
+from homeassistant.core import SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
+from .const import DOMAIN
+
+ID = vol.Match(r"^[a-f0-9]{32}$")
+LABEL = vol.All(str, vol.Length(min=1, max=80))
+OWNER = vol.In(["OWNER_APPROVED"])
+PROFILE = vol.Schema({vol.Required(k): object for k in (
+    "category", "reference", "start", "end", "days", "from", "to")})
+
+
+def register_managed_services(hass, runtime):
+    names = []
+
+    def add(name, fields, handler):
+        async def call(service_call):
+            if hass.data.get(DOMAIN, {}).get("managed_runtime") is not runtime:
+                raise HomeAssistantError("Runtime indisponível")
+            try:
+                await runtime._admin(service_call.context.user_id)
+                return await handler(service_call.context.user_id, service_call.data)
+            except Exception:
+                # No caller payload or underlying secret-bearing exception in the response.
+                raise HomeAssistantError("Operação não confirmada. Consulte o registro antes de repetir.") from None
+        hass.services.async_register(DOMAIN, name, call, schema=vol.Schema(fields),
+                                     supports_response=SupportsResponse.ONLY)
+        names.append(name)
+
+    async def metadata(uid, method, *args):
+        result = await runtime.user_metadata(uid, method, *args)
+        return {"user": result}
+
+    async def reserve(uid, method, *args, **kwargs):
+        oid = await runtime.reserve_and_send(uid, method, *args, owner_confirmed=True, **kwargs)
+        return {"operation_id": oid, "state": "awaiting_application_evidence"}
+
+    async def recover(uid, method, data):
+        if method == "review":
+            await runtime.review_operation(uid, data["operation_id"], confirmation=data["confirmation"])
+        elif method == "reconcile":
+            await runtime.reconcile_mailbox(uid, data["operation_id"])
+        else:
+            await runtime.replay_evidence(uid, data["operation_id"])
+        return {"operation_id": data["operation_id"], "state": "reconciliation_requested"}
+
+    def cleanup():
+        for name in names:
+            hass.services.async_remove(DOMAIN, name)
+
+    try:
+        add("managed_user_create", {vol.Required("group_id"): vol.All(int, vol.Range(min=1,max=998)),
+            vol.Required("label"): LABEL},
+            lambda u,d: metadata(u,"create_group",d["group_id"],d["label"]))
+        add("managed_user_rename", {vol.Required("user_id"): ID, vol.Required("label"): LABEL},
+            lambda u,d: metadata(u,"rename_group",d["user_id"],d["label"]))
+        add("managed_credential_enroll", {vol.Required("user_id"): ID,
+            vol.Required("kind"): vol.In(["bio","pin","rfid"]), vol.Required("label"): LABEL,
+            vol.Required("confirmation"): OWNER},
+            lambda u,d: reserve(u,"reserve_enroll",d["user_id"],d["kind"],d["label"]))
+        add("managed_credential_delete", {vol.Required("record_id"): ID, vol.Required("confirmation"): OWNER},
+            lambda u,d: reserve(u,"reserve_delete",d["record_id"]))
+        add("managed_user_delete", {vol.Required("user_id"): ID,
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_EMPTY_GROUP"])},
+            lambda u,d: reserve(u,"reserve_group_delete",d["user_id"],owner_verified_empty=True))
+        add("managed_temporal_create", {vol.Required("kind"): vol.In(["temporary","dynamic"]),
+            vol.Required("label"): LABEL, vol.Required("profile"): PROFILE,
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY"])},
+            lambda u,d: reserve(u,"reserve_temporal_create",d["kind"],d["label"],d["profile"]))
+        add("managed_temporal_edit", {vol.Required("record_id"): ID,
+            vol.Required("profile"): PROFILE, vol.Required("confirmation"): OWNER},
+            lambda u,d: reserve(u,"reserve_temporal_edit",d["record_id"],d["profile"],at=runtime._now()//1000))
+        add("managed_temporal_delete", {vol.Required("record_id"): ID, vol.Required("confirmation"): OWNER},
+            lambda u,d: reserve(u,"reserve_temporal_delete",d["record_id"]))
+        add("managed_operation_replay", {vol.Required("operation_id"): ID},
+            lambda u,d: recover(u,"replay",d))
+        add("managed_operation_reconcile", {vol.Required("operation_id"): ID},
+            lambda u,d: recover(u,"reconcile",d))
+        add("managed_operation_review", {vol.Required("operation_id"): ID,
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_NO_EFFECT","OWNER_VERIFIED_INACTIVE_CREDENTIAL"])},
+            lambda u,d: recover(u,"review",d))
+    except BaseException:
+        cleanup()
+        raise
+    return cleanup

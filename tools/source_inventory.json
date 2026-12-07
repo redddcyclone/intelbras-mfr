@@ -59,6 +59,7 @@
   "custom_components/intelbras_mfr/local-forms.js",
   "custom_components/intelbras_mfr/lock.py",
   "custom_components/intelbras_mfr/managed_runtime.py",
+  "custom_components/intelbras_mfr/managed_services.py",
   "custom_components/intelbras_mfr/manifest.json",
   "custom_components/intelbras_mfr/mfr3000v.png",
   "custom_components/intelbras_mfr/mode_form.py",

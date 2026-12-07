@@ -11,7 +11,7 @@ import logging
 import time
 
 from .credential_bridge import commit_evidence, mailbox_request, reserved_request
-from .operation_contract import mqtt_payload
+from .operation_contract import mqtt_payload, matches_result
 from .reset_bridge import commit_reset_evidence, require_reconciled
 
 _LOGGER = logging.getLogger(__name__)
@@ -21,6 +21,9 @@ _RESERVATIONS = frozenset({
 })
 _EVIDENCE = "credential_evidence_v1"
 _RESET_EVIDENCE = "registry_reset_evidence_v1"
+_RESULT = "operation_result_v1"
+_LOCAL_ACTION = {"confirmed": "credential.ack", "reviewed_no_effect": "credential.review",
+                 "reviewed_inactive": "credential.review_expired"}
 
 
 def _unique_object(pairs):
@@ -52,6 +55,8 @@ class ManagedCredentialRuntime:
         self._allow_transmit = allow_transmit
         self._now = now_ms or (lambda: time.time_ns() // 1_000_000)
         self._lock = asyncio.Lock()
+        self._started_at = self._now() // 1000
+        self._local_requests = {}
         self._unsubs = []
         self._started = False
         self._closed = False
@@ -68,6 +73,7 @@ class ManagedCredentialRuntime:
                 (self.router.bridge_state_topic, self._bridge_state),
                 (self.topic(_EVIDENCE), self._credential_evidence),
                 (self.topic(_RESET_EVIDENCE), self._reset_evidence),
+                (self.topic(_RESULT), self._operation_result),
             ):
                 self._unsubs.append(await self._subscribe(channel, handler, qos=1))
             self._started = True
@@ -81,6 +87,7 @@ class ManagedCredentialRuntime:
         for unsubscribe in self._unsubs:
             unsubscribe()
         self._unsubs.clear()
+        self._local_requests.clear()
         # Drain any mutation already in progress before the entry can reload.
         async with self._lock:
             pass
@@ -136,13 +143,109 @@ class ManagedCredentialRuntime:
         async with self._lock:
             await self._admin(user_id)
             ticket = self._ticket(transmit=True)
-            require_reconciled(self.persistence.committed, self._now())
+            self._require_idle_mailbox()
             op = await self.persistence.mutate_group(method, *args, **kwargs)
             request = reserved_request(self.persistence, op["operation_id"], now_ms=self._now())
-            await self.persistence.mutate_group("mark_uncertain", op["operation_id"])
+            await self.persistence.mutate_group("mark_uncertain", op["operation_id"],
+                                                dispatch_at=self._now() // 1000)
             await self._admin(user_id)
             await self._send(request, ticket)
             return op["operation_id"]
+
+    def _latest_operation(self):
+        data = self.persistence.committed
+        generation = data["registry"]["generation"]
+        return next((op for op in reversed(data["operations"])
+                     if op["generation"] == generation and op["action"] not in
+                     ("factory_reset", "temporal_inactive")), None)
+
+    def _require_idle_mailbox(self):
+        require_reconciled(self.persistence.committed, self._now())
+        op = self._latest_operation()
+        if op and (op["state"] not in _LOCAL_ACTION or op.get("mailbox_reconciled") is not True):
+            raise ValueError("Previous administrative operation requires reconciliation")
+
+    async def _send_local(self, request, ticket, op):
+        # Correlate only local completion results from our own fresh request.
+        # Keep bounded volatile IDs; after restart repeat only the local action.
+        now = self._now()
+        self._local_requests = {k:v for k,v in self._local_requests.items() if v[0]["expires_at"] > now}
+        if len(self._local_requests) >= 32:
+            raise ValueError("Too many outstanding local requests")
+        self._local_requests[request["operation_id"]] = (request, op["operation_id"], op["generation"], ticket)
+        await self._send(request, ticket)
+
+    async def _operation_result(self, msg):
+        async with self._lock:
+            try:
+                ticket = self._ticket(transmit=False)
+                result = self._decode(msg, _RESULT)
+                oid = result.get("operation_id")
+                pending = self._local_requests.get(oid)
+                if not pending:
+                    return
+                req, original, generation, original_ticket = pending
+                if (ticket != original_ticket or self._now() > req["expires_at"]
+                        or not matches_result(result, req)
+                        or result["stage"] != "submission" or result["submission"] != "not_sent"
+                        or result["delivery"] is not None or result["reason"] != "local_operation_completed"):
+                    return
+                op = self._latest_operation()
+                if (not op or op["operation_id"] != original or op["generation"] != generation
+                        or _LOCAL_ACTION.get(op["state"]) != req["operation"]):
+                    return
+                await self.persistence.mutate_group("confirm_mailbox_reconciliation", original,
+                                                    generation=generation)
+                self._local_requests.pop(oid, None)
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return
+            except Exception:
+                _LOGGER.error("MFR: managed mailbox reconciliation persistence failed")
+
+    async def user_metadata(self, user_id, method, *args):
+        if method not in ("create_group", "rename_group"):
+            raise ValueError("Unsupported local user operation")
+        async with self._lock:
+            await self._admin(user_id)
+            if self._closed or not self._started or self.persistence.fault or not self.hass.is_running:
+                raise ValueError("Managed registry unavailable")
+            self._require_idle_mailbox()
+            return await self.persistence.mutate_group(method, *args)
+
+    async def review_operation(self, user_id, operation_id, *, confirmation):
+        """Commit owner review, then reconcile the SAME mailbox; no radio retry."""
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            require_reconciled(self.persistence.committed, self._now())
+            op = self._latest_operation()
+            if not op or op["operation_id"] != operation_id or op["state"] not in ("reserved", "uncertain"):
+                raise ValueError("Current uncertain operation required")
+            now = self._now() // 1000
+            if now < op.get("dispatch_at", self._started_at) + 135:
+                raise ValueError("Wait for the correlation window to elapse")
+            if confirmation == "OWNER_VERIFIED_NO_EFFECT":
+                op = await self.persistence.mutate_group("review_no_effect", operation_id, owner_verified=True)
+            elif confirmation == "OWNER_VERIFIED_INACTIVE_CREDENTIAL":
+                op = await self.persistence.mutate_group("review_pending_temporal_inactive", operation_id,
+                                                         owner_verified=True, at=now)
+            else:
+                raise ValueError("Explicit owner verification required")
+            await self._admin(user_id)
+            request = mailbox_request(self.persistence, operation_id, now_ms=self._now(),
+                                      action=_LOCAL_ACTION[op["state"]])
+            await self._send_local(request, ticket, op)
+
+    async def reconcile_mailbox(self, user_id, operation_id):
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            op = self._latest_operation()
+            if not op or op["operation_id"] != operation_id or op["state"] not in _LOCAL_ACTION:
+                raise ValueError("Current closed operation required")
+            request = mailbox_request(self.persistence, operation_id, now_ms=self._now(),
+                                      action=_LOCAL_ACTION[op["state"]])
+            await self._send_local(request, ticket, op)
 
     async def replay_evidence(self, user_id, operation_id):
         """Explicit local Z2M evidence replay, never a credential retransmission."""
@@ -181,7 +284,9 @@ class ManagedCredentialRuntime:
             # MQTT publication is not proof that Z2M persisted the ACK. If it
             # fails, explicit replay of this evidence can reattempt the ACK.
             try:
-                await self._send(ack, ticket)
+                op = self._latest_operation()
+                if op and op["operation_id"] == parsed["operation_id"] and not op.get("mailbox_reconciled"):
+                    await self._send_local(ack, ticket, op)
             except Exception:
                 _LOGGER.warning("MFR: managed credential acknowledgement unavailable")
 
@@ -239,6 +344,8 @@ async def async_setup_managed_entry(hass, entry, cfg):
         runtime.broker_state(initial_broker_state(hass))
         await runtime.start()
         hass.data[DOMAIN] = ctx
+        from .managed_services import register_managed_services
+        ctx["remove_managed_services"] = register_managed_services(hass, runtime)
         entry.async_on_unload(remove_broker)
         async def reload_entry(hass, entry):
             await hass.config_entries.async_reload(entry.entry_id)
@@ -250,7 +357,9 @@ async def async_setup_managed_entry(hass, entry, cfg):
         if runtime is not None:
             await runtime.close()
         if runtime is not None and hass.data.get(DOMAIN, {}).get("managed_runtime") is runtime:
-            hass.data.pop(DOMAIN, None)
+            ctx = hass.data.pop(DOMAIN)
+            if ctx.get("remove_managed_services"):
+                ctx["remove_managed_services"]()
         if not isinstance(ex, Exception):
             raise
         _LOGGER.error("MFR: managed runtime setup refused (%s)", type(ex).__name__)

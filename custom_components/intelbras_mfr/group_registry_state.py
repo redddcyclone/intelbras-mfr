@@ -61,7 +61,18 @@ class GroupRegistryState:
         generation = 0
         retired_groups = set()
         superseded = None
-        for op in self._operations:
+        for stored_op in self._operations:
+            # Optional runtime evidence on old and new schema-2 journal rows.
+            # Domain validation below still checks the original exact shapes.
+            op = dict(stored_op) if type(stored_op) is dict else stored_op
+            if type(op) is dict and "mailbox_reconciled" in op:
+                _require(op.pop("mailbox_reconciled") is True
+                         and op.get("action") not in ("factory_reset", "temporal_inactive")
+                         and op.get("state") in ("confirmed", "reviewed_no_effect", "reviewed_inactive"),
+                         "invalid mailbox reconciliation marker")
+            if type(op) is dict and "dispatch_at" in op:
+                _require(_epoch(op.pop("dispatch_at")) and op.get("action") not in
+                         ("factory_reset", "temporal_inactive"), "invalid dispatch timestamp")
             _require(type(op) is dict and type(op.get("generation")) is int
                      and op["generation"] == generation, "operation generation out of order")
             if op.get("action") == "factory_reset":
@@ -480,9 +491,23 @@ class GroupRegistryState:
         _require(op is not None, "unknown or closed operation")
         return op
 
-    def mark_uncertain(self, operation_id):
+    def mark_uncertain(self, operation_id, *, dispatch_at=None):
         op = self._active(operation_id)
+        if dispatch_at is not None:
+            _require(_epoch(dispatch_at) and "dispatch_at" not in op, "invalid dispatch timestamp")
+            op["dispatch_at"] = dispatch_at
         op["state"] = "uncertain"
+        return deepcopy(op)
+
+    def confirm_mailbox_reconciliation(self, operation_id, *, generation):
+        op = next((row for row in self._operations if row["operation_id"] == operation_id), None)
+        _require(op is not None and type(generation) is int
+                 and op["generation"] == generation == self.registry.data["generation"]
+                 and op["action"] not in ("factory_reset", "temporal_inactive")
+                 and op["state"] in ("confirmed", "reviewed_no_effect", "reviewed_inactive"),
+                 "mailbox reconciliation mismatch")
+        op["mailbox_reconciled"] = True
+        self._validate()
         return deepcopy(op)
 
     def confirm(self, evidence):
