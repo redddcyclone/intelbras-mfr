@@ -280,6 +280,92 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RegistryStorageError):
             await self.persistence().load()
 
+    async def test_group_delete_requires_verified_empty_and_exact_reply(self):
+        p,g = await self.setup_group()
+        with self.assertRaises(ValueError):
+            await p.mutate_group("reserve_group_delete",g["profile_id"],owner_verified_empty=False)
+        op = await p.mutate_group("reserve_enroll",g["profile_id"],"rfid","Tag")
+        row = await p.mutate_group("confirm",self.proof(op))
+        with self.assertRaises(ValueError):
+            await p.mutate_group("reserve_group_delete",g["profile_id"],owner_verified_empty=True)
+        delete = await p.mutate_group("reserve_delete",row["record_id"])
+        await p.mutate_group("confirm",self.proof(delete))
+        op = await p.mutate_group("reserve_group_delete",g["profile_id"],owner_verified_empty=True)
+        await p.mutate_group("mark_uncertain",op["operation_id"])
+        q = self.persistence()
+        restored = await q.load()
+        self.assertEqual(restored.pending["state"],"uncertain")
+        for bad in ({"slot":1},{"group_id":6},{"kind":"pin"},{"application_confirmed":False}):
+            with self.assertRaises(ValueError):
+                await q.mutate_group("confirm",self.proof(op,slot=999) | bad)
+        await q.mutate_group("confirm",self.proof(op,slot=999))
+        new = await q.mutate_group("create_group",5,"Outro")
+        self.assertNotEqual(new["profile_id"],g["profile_id"])
+        self.assertEqual(q.committed["registry"]["groups"][0]["state"],"retired")
+        self.assertEqual((await self.persistence().load()).data,q.committed)
+
+    async def test_factory_reset_preserves_history_and_supersedes_pending(self):
+        p,g = await self.setup_group()
+        enroll = await p.mutate_group("reserve_enroll",g["profile_id"],"bio","Digital")
+        row = await p.mutate_group("confirm",self.proof(enroll))
+        profile = self.temporal()
+        create = await p.mutate_group("reserve_temporal_create","temporary","Visita",profile)
+        temporal = await p.mutate_group("confirm",self.temporal_proof(create))
+        edit = await p.mutate_group("reserve_temporal_edit",temporal["record_id"],
+                   profile | {"end":profile["end"]+300},at=profile["start"]+1)
+        await p.mutate_group("mark_uncertain",edit["operation_id"])
+        args = dict(ieee_addr=IEEE,expected_generation=0,confirmation="OWNER_VERIFIED_FACTORY_RESET",at=1796641000)
+        for bad in ({"ieee_addr":"0x0011223344556678"},{"expected_generation":True},{"confirmation":"reset"}):
+            with self.assertRaises(ValueError):
+                await p.mutate_group("review_factory_reset",**(args | bad))
+        reset = await p.mutate_group("review_factory_reset",**args)
+        self.assertEqual(reset["superseded_operation_id"],edit["operation_id"])
+        q = self.persistence()
+        restored = await q.load()
+        self.assertIsNone(restored.pending)
+        self.assertEqual(restored.data["registry"]["generation"],1)
+        self.assertEqual([r["state"] for r in restored.data["registry"]["credentials"]],["retired","retired"])
+        self.assertEqual(restored.data["operations"][-2]["state"],"superseded_reset")
+        self.assertEqual(restored.data["registry"]["credentials"][1]["end"],profile["end"])
+        with self.assertRaises(ValueError):
+            await q.mutate_group("confirm",self.temporal_proof(edit))
+        with self.assertRaises(ValueError):
+            await q.mutate_group("review_factory_reset",**args)
+        new = await q.mutate_group("create_group",5,"Morador")
+        self.assertNotEqual(new["profile_id"],g["profile_id"])
+        op = await q.mutate_group("reserve_enroll",new["profile_id"],"bio","Digital")
+        current = await q.mutate_group("confirm",self.proof(op))
+        self.assertNotEqual(current["record_id"],row["record_id"])
+        await q.mutate_group("review_factory_reset",**(args | {"expected_generation":1,"at":1796642000}))
+        self.assertEqual((await self.persistence().load()).data,q.committed)
+        self.assertEqual(q.committed["registry"]["generation"],2)
+
+    async def test_reset_pending_create_and_corrupt_generation(self):
+        p,_ = await self.setup_group()
+        op = await p.mutate_group("reserve_temporal_create","dynamic","Visita",self.dynamic())
+        await p.mutate_group("review_factory_reset",ieee_addr=IEEE,expected_generation=0,
+                             confirmation="OWNER_VERIFIED_FACTORY_RESET",at=1796641000)
+        self.assertEqual(p.committed["registry"]["credentials"],[])
+        self.assertEqual(p.committed["operations"][0]["state"],"superseded_reset")
+        broken = deepcopy(p.committed)
+        broken["operations"].pop()
+        await self.store.async_save(broken)
+        with self.assertRaises(RegistryStorageError):
+            await self.persistence().load()
+
+    async def test_reset_failure_keeps_old_generation_and_reservation(self):
+        p,g = await self.setup_group()
+        op = await p.mutate_group("reserve_group_delete",g["profile_id"],owner_verified_empty=True)
+        before = deepcopy(p.committed)
+        self.store.fail = True
+        with self.assertRaises(OSError):
+            await p.mutate_group("review_factory_reset",ieee_addr=IEEE,expected_generation=0,
+                                 confirmation="OWNER_VERIFIED_FACTORY_RESET",at=1796641000)
+        self.assertEqual(p.committed,before)
+        self.assertTrue(p.fault)
+        self.store.fail = False
+        self.assertEqual((await self.persistence().load()).pending,op)
+
 
 if __name__ == "__main__":
     unittest.main()

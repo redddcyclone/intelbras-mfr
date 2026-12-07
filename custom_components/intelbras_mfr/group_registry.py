@@ -183,6 +183,19 @@ class GroupRegistry:
             raise ValueError("not expired")
         return deepcopy(row)
 
+    def mark_factory_reset(self):
+        """Retire the old generation without destroying historical identities."""
+        old = self._data["generation"]
+        for group in self._data["groups"]:
+            if group["state"] == "local":
+                group["state"] = "retired"
+        for row in self._data["credentials"]:
+            if row["state"] == "confirmed":
+                row["state"] = "retired"
+        self._data["generation"] = old + 1
+        self._validate(self._data["ieee_addr"])
+        return self._data["generation"]
+
     def retire_empty_group(self, profile_id, *, owner_verified):
         group = self._group(profile_id)
         if owner_verified is not True or any(r["profile_id"] == profile_id and r["state"] == "confirmed" for r in self._data["credentials"]):

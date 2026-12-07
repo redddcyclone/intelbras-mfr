@@ -12,7 +12,7 @@ from .temporal_profile import validate_profile
 from .credential_identity import physical_identity
 
 ACTIVE = ("reserved", "uncertain")
-TERMINAL = ("confirmed", "reviewed_no_effect")
+TERMINAL = ("confirmed", "reviewed_no_effect", "superseded_reset")
 TEMPORAL = ("temporary", "dynamic")
 TEMPORAL_ACTIONS = ("temporal_create", "temporal_edit", "temporal_delete", "temporal_inactive")
 
@@ -58,8 +58,35 @@ class GroupRegistryState:
         # create/edit history, in journal order. No implicit migration of
         # offline-only temporal rows into the durable aggregate.
         profiles = {}
+        generation = 0
+        retired_groups = set()
+        superseded = None
         for op in self._operations:
-            if type(op) is dict and op.get("action") in TEMPORAL_ACTIONS:
+            _require(type(op) is dict and type(op.get("generation")) is int
+                     and op["generation"] == generation, "operation generation out of order")
+            if op.get("action") == "factory_reset":
+                _require(set(op) == {"operation_id", "action", "state", "generation",
+                                     "new_generation", "reviewed_at", "superseded_operation_id"}
+                         and _uuid(op["operation_id"]) and op["operation_id"] not in ids
+                         and op["state"] == "owner_verified_reset"
+                         and type(op["new_generation"]) is int and op["new_generation"] == generation + 1
+                         and _epoch(op["reviewed_at"]) and op["superseded_operation_id"] == superseded,
+                         "invalid factory reset journal")
+                ids.add(op["operation_id"])
+                for record_id, current in profiles.items():
+                    if credentials[record_id]["generation"] == generation and current["state"] == "confirmed":
+                        current["state"] = "retired"
+                generation += 1
+                superseded = None
+                continue
+            _require(superseded is None, "superseded operation must precede reset")
+            if op.get("state") == "superseded_reset":
+                superseded = op.get("operation_id")
+            if op.get("action") == "group_delete":
+                self._validate_group_delete(op, data, groups, credentials, ids, retired_groups)
+                active_count += op["state"] in ACTIVE
+                continue
+            if op.get("action") in TEMPORAL_ACTIONS:
                 self._validate_temporal(op, data, credentials, ids, profiles)
                 active_count += op["state"] in ACTIVE
                 continue
@@ -103,7 +130,12 @@ class GroupRegistryState:
                 _require(record["state"] == "confirmed", "pending delete lost its reservation")
             elif op["state"] == "confirmed":
                 _require(record["state"] == "retired", "confirmed delete not retired")
+        _require(generation == data["generation"] and superseded is None,
+                 "registry generation missing reset evidence")
         _require(active_count <= 1, "multiple active administrative operations")
+        for group in groups.values():
+            if group["generation"] == generation and group["state"] == "retired":
+                _require(group["profile_id"] in retired_groups, "group retirement missing evidence")
         for record in credentials.values():
             if record["kind"] not in TEMPORAL:
                 continue
@@ -113,6 +145,76 @@ class GroupRegistryState:
                      and current["profile"]["start"] == record["start"]
                      and current["profile"]["end"] == record["end"]
                      and current["state"] == record["state"], "temporal journal/record mismatch")
+
+    def _validate_group_delete(self, op, data, groups, credentials, ids, retired_groups):
+        _require(set(op) == {"operation_id", "action", "state", "generation",
+                            "profile_id", "group_id", "kind", "label", "record_id", "slot"}
+                 and _uuid(op["operation_id"]) and op["operation_id"] not in ids
+                 and op["state"] in ACTIVE + TERMINAL
+                 and _uuid(op["profile_id"]) and type(op["group_id"]) is int
+                 and 1 <= op["group_id"] <= 998 and op["kind"] == "group"
+                 and type(op["slot"]) is int and op["slot"] == 999
+                 and op["record_id"] is None and _label(op["label"]) == op["label"],
+                 "invalid group deletion reservation")
+        ids.add(op["operation_id"])
+        group = groups.get(op["profile_id"])
+        _require(group is not None and group["group_id"] == op["group_id"]
+                 and group["generation"] == op["generation"]
+                 and op["profile_id"] not in retired_groups, "group deletion identity mismatch")
+        if op["state"] in ACTIVE:
+            _require(group["state"] == "local" and op["generation"] == data["generation"]
+                     and not any(r["profile_id"] == op["profile_id"] and r["state"] == "confirmed"
+                                 for r in credentials.values()), "group deletion requires empty current group")
+        elif op["state"] == "confirmed":
+            _require(group["state"] == "retired", "confirmed group deletion not retired")
+            retired_groups.add(op["profile_id"])
+
+    def reserve_group_delete(self, profile_id, *, owner_verified_empty):
+        """Local inventory is incomplete: explicit physical emptiness is required."""
+        self._idle()
+        group = self.registry._group(profile_id)
+        _require(owner_verified_empty is True and not any(
+            r["profile_id"] == profile_id and r["state"] == "confirmed"
+            for r in self.registry.data["credentials"]), "verified empty group required")
+        op = dict(operation_id=uuid4().hex, action="group_delete", state="reserved",
+                  generation=group["generation"], profile_id=profile_id, group_id=group["group_id"],
+                  kind="group", label=group["label"], record_id=None, slot=999)
+        self._operations.append(op)
+        try:
+            self._validate()
+        except BaseException:
+            self._operations.pop()
+            raise
+        return deepcopy(op)
+
+    def review_factory_reset(self, *, ieee_addr, expected_generation, confirmation, at):
+        """Record an independently verified factory reset, never send one.
+
+        Caller must have stopped administrative dispatch and verified the exact
+        physical lock was erased. Pending operations are superseded, not
+        reclassified as successful or as having had no effect.
+        """
+        prior = self.registry.data
+        _require(ieee_addr == self.ieee_addr and type(expected_generation) is int
+                 and expected_generation == prior["generation"]
+                 and confirmation == "OWNER_VERIFIED_FACTORY_RESET" and _epoch(at),
+                 "explicit factory reset verification required")
+        prior_ops = deepcopy(self._operations)
+        pending = self.pending
+        op = dict(operation_id=uuid4().hex, action="factory_reset", state="owner_verified_reset",
+                  generation=expected_generation, new_generation=expected_generation + 1, reviewed_at=at,
+                  superseded_operation_id=pending["operation_id"] if pending else None)
+        try:
+            if pending:
+                self._active(pending["operation_id"])["state"] = "superseded_reset"
+            self.registry.mark_factory_reset()
+            self._operations.append(op)
+            self._validate()
+        except BaseException:
+            self.registry = GroupRegistry(self.ieee_addr, prior)
+            self._operations = prior_ops
+            raise
+        return deepcopy(op)
 
     def _validate_temporal(self, op, data, credentials, ids, profiles):
         _require(set(op) == {"operation_id", "action", "state", "generation", "kind",
@@ -387,6 +489,20 @@ class GroupRegistryState:
         _require(all(evidence[k] == op[k] for k in ("generation", "action", "group_id", "kind")),
                  "operation evidence mismatch")
         slot = evidence["slot"]
+        if op["action"] == "group_delete":
+            _require(type(slot) is int and slot == 999, "group deletion slot mismatch")
+            prior = self.registry.data
+            old_op = deepcopy(op)
+            try:
+                self.registry.retire_empty_group(op["profile_id"], owner_verified=True)
+                op["state"] = "confirmed"
+                self._validate()
+            except BaseException:
+                self.registry = GroupRegistry(self.ieee_addr, prior)
+                op.clear()
+                op.update(old_op)
+                raise
+            return deepcopy(op)
         physical_identity(MODEL, op["kind"], owner_id=op["group_id"], slot=slot)
         if op["action"] == "enroll":
             row = self.registry.record_confirmed(operation_id=op["operation_id"],
