@@ -1845,6 +1845,7 @@ test('explicit missing-mailbox review preserves predecessor continuity and never
     const g=await fixture(t),gm=g.ext.lc0001.managedCredentials;
     gm.store.path=m.store.path;g.entity.options.mfr7000_managed_credentials=true;
     await credentialV1(g,'credential.review',params,'e');
+    await assert.rejects(credentialV1(g,'credential.review',{...params,previous_operation_id:'f'.repeat(32)},'3'),/failed or uncertain/);
     const next={...params,expected_operation_id:second,previous_operation_id:first};
     await assert.rejects(credentialV1(g,'credential.review',{...next,previous_operation_id:null},'f'),/failed or uncertain/);
     await credentialV1(g,'credential.review',next,'1');
@@ -1852,4 +1853,27 @@ test('explicit missing-mailbox review preserves predecessor continuity and never
     await assert.rejects(credentialV1(g,'credential.review',params,'2'),/failed or uncertain/);
     assert.equal(gm.store.read().operation_id,second);
     assert.equal(f.adapter.frames.length+g.adapter.frames.length,0);
+});
+
+
+test('missing-mailbox recovery preserves existing confirmed PIN vault and rejects unresolved predecessor',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    f.entity.options.mfr7000_managed_credentials=true;
+    const now=Math.floor(Date.now()/1000),profile={category:null,reference:null,start:now-400,end:now-100,days:null,from:null,to:null};
+    const creation='a'.repeat(32),review='b'.repeat(32),pin='12345678';
+    const vault=[{creation_id:creation,kind:'dynamic',slot:null,profile,pin}];
+    const row={version:1,ieee_addr:ieeeAddr,generation:0,operation_id:creation,
+        action:'temporal_create',group_id:null,kind:'dynamic',slot:null,profile,pending_pin:null,
+        started_at:Date.now()-401000,state:'confirmed',vault};
+    m.store.write(row);
+    const params={generation:0,expected_operation_id:review,previous_operation_id:creation,
+        confirm:'OWNER_VERIFIED_NO_MAILBOX_EFFECT'};
+    await assert.rejects(credentialV1(f,'credential.review',params,'c'),/failed or uncertain/);
+    assert.deepEqual(m.store.read(),row);
+    m.store.write({...row,state:'acknowledged'});
+    await credentialV1(f,'credential.review',params,'d');
+    assert.deepEqual(m.store.read().vault,vault);
+    assert.equal(m.store.read().previous_operation_id,creation);
+    assert.equal(f.adapter.frames.length,0);
+    assert.ok(!JSON.stringify(f.pub).includes(pin));
 });

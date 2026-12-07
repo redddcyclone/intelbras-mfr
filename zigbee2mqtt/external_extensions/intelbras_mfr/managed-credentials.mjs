@@ -117,7 +117,8 @@ export class ManagedCredentials {
                 this.legacyStore.read().length||this.legacyTemporal())
                 fail('missing mailbox review unavailable');
             if(old?.operation_id===p.expected_operation_id){
-                if(old.generation!==p.generation||old.state!=='reviewed_no_effect')
+                if(old.generation!==p.generation||old.state!=='reviewed_no_effect'||
+                    (old.action==='review_absent'&&old.previous_operation_id!==p.previous_operation_id))
                     fail('matching mailbox requires its own review');
                 return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
             }
@@ -131,7 +132,7 @@ export class ManagedCredentials {
             this.store.write({version:1,ieee_addr:ieeeAddr,generation:p.generation,
                 operation_id:p.expected_operation_id,action:'review_absent',group_id:null,
                 kind:null,slot:null,started_at:Date.now()-WINDOW,state:'reviewed_no_effect',
-                vault:old?.vault??[]});
+                previous_operation_id:p.previous_operation_id,vault:old?.vault??[]});
             return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
         }
         if(['credential.result','credential.ack','credential.review','credential.review_expired'].includes(op)){
