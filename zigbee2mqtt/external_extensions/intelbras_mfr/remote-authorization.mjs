@@ -45,17 +45,17 @@ export class RemoteAuthorization {
 
     status(ieeeAddr){
         const row=this.store.read(),now=Math.floor(Date.now()/1000);
-        if(!row)return {state:'unregistered',expires_at:null,registration_operation_id:null};
+        if(!row)return {state:'unregistered',expires_at:null,registration_operation_id:null,control_operation_id:null};
         if(row.ieeeAddr!==ieeeAddr)fail('authorization belongs to another lock');
         const state=row.status==='confirmed'?(now<row.start?'review_required':now>=row.end?'expired':'registered'):row.status;
-        return {state,expires_at:row.end,registration_operation_id:row.operationId};
+        return {state,expires_at:row.end,registration_operation_id:row.operationId,control_operation_id:row.controlOperationId};
     }
 
     async execute(request,{ieeeAddr,networkAddress}){
         this.target(ieeeAddr,networkAddress);
         if(this.storageFault&&request.operation!=='authorization.inspect')fail('managed authorization storage requires review');
         if(this.busy())fail('managed authorization: wait until other operations are idle');
-        const operation=request.operation,registration=operation.startsWith('authorization.')&&operation!=='authorization.inspect'&&operation!=='authorization.adopt';
+        const operation=request.operation,registration=['authorization.register','authorization.renew','authorization.recover'].includes(operation);
         return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline:request.expires_at,scope:'lc0001',
             exclusive:true,requestId:request.operation_id},async lease=>{
             this.target(ieeeAddr,networkAddress);
@@ -67,14 +67,22 @@ export class RemoteAuthorization {
                 this.report(job,'status',this.status(ieeeAddr));
                 return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
             }
-            if(old?.operationId===request.operation_id)fail('registration operation already recorded; no retry');
+            if(old?.operationId===request.operation_id||old?.controlOperationId===request.operation_id)fail('operation already recorded; no retry');
             if(operation==='authorization.adopt'){
                 if(old)fail('managed authorization already exists');
                 const prior=this.legacyStore.read();
                 if(!prior||prior.ieeeAddr!==ieeeAddr||prior.status!=='confirmed'||prior.start>now||prior.end<=now)
                     fail('no unexpired confirmed legacy authorization');
-                this.store.write({...prior,version:2,operationId:request.operation_id,updatedAt:now});
+                this.store.write({...prior,version:2,operationId:request.operation_id,controlOperationId:null,updatedAt:now});
                 this.report(job,'legacy_authorization_adopted',this.status(ieeeAddr));
+                return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
+            }
+            if(operation==='authorization.resume'){
+                if(!old||old.status!=='control_pending'||old.controlOperationId!==request.parameters.expected_operation_id||
+                    now-old.updatedAt<45||old.start>now||old.end<=now)
+                    fail('resume requires matching uncertain control, owner review and unexpired authorization');
+                this.store.write({...old,status:'confirmed',updatedAt:now});
+                this.report(job,'owner_reviewed_control_no_tx',this.status(ieeeAddr));
                 return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
             }
             let record=old,value=null;
@@ -93,16 +101,17 @@ export class RemoteAuthorization {
                 }else fail('unsupported authorization operation');
                 const code=operation==='authorization.renew'?old.code:String(randomInt(10000000,100000000));
                 record={version:2,model:'LC0001',ieeeAddr,code,start:now,end:now+MFR7000_AUTH_TRIAL_SECONDS,
-                    operationId:request.operation_id,updatedAt:now,status:'pending'};
+                    operationId:request.operation_id,controlOperationId:null,updatedAt:now,status:'pending'};
             }else{
                 if(!['remote.lock','remote.unlock'].includes(operation)||!old||old.status!=='confirmed'||old.start>now||old.end<=now)
                     fail('remote control requires unexpired confirmed managed authorization');
                 value=operation==='remote.unlock'?1:0;
+                record={...old,status:'control_pending',controlOperationId:request.operation_id,updatedAt:now};
             }
             job.transactionId=this.ports.transport().nextTransactionId();
             job.registrationId=record.operationId;
             job.end=record.end;
-            if(registration)this.store.write(record); // durable before any possible RF submission
+            this.store.write(record); // durable before any possible RF submission, including control
             this.attempt=job;
             this.report(job,'submitting',{expires_at:record.end});
             try{
@@ -114,7 +123,7 @@ export class RemoteAuthorization {
                 this.finish(job);
                 return {transportAccepted:true,applicationConfirmed:false};
             }catch{
-                this.report(job,'submission_uncertain',{registration_state:registration?'pending':'unchanged'});
+                this.report(job,'submission_uncertain',{registration_state:registration?'pending':'control_pending'});
                 fail('managed authorization submission failed or uncertain; no retry');
             }
         });
@@ -163,15 +172,16 @@ export class RemoteAuthorization {
                 if(row.status!=='pending')fail('registration is not pending');
                 this.store.write({...row,status:job.reply===0?'confirmed':'review_required',updatedAt:Math.floor(Date.now()/1000)});
                 this.report(job,job.reply===0?'registration_confirmed':'registration_requires_review',this.status(job.ieeeAddr));
-            }else if(job.reply!==0){
-                this.store.write({...row,status:'review_required',updatedAt:Math.floor(Date.now()/1000)});
-                this.report(job,'remote_refused_requires_review',this.status(job.ieeeAddr));
             }else{
-                this.report(job,'remote_application_accepted',{physical_confirmed:false});
+                if(row.status!=='control_pending'||row.controlOperationId!==job.operationId)
+                    fail('control evidence does not match pending record');
+                this.store.write({...row,status:job.reply===0?'confirmed':'review_required',updatedAt:Math.floor(Date.now()/1000)});
+                if(job.reply!==0)this.report(job,'remote_refused_requires_review',this.status(job.ieeeAddr));
+                else this.report(job,'remote_application_accepted',{physical_confirmed:false});
             }
         }catch{
             // Block subsequent managed writes in this process if evidence
-            // could not be persisted; pending records remain fail-closed on restart.
+            // could not be persisted; durable pending state also blocks restart.
             this.storageFault=true;
             this.report(job,'storage_requires_review');
         }
@@ -181,6 +191,6 @@ export class RemoteAuthorization {
         const job=this.attempt;
         if(!job||job.finished||job.timeoutReported||Date.now()<job.at||Date.now()-job.at<REPLY_NOTICE_MS)return;
         job.timeoutReported=true;
-        this.report(job,'confirmation_incomplete',{registration_state:job.registration?'pending':'unchanged',no_retry:true});
+        this.report(job,'confirmation_incomplete',{registration_state:job.registration?'pending':'control_pending',no_retry:true});
     }
 }

@@ -33,6 +33,9 @@ export function parseOperationRequest(value,now=Date.now()){
         if(['authorization.inspect','authorization.renew','remote.lock','remote.unlock'].includes(r.operation)&&keys(p,''))parameters={};
         else if(r.operation==='authorization.register'&&keys(p,'confirm')&&p.confirm==='OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION')parameters={confirm:p.confirm};
         else if(r.operation==='authorization.adopt'&&keys(p,'confirm')&&p.confirm==='OWNER_VERIFIED_LEGACY_AUTHORIZATION')parameters={confirm:p.confirm};
+        else if(r.operation==='authorization.resume'&&keys(p,'confirm,expected_operation_id')&&
+            p.confirm==='OWNER_VERIFIED_CONTROL_IDLE'&&typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id))
+            parameters={confirm:p.confirm,expected_operation_id:p.expected_operation_id};
         else if(r.operation==='authorization.recover'&&keys(p,'confirm,expected_operation_id')&&
             p.confirm==='OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION'&&typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id))
             parameters={confirm:p.confirm,expected_operation_id:p.expected_operation_id};
@@ -80,7 +83,7 @@ export class OperationGateway {
             const service=p.activeOperations();
             if(!service?.executeOperation)fail('v1 operation unavailable');
             const receipt=await service.executeOperation(request,{ieeeAddr,networkAddress});
-            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt'].includes(request.operation)){
+            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt','authorization.resume'].includes(request.operation)){
                 row.submission='not_sent';row.finished=true;
                 this.#publish(row,'submission',row.submission,null,'local_operation_completed');
                 return receipt;

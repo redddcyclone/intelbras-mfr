@@ -1428,3 +1428,26 @@ test('explicit adoption of confirmed legacy record is local only and blocks lega
     assert.equal(f.adapter.frames.length,0);
     assert.ok(!JSON.stringify(f.pub).includes('12345678'));
 });
+
+test('uncertain managed control survives restart and explicit local review does not resend',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedAuthorization,now=Math.floor(Date.now()/1000);
+    m.store.write({version:2,model:'LC0001',ieeeAddr,code:'12345678',start:now-60,end:now+1740,
+        operationId:'a'.repeat(32),controlOperationId:null,updatedAt:now-60,status:'confirmed'});
+    f.entity.options.mfr7000_managed_remote=true;
+    await managedRequest(f,'remote.lock',{},'b');
+    assert.equal(m.store.read().status,'control_pending');
+    const g=await fixture(t),gm=g.ext.lc0001.managedAuthorization;
+    gm.store.path=m.store.path;g.entity.options.mfr7000_managed_remote=true;
+    await assert.rejects(managedRequest(g,'remote.unlock',{},'c'),/failed or uncertain/);
+    const consent={confirm:'OWNER_VERIFIED_CONTROL_IDLE',expected_operation_id:'b'.repeat(32)};
+    await assert.rejects(managedRequest(g,'authorization.resume',consent,'d'),/failed or uncertain/);
+    const pending=gm.store.read();gm.store.write({...pending,updatedAt:pending.updatedAt-60});
+    await assert.rejects(managedRequest(g,'authorization.resume',{...consent,expected_operation_id:'f'.repeat(32)},'e'),/failed or uncertain/);
+    await managedRequest(g,'authorization.resume',consent,'f');
+    assert.equal(gm.store.read().status,'confirmed');assert.equal(g.adapter.frames.length,0);
+    await assert.rejects(managedRequest(g,'remote.lock',{},'b'),/failed or uncertain/);
+    await managedRequest(g,'remote.lock',{},'1');
+    managedAck(g);g.rx('5105000731000003000001');
+    assert.equal(gm.store.read().status,'confirmed');assert.equal(gm.store.read().controlOperationId,'1'.repeat(32));
+    assert.equal(g.adapter.frames.length,1);
+});

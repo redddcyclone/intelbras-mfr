@@ -290,13 +290,15 @@ class AuthorizationTrialStore extends PrivateAuthorizationRecordStore {
 
 const REMOTE_AUTHORIZATION_FILE=fileURLToPath(new URL('../../intelbras_mfr_remote_authorization.json',import.meta.url));
 function validRemoteAuthorizationRecord(row){
-    return !!row&&Object.keys(row).sort().join(',')==='code,end,ieeeAddr,model,operationId,start,status,updatedAt,version'&&
+    return !!row&&Object.keys(row).sort().join(',')==='code,controlOperationId,end,ieeeAddr,model,operationId,start,status,updatedAt,version'&&
         row.version===2&&row.model==='LC0001'&&typeof row.ieeeAddr==='string'&&normalizedIeee(row.ieeeAddr)===row.ieeeAddr&&
         typeof row.code==='string'&&/^[0-9]{8}$/.test(row.code)&&
         Number.isInteger(row.start)&&Number.isInteger(row.end)&&row.start>=1577836800&&row.end<=4102444800&&row.end-row.start===1800&&
         typeof row.operationId==='string'&&/^[a-f0-9]{32}$/.test(row.operationId)&&
         Number.isInteger(row.updatedAt)&&row.updatedAt>=1577836800&&row.updatedAt<=4102444800&&
-        ['pending','confirmed','review_required'].includes(row.status);
+        (row.controlOperationId===null||(typeof row.controlOperationId==='string'&&/^[a-f0-9]{32}$/.test(row.controlOperationId)))&&
+        ['pending','confirmed','control_pending','review_required'].includes(row.status)&&
+        (row.status!=='control_pending'||row.controlOperationId!==null);
 }
 class RemoteAuthorizationStore extends PrivateAuthorizationRecordStore {
     constructor(path=REMOTE_AUTHORIZATION_FILE){super(path,validRemoteAuthorizationRecord);}

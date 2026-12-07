@@ -40,6 +40,10 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
             pass
         elif operation == "authorization.adopt" and parameters == {"confirm": "OWNER_VERIFIED_LEGACY_AUTHORIZATION"}:
             pass
+        elif (operation == "authorization.resume" and set(parameters) == {"confirm", "expected_operation_id"}
+              and parameters["confirm"] == "OWNER_VERIFIED_CONTROL_IDLE"
+              and isinstance(parameters["expected_operation_id"], str) and _ID.fullmatch(parameters["expected_operation_id"])):
+            pass
         elif (operation == "authorization.recover" and set(parameters) == {"confirm", "expected_operation_id"}
               and parameters["confirm"] == "OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"
               and isinstance(parameters["expected_operation_id"], str) and _ID.fullmatch(parameters["expected_operation_id"])):
@@ -70,7 +74,7 @@ def matches_result(result, request):
             and all(result[k] == request[k] for k in ("operation_id", "operation", "target"))
             and result["stage"] in ("submission", "delivery")
             and result["submission"] in ("accepted", "unknown", "not_sent")
-            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt") and result["stage"] == "submission" and result["delivery"] is None))
+            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume") and result["stage"] == "submission" and result["delivery"] is None))
             and result["delivery"] in (None, "confirmed", "expired", "failed")
             and (result["stage"] != "delivery" or result["delivery"] is not None)
             and result["application_confirmed"] is False and result["physical_confirmed"] is False)
