@@ -1,4 +1,6 @@
 """Cross-language OAEP roundtrip; synthetic credentials, no HA or RF."""
+import asyncio
+import base64
 import json
 from pathlib import Path
 import subprocess
@@ -82,6 +84,127 @@ process.stdout.write(JSON.stringify(sealPin(JSON.parse(readFileSync(0,'utf8')),'
         payload["expires_at"]=c.request["expires_at"]
         with self.assertRaises(ValueError):
             self.consume(c,payload)
+
+class RuntimeRevealTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from intelbras_mfr.managed_runtime import ManagedCredentialRuntime
+        from intelbras_mfr.router import MFRDeviceRouter
+        fixture = RevealTests()
+        fixture.setUp()
+        self.p, self.record_id = fixture.p, fixture.record_id
+        self.p.model_id, self.p.ieee_addr = "LC0001", IEEE
+        self.p.committed["operations"][0]["mailbox_reconciled"] = True
+        self.key = rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        self.public = base64.b64encode(self.key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+        self.callbacks, self.sent = {}, []
+        self.published = asyncio.Event()
+        self.admin = True
+        async def get_user(uid):
+            return SimpleNamespace(is_active=True, is_admin=uid=="admin" and self.admin)
+        self.hass = SimpleNamespace(is_running=True, data={},
+            auth=SimpleNamespace(async_get_user=get_user),
+            async_add_executor_job=lambda fn,*a: asyncio.to_thread(fn,*a),
+            async_create_task=lambda coro,name: asyncio.create_task(coro,name=name))
+        async def subscribe(topic,handler,*,qos):
+            self.callbacks[topic]=handler
+            return lambda: self.callbacks.pop(topic,None)
+        async def publish(topic,raw,*,qos,retain):
+            self.sent.append(json.loads(json.loads(raw)["mfr_operation_v1"]))
+            self.published.set()
+        router=MFRDeviceRouter("lab/z2m",IEEE,"LC0001",managed_model=True)
+        self.runtime=ManagedCredentialRuntime(self.hass,self.p,router,subscribe=subscribe,
+            publish=publish,allow_transmit=lambda:True,now_ms=lambda:NOW)
+        await self.runtime.start()
+        self.addAsyncCleanup(self.runtime.close)
+        self.runtime.broker_state(True)
+        router.update(json.dumps([dict(model_id="LC0001",ieee_address=IEEE,friendly_name="lock")]))
+        router.update_bridge_state("online")
+        from intelbras_mfr.const import DOMAIN
+        self.hass.data[DOMAIN]={"managed_runtime":self.runtime}
+
+    def sealed(self):
+        request=self.sent[-1]
+        return RevealTests().seal(SimpleNamespace(request=request))
+
+    async def receive(self,payload,retain=False):
+        topic=self.runtime.topic("pin_sealed_v1")
+        await self.callbacks[topic](SimpleNamespace(topic=topic,payload=json.dumps(payload),retain=retain))
+
+    def open_browser(self,result):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        label=json.dumps(["intelbras_mfr.browser_pin.v1",self.record_id,result["request_id"]],
+                         separators=(",",":")).encode()
+        return self.key.decrypt(base64.b64decode(result["ciphertext"]),padding.OAEP(
+            mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=label)).decode()
+
+    async def test_private_runtime_encrypted_reply_and_single_use(self):
+        with self.assertRaises(ValueError):
+            await self.runtime.reveal_pin_for_browser("viewer",self.record_id,self.public)
+        self.assertEqual(self.sent,[])
+        task=asyncio.create_task(self.runtime.reveal_pin_for_browser("admin",self.record_id,self.public))
+        await asyncio.wait_for(self.published.wait(),2)
+        payload=await asyncio.to_thread(self.sealed)
+        await self.receive(payload,True)
+        await self.receive(payload | {"operation_id":"f"*32})
+        self.assertFalse(task.done())
+        with self.assertRaises(ValueError):
+            await self.runtime.reveal_pin_for_browser("admin",self.record_id,self.public)
+        await self.receive(payload)
+        result=await task
+        self.assertEqual(self.open_browser(result),"12345678")
+        self.assertNotIn("pin",result)
+        self.assertNotIn("12345678",json.dumps(result))
+        self.assertIsNone(self.runtime._pin_job)
+        await self.receive(payload)
+        self.assertIsNone(self.runtime._pin_job)
+
+    async def test_route_change_discards_private_challenge(self):
+        task=asyncio.create_task(self.runtime.reveal_pin_for_browser("admin",self.record_id,self.public))
+        await asyncio.wait_for(self.published.wait(),2)
+        challenge=self.runtime._pin_job["challenge"]
+        self.runtime.broker_state(False)
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertIsNone(self.runtime._pin_job)
+        with self.assertRaises(ValueError):
+            _=challenge.request
+
+    async def test_websocket_disconnect_and_authorization(self):
+        from intelbras_mfr.managed_pin_websocket import start_private_request
+        results, errors=[],[]
+        conn=SimpleNamespace(user=SimpleNamespace(id="admin",is_active=True,is_admin=True),
+            subscriptions={},send_result=lambda mid,res:results.append((mid,res)),
+            send_error=lambda *a:errors.append(a))
+        msg=dict(id=1,record_id=self.record_id,public_key=self.public)
+        start_private_request(self.hass,conn,msg)
+        await asyncio.wait_for(self.published.wait(),2)
+        challenge=self.runtime._pin_job["challenge"]
+        conn.subscriptions[1]()
+        for _ in range(10):
+            if self.runtime._pin_job is None:
+                break
+            await asyncio.sleep(0)
+        self.assertIsNone(self.runtime._pin_job)
+        self.assertEqual(results,[])
+        with self.assertRaises(ValueError):
+            _=challenge.request
+        self.published.clear()
+        start_private_request(self.hass,conn,msg | {"id":2})
+        await asyncio.wait_for(self.published.wait(),2)
+        payload=await asyncio.to_thread(self.sealed)
+        self.admin=False
+        await self.receive(payload)
+        for _ in range(10):
+            if 2 not in conn.subscriptions:
+                break
+            await asyncio.sleep(0)
+        self.assertEqual(results,[])
+        self.assertTrue(errors)
+        self.assertIsNone(self.runtime._pin_job)
 
 if __name__=="__main__":
     unittest.main()

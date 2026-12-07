@@ -24,6 +24,7 @@ _EVIDENCE = "credential_evidence_v1"
 _RESET_EVIDENCE = "registry_reset_evidence_v1"
 _RESULT = "operation_result_v1"
 _PROGRESS = "credential_progress_v1"
+_PIN_SEALED = "pin_sealed_v1"
 _LOCAL_ACTION = {"confirmed": "credential.ack", "reviewed_no_effect": "credential.review",
                  "reviewed_inactive": "credential.review_expired"}
 
@@ -60,6 +61,7 @@ class ManagedCredentialRuntime:
         self._started_at = self._now() // 1000
         self._local_requests = {}
         self._enrollment = None
+        self._pin_job = None
         self._unsubs = []
         self._started = False
         self._closed = False
@@ -78,6 +80,7 @@ class ManagedCredentialRuntime:
                 (self.topic(_RESET_EVIDENCE), self._reset_evidence),
                 (self.topic(_RESULT), self._operation_result),
                 (self.topic(_PROGRESS), self._enrollment_progress),
+                (self.topic(_PIN_SEALED), self._pin_response),
             ):
                 self._unsubs.append(await self._subscribe(channel, handler, qos=1))
             self._started = True
@@ -93,6 +96,7 @@ class ManagedCredentialRuntime:
         self._unsubs.clear()
         self._local_requests.clear()
         self._enrollment = None
+        self._drop_pin_job()
         # Drain any mutation already in progress before the entry can reload.
         async with self._lock:
             pass
@@ -100,14 +104,17 @@ class ManagedCredentialRuntime:
     async def _inventory(self, msg):
         if not self._closed and msg.topic == self.router.bridge_devices_topic:
             self.router.update(msg.payload)
+            self._invalidate_pin_route()
 
     async def _bridge_state(self, msg):
         if not self._closed and msg.topic == self.router.bridge_state_topic:
             self.router.update_bridge_state(msg.payload)
+            self._invalidate_pin_route()
 
     def broker_state(self, connected):
         if not self._closed:
             self.router.update_broker_state(connected)
+            self._invalidate_pin_route()
 
     def _ticket(self, *, transmit):
         if (not self._started or self._closed or self.persistence.fault
@@ -137,6 +144,88 @@ class ManagedCredentialRuntime:
             ticket["topic"], json.dumps(mqtt_payload(request), separators=(",", ":")),
             qos=1, retain=False), timeout=3)
 
+    def _drop_pin_job(self):
+        job = self._pin_job
+        self._pin_job = None
+        if job:
+            job["challenge"].close()
+            if not job["reply"].done():
+                job["reply"].cancel()
+
+    def _invalidate_pin_route(self):
+        if self._pin_job:
+            try:
+                valid = self._ticket(transmit=True) == self._pin_job["ticket"]
+            except ValueError:
+                valid = False
+            if not valid:
+                self._drop_pin_job()
+
+    async def _pin_response(self, msg):
+        # Store only ciphertext. Decrypt in the original private request task,
+        # after rechecking its principal and registry; never in an MQTT event.
+        try:
+            job = self._pin_job
+            if not job or job["reply"].done() or self._ticket(transmit=True) != job["ticket"]:
+                return
+            parsed = self._decode(msg, _PIN_SEALED)
+            req = job["challenge"].request
+            if (set(parsed) != {"version", "operation_id", "target", "expires_at", "ciphertext"}
+                    or type(parsed["version"]) is not int or parsed["version"] != 1
+                    or any(parsed[k] != req[k] for k in ("operation_id", "target", "expires_at"))
+                    or self._now() >= req["expires_at"]):
+                return
+            job["reply"].set_result(parsed)
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return
+
+    async def reveal_pin_for_browser(self, user_id, record_id, public_key):
+        """One private websocket challenge; never return a plaintext PIN."""
+        from functools import partial
+        from .pin_reveal import PendingPinReveal, browser_public_key, seal_for_browser
+
+        job = None
+        challenge = None
+        try:
+            async with asyncio.timeout(10):
+                async with self._lock:
+                    await self._admin(user_id)
+                    ticket = self._ticket(transmit=True)
+                    self._require_idle_mailbox()
+                    if self._pin_job is not None:
+                        raise ValueError("Another PIN request is active")
+                    key = browser_public_key(public_key)
+                    # RSA generation is blocking; use the HA executor.
+                    challenge = await self.hass.async_add_executor_job(partial(
+                        PendingPinReveal, self.persistence, record_id,
+                        principal_id=user_id, authorized_admin=True, now_ms=self._now()))
+                    await self._admin(user_id)
+                    if self._ticket(transmit=True) != ticket:
+                        raise ValueError("MQTT route changed")
+                    request = challenge.request
+                    job = {"challenge": challenge, "ticket": ticket,
+                           "reply": asyncio.get_running_loop().create_future()}
+                    self._pin_job = job
+                    await self._send(request, ticket)
+                payload = await job["reply"]
+                async with self._lock:
+                    await self._admin(user_id)
+                    if self._pin_job is not job or self._ticket(transmit=True) != ticket:
+                        raise ValueError("PIN request invalidated")
+                    self._require_idle_mailbox()
+                    pin = challenge.consume(self.persistence, payload, principal_id=user_id,
+                        authorized_admin=True, trusted_live_message=True, now_ms=self._now())
+                    try:
+                        return seal_for_browser(key, pin, record_id=record_id,
+                                                request_id=request["operation_id"])
+                    finally:
+                        del pin
+        finally:
+            if job is not None and self._pin_job is job:
+                self._drop_pin_job()
+            if challenge is not None:
+                challenge.close()
+
     async def reserve_and_send(self, user_id, method, *args, owner_confirmed=False, **kwargs):
         """Only a new durable reservation can originate a radio operation.
 
@@ -149,6 +238,7 @@ class ManagedCredentialRuntime:
             await self._admin(user_id)
             ticket = self._ticket(transmit=True)
             self._require_idle_mailbox()
+            self._drop_pin_job()
             op = await self.persistence.mutate_group(method, *args, **kwargs)
             request = reserved_request(self.persistence, op["operation_id"], now_ms=self._now())
             await self.persistence.mutate_group("mark_uncertain", op["operation_id"],
@@ -414,6 +504,8 @@ async def async_setup_managed_entry(hass, entry, cfg):
         hass.data[DOMAIN] = ctx
         from .managed_services import register_managed_services
         ctx["remove_managed_services"] = register_managed_services(hass, runtime)
+        from .managed_pin_websocket import register_pin_websocket
+        register_pin_websocket(hass)
         entry.async_on_unload(remove_broker)
         async def reload_entry(hass, entry):
             await hass.config_entries.async_reload(entry.entry_id)

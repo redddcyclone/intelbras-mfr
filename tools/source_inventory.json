@@ -59,6 +59,7 @@
   "custom_components/intelbras_mfr/local-forms.js",
   "custom_components/intelbras_mfr/lock.py",
   "custom_components/intelbras_mfr/managed_enrollment.py",
+  "custom_components/intelbras_mfr/managed_pin_websocket.py",
   "custom_components/intelbras_mfr/managed_runtime.py",
   "custom_components/intelbras_mfr/managed_services.py",
   "custom_components/intelbras_mfr/manifest.json",

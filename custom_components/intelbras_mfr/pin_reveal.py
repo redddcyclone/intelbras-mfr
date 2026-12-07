@@ -102,3 +102,31 @@ class PendingPinReveal:
             return clear
         except Exception:
             raise ValueError("invalid sealed PIN response") from None
+
+
+def browser_public_key(encoded):
+    """Only canonical RSA-2048 SPKI with exponent 65537, no private key."""
+    if not isinstance(encoded, str) or not re.fullmatch(r"[A-Za-z0-9+/]{392}", encoded):
+        raise ValueError("Invalid browser public key")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        key = serialization.load_der_public_key(raw)
+        if (not isinstance(key, rsa.RSAPublicKey) or key.key_size != 2048
+                or key.public_numbers().e != 65537
+                or key.public_bytes(serialization.Encoding.DER,
+                                    serialization.PublicFormat.SubjectPublicKeyInfo) != raw
+                or base64.b64encode(raw).decode("ascii") != encoded):
+            raise ValueError()
+        return key
+    except Exception:
+        raise ValueError("Invalid browser public key") from None
+
+
+def seal_for_browser(key, pin, *, record_id, request_id):
+    """Keep PINs out of even HA websocket debug logs."""
+    label = json.dumps(["intelbras_mfr.browser_pin.v1", record_id, request_id],
+                       separators=(",", ":")).encode("ascii")
+    ciphertext = key.encrypt(pin.encode("ascii"), padding.OAEP(
+        mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=label))
+    return {"version": 1, "record_id": record_id, "request_id": request_id,
+            "ciphertext": base64.b64encode(ciphertext).decode("ascii")}
