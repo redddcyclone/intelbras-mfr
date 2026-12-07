@@ -1136,6 +1136,7 @@ test('temporary trial: captured OTP/create/delete and scheduled edit envelopes, 
     assert.equal(raw.subarray(1,14).toString('hex'),'04001f1800001b200400010000');
     assert.equal(raw.subarray(22,29).toString('hex'),'027f0000173b00');
     confirm('5305000b1800000720040001000101');
+    await assert.rejects(send('FORGET_INACTIVE',{category:32,reference:4,confirm:'OWNER_VERIFIED_INACTIVE_TEST_PIN'}),/permanent inactivity/);
     await send('EDIT',{category:32,reference:4,duration:900,days:127,from:0,to:1439});
     raw=f.adapter.frames.at(-1)[4];assert.equal(raw.subarray(1,14).toString('hex'),'04001f1a00001b200400010001');
     assert.equal(raw.subarray(29).toString('ascii'),row.pin);
@@ -1162,4 +1163,21 @@ test('temporary timeout preserves pending record and refuses an automatic or sec
     assert.equal(f.ext.mfr7000TemporaryStore.read().status,'pending_create');
     await assert.rejects(f.packet('mfr7000TemporaryTrial',args),/empty trial store/);
     assert.equal(f.adapter.frames.length,2);
+});
+
+test('requested clock defers during a temporary PIN write and never transmits a second administrative action',async t=>{
+    const f=await fixture(t);
+    f.entity.options.mfr7000_temporary_trial=true;f.entity.options.mfr7000_auto_clock_trial=true;f.entity.options.mfr7000_clock_trial=true;
+    await f.packet('mfr7000ClockTrial',{ieeeAddr,networkAddress,timeZone:'America/Sao_Paulo'});
+    f.ext.mfr7000ClockAttempt.at-=46000;
+    await f.packet('mfr7000TemporaryTrial',{ieeeAddr,networkAddress,action:'CREATE',category:0,reference:4,confirm:'OWNER_VERIFIED_UNUSED_REFERENCE'});
+    f.rx('57240000');
+    await f.ext.pumpMfr7000ClockRequest();
+    assert.equal(f.adapter.frames.length,2);
+    assert.ok(f.ext.mfr7000ClockRequest);
+    f.ext.mfr7000TemporaryAttempt.at-=11000;
+    await f.ext.pumpMfr7000ClockRequest();
+    assert.equal(f.adapter.frames.length,3);
+    assert.equal(f.adapter.frames[2][4][1],0x24);
+    assert.equal(f.ext.mfr7000TemporaryStore.read().status,'pending_create');
 });

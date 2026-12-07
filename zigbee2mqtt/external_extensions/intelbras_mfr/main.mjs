@@ -829,7 +829,7 @@ export default class IntelbrasMFRAPS {
         }
         // Never interrupt an active enrollment or a just-submitted operation.
         if(this.mfr7000VolumeInFlight||this.mfr7000CredentialSession||
-            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000ClockAttempt,this.mfr7000CredentialAttempt]
+            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000ClockAttempt,this.mfr7000CredentialAttempt,this.mfr7000TemporaryAttempt]
             .some(v=>v&&(now<v.at||now-v.at<10000)))return;
         this.mfr7000VolumeInFlight=true;
         try{
@@ -1158,7 +1158,8 @@ export default class IntelbrasMFRAPS {
                 }else{
                     if(!old||old.reference!==reference||old.category!==category)fail('matching test record required');
                     if(action==='FORGET_INACTIVE'){
-                        if(confirm!=='OWNER_VERIFIED_INACTIVE_TEST_PIN')fail('physical inactivity confirmation required');
+                        if(confirm!=='OWNER_VERIFIED_INACTIVE_TEST_PIN'||((old.category===32||old.status!=='confirmed')&&now<old.end+60))
+                            fail('physical inactivity confirmation and permanent inactivity required; use DELETE for a scheduled PIN before expiry');
                         this.mfr7000TemporaryStore.write(null);
                         this.mfr7000TemporaryReport({ieeeAddr,action,reference:category*256+reference,transactionId:null},'owner_verified_inactive_no_tx');
                         return {transportAccepted:true,applicationConfirmed:false};
