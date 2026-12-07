@@ -91,6 +91,7 @@
   "custom_components/intelbras_mfr/switch.py",
   "custom_components/intelbras_mfr/telemetry.py",
   "custom_components/intelbras_mfr/templates/dashboard.yaml",
+  "custom_components/intelbras_mfr/temporal_profile.py",
   "custom_components/intelbras_mfr/temporary-card-app.js",
   "custom_components/intelbras_mfr/temporary_recovery.py",
   "custom_components/intelbras_mfr/temporary_reference_lifecycle.py",

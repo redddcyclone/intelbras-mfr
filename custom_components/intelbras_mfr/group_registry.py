@@ -150,6 +150,20 @@ class GroupRegistry:
             raise ValueError("unknown current credential")
         return row
 
+    def edit_temporal_validity(self, record_id, *, start, end):
+        """Change scheduled validity after independently correlated edit evidence."""
+        row = self._credential(record_id)
+        if row["kind"] != "temporary" or row["category"] != 32 or start != row["start"] or not _epoch(end) or end <= start:
+            raise ValueError("invalid temporal edit")
+        old = row["end"]
+        row["end"] = end
+        try:
+            self._validate(self._data["ieee_addr"])
+        except BaseException:
+            row["end"] = old
+            raise
+        return deepcopy(row)
+
     def retire_confirmed(self, record_id, *, owner_verified):
         if owner_verified is not True:
             raise ValueError("confirmed removal required")

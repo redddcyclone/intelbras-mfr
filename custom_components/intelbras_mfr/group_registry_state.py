@@ -1,19 +1,20 @@
 """Durable model-bound group registry aggregate.
 
-The first durable operation slice covers permanent credential enrollment and
-deletion. It is not yet wired to HA services or MQTT. The caller must obtain
+Durable operations cover permanent enrollment/deletion and temporal credentials. It is not yet wired to HA services or MQTT. The caller must obtain
 independently correlated application evidence; transport delivery alone is
 not sufficient. Never dispatch from load or recovery.
 """
 from copy import deepcopy
 from uuid import uuid4
-import re
 
-from .group_registry import GroupRegistry, MODEL, PERMANENT, _label, _uuid
+from .group_registry import GroupRegistry, MODEL, PERMANENT, _label, _uuid, _epoch
+from .temporal_profile import validate_profile
 from .credential_identity import physical_identity
 
 ACTIVE = ("reserved", "uncertain")
 TERMINAL = ("confirmed", "reviewed_no_effect")
+TEMPORAL = ("temporary", "dynamic")
+TEMPORAL_ACTIONS = ("temporal_create", "temporal_edit", "temporal_delete", "temporal_inactive")
 
 
 def _require(condition, message):
@@ -53,7 +54,15 @@ class GroupRegistryState:
         credentials = {r["record_id"]: r for r in data["credentials"]}
         ids = set()
         active_count = 0
+        # Track the effective profile and original identity through immutable
+        # create/edit history, in journal order. No implicit migration of
+        # offline-only temporal rows into the durable aggregate.
+        profiles = {}
         for op in self._operations:
+            if type(op) is dict and op.get("action") in TEMPORAL_ACTIONS:
+                self._validate_temporal(op, data, credentials, ids, profiles)
+                active_count += op["state"] in ACTIVE
+                continue
             _require(type(op) is dict and set(op) == {
                 "operation_id", "action", "state", "generation", "profile_id",
                 "group_id", "kind", "label", "record_id", "slot"
@@ -95,6 +104,214 @@ class GroupRegistryState:
             elif op["state"] == "confirmed":
                 _require(record["state"] == "retired", "confirmed delete not retired")
         _require(active_count <= 1, "multiple active administrative operations")
+        for record in credentials.values():
+            if record["kind"] not in TEMPORAL:
+                continue
+            current = profiles.get(record["record_id"])
+            _require(current is not None and current["kind"] == record["kind"]
+                     and current["creation_id"] == record["operation_id"]
+                     and current["profile"]["start"] == record["start"]
+                     and current["profile"]["end"] == record["end"]
+                     and current["state"] == record["state"], "temporal journal/record mismatch")
+
+    def _validate_temporal(self, op, data, credentials, ids, profiles):
+        _require(set(op) == {"operation_id", "action", "state", "generation", "kind",
+                            "label", "record_id", "slot", "profile", "reviewed_at"},
+                 "invalid temporal operation fields")
+        action, state, kind = op["action"], op["state"], op["kind"]
+        _require(_uuid(op["operation_id"]) and op["operation_id"] not in ids
+                 and kind in TEMPORAL and state in ACTIVE + TERMINAL + ("reviewed_inactive",)
+                 and type(op["generation"]) is int and 0 <= op["generation"] <= data["generation"]
+                 and _label(op["label"]) == op["label"], "invalid temporal operation identity")
+        ids.add(op["operation_id"])
+        profile = validate_profile(kind, op["profile"])
+        reviewed = op["reviewed_at"]
+        _require((_epoch(reviewed) if state == "reviewed_inactive" else reviewed is None),
+                 "invalid temporal review timestamp")
+        if state in ACTIVE:
+            _require(op["generation"] == data["generation"], "stale temporal reservation")
+        if action == "temporal_create":
+            if state != "confirmed":
+                _require(op["record_id"] is None and op["slot"] is None
+                         and not any(r["operation_id"] == op["operation_id"] for r in credentials.values()),
+                         "unconfirmed temporal creation has a record")
+                if state == "reviewed_inactive":
+                    _require(reviewed >= profile["end"] + 60, "uncertain creation not safely expired")
+                if state in ACTIVE:
+                    _require(not any(r["kind"] == kind and r["state"] == "confirmed"
+                        and (kind == "dynamic" or (r["category"], r["reference"]) ==
+                             (profile["category"], profile["reference"])) for r in credentials.values()),
+                        "temporal identity already occupied")
+                    cap = self.registry.capacity(kind)
+                    _require(cap["limit"] is None or cap["used"] < cap["limit"], "local capacity reserved")
+                return
+            _require(_uuid(op["record_id"]) and op["record_id"] not in profiles,
+                     "duplicate temporal creation")
+        else:
+            _require(_uuid(op["record_id"]) and op["record_id"] in profiles,
+                     "missing temporal creation")
+        record = credentials.get(op["record_id"])
+        _require(record is not None and record["kind"] == kind
+                 and record["generation"] == op["generation"]
+                 and record["slot"] == op["slot"]
+                 and record["category"] == profile["category"]
+                 and record["reference"] == profile["reference"],
+                 "temporal credential identity mismatch")
+        physical_identity(MODEL, kind, slot=op["slot"], category=profile["category"],
+                          reference=profile["reference"])
+        if action == "temporal_create":
+            _require(record["operation_id"] == op["operation_id"], "temporal creation proof mismatch")
+            profiles[op["record_id"]] = {"kind": kind, "creation_id": op["operation_id"],
+                                          "profile": profile, "state": "confirmed"}
+            return
+        current = profiles[op["record_id"]]
+        old = current["profile"]
+        _require(current["state"] == "confirmed", "temporal credential already inactive")
+        if action == "temporal_edit":
+            _require(kind == "temporary" and profile["category"] == 32
+                     and old["start"] == profile["start"], "only scheduled validity may be edited")
+        else:
+            _require(profile == old, "temporal operation profile mismatch")
+            if action == "temporal_delete":
+                _require(kind == "temporary", "dynamic revocation unsupported")
+        if action == "temporal_inactive":
+            _require(state == "reviewed_inactive" and reviewed >= old["start"], "invalid local inactivity")
+            if kind == "temporary" and old["category"] == 0 and reviewed < old["end"]:
+                current["state"] = "consumed"
+            else:
+                _require(reviewed >= old["end"] + 60, "inactivity not safely expired")
+                current["state"] = "expired"
+        elif state == "confirmed":
+            if action == "temporal_edit":
+                current["profile"] = profile
+            else:
+                current["state"] = "retired"
+        elif state == "reviewed_inactive":
+            _require(reviewed >= max(old["end"], profile["end"]) + 60,
+                     "uncertain temporal outcome not safely expired")
+            current["state"] = "expired"
+        elif state in ACTIVE:
+            _require(record["state"] == "confirmed", "pending temporal operation lost reservation")
+
+    def _effective_profile(self, record_id):
+        for op in reversed(self._operations):
+            if (op.get("record_id") == record_id and op["action"] in ("temporal_create", "temporal_edit")
+                    and op["state"] == "confirmed"):
+                return deepcopy(op["profile"])
+        raise ValueError("no confirmed temporal profile")
+
+    def _new_temporal(self, action, kind, label, profile, record=None, reviewed_at=None):
+        self._idle()
+        profile = deepcopy(validate_profile(kind, profile))
+        op = dict(operation_id=uuid4().hex, action=action, state="reserved",
+                  generation=self.registry.data["generation"], kind=kind, label=_label(label),
+                  record_id=record["record_id"] if record else None,
+                  slot=record["slot"] if record else None, profile=profile, reviewed_at=reviewed_at)
+        if reviewed_at is not None:
+            op["state"] = "reviewed_inactive"
+        self._operations.append(op)
+        try:
+            self._validate()
+        except BaseException:
+            self._operations.pop()
+            raise
+        return deepcopy(op)
+
+    def reserve_temporal_create(self, kind, label, profile):
+        """Reserve exact non-secret wire profile; actual dispatch must honor it."""
+        return self._new_temporal("temporal_create", kind, label, profile)
+
+    def reserve_temporal_edit(self, record_id, profile, *, at):
+        row = self.registry._credential(record_id)
+        old = self._effective_profile(record_id)
+        validate_profile(row["kind"], profile)
+        _require(_epoch(at) and old["end"] > at and profile["end"] > at
+                 and row["kind"] == "temporary" and old["category"] == 32
+                 and all(old[k] == profile[k] for k in ("start", "category", "reference")),
+                 "invalid scheduled edit")
+        return self._new_temporal("temporal_edit", row["kind"], row["label"], profile, row)
+
+    def reserve_temporal_delete(self, record_id):
+        row = self.registry._credential(record_id)
+        _require(row["kind"] == "temporary", "dynamic revocation unsupported")
+        return self._new_temporal("temporal_delete", row["kind"], row["label"],
+                                  self._effective_profile(record_id), row)
+
+    def review_temporal_inactive(self, record_id, *, owner_verified, at):
+        """Local-only owner review. A clock deadline alone never releases a slot."""
+        self._idle()
+        row = self.registry._credential(record_id)
+        profile = self._effective_profile(record_id)
+        _require(owner_verified is True and _epoch(at) and at >= profile["start"]
+                 and ((row["kind"] == "temporary" and profile["category"] == 0 and at < profile["end"])
+                      or at >= profile["end"] + 60), "physical inactivity review required")
+        # Work on a candidate so a rejected mutation cannot leave changed state.
+        prior = self.registry.data
+        self.registry.mark_inactive(record_id, owner_verified=True, at=at)
+        try:
+            return self._new_temporal("temporal_inactive", row["kind"], row["label"], profile, row, reviewed_at=at)
+        except BaseException:
+            self.registry = GroupRegistry(self.ieee_addr, prior)
+            raise
+
+    def review_pending_temporal_inactive(self, operation_id, *, owner_verified, at):
+        """Close uncertain operation only after verified permanent inactivity.
+
+        A pending creation has no confirmed slot and never manufactures a
+        credential row. An uncertain edit waits for both possible end times.
+        """
+        op = self._active(operation_id)
+        _require(op["action"] in TEMPORAL_ACTIONS and owner_verified is True and _epoch(at),
+                 "explicit temporal review required")
+        latest_end = op["profile"]["end"]
+        if op["record_id"] is not None:
+            latest_end = max(latest_end, self._effective_profile(op["record_id"])["end"])
+        _require(at >= latest_end + 60, "wait for both possible validity windows")
+        prior, old_op = self.registry.data, deepcopy(op)
+        try:
+            if op["record_id"] is not None:
+                self.registry.mark_inactive(op["record_id"], owner_verified=True, at=at)
+            op["state"], op["reviewed_at"] = "reviewed_inactive", at
+            self._validate()
+        except BaseException:
+            self.registry = GroupRegistry(self.ieee_addr, prior)
+            op.clear()
+            op.update(old_op)
+            raise
+        return deepcopy(op)
+
+    def _confirm_temporal(self, evidence, op):
+        _require(set(evidence) == {"operation_id", "model_id", "ieee_addr", "generation", "action",
+                  "kind", "slot", "profile", "application_confirmed", "delivery"}
+                 and evidence["kind"] == op["kind"] and evidence["action"] == op["action"]
+                 and evidence["generation"] == op["generation"]
+                 and validate_profile(op["kind"], evidence["profile"]) == op["profile"],
+                 "temporal application evidence mismatch")
+        kind, profile, slot = op["kind"], op["profile"], evidence["slot"]
+        physical_identity(MODEL, kind, slot=slot, category=profile["category"], reference=profile["reference"])
+        if op["action"] != "temporal_create":
+            _require(slot == op["slot"] and type(slot) is type(op["slot"]), "temporal slot mismatch")
+        prior, old_op = self.registry.data, deepcopy(op)
+        try:
+            if op["action"] == "temporal_create":
+                row = self.registry.record_confirmed(operation_id=op["operation_id"], kind=kind,
+                      label=op["label"], slot=slot, category=profile["category"], reference=profile["reference"],
+                      start=profile["start"], end=profile["end"])
+                op["record_id"], op["slot"] = row["record_id"], slot
+            elif op["action"] == "temporal_edit":
+                self.registry.edit_temporal_validity(op["record_id"], start=profile["start"], end=profile["end"])
+            elif op["action"] == "temporal_delete":
+                self.registry.retire_confirmed(op["record_id"], owner_verified=True)
+            else:
+                raise ValueError("not a transmitted temporal operation")
+            op["state"] = "confirmed"
+            self._validate()
+        except BaseException:
+            self.registry = GroupRegistry(self.ieee_addr, prior)
+            op.clear()
+            op.update(old_op)
+            raise
+        return deepcopy(op)
 
     def _idle(self):
         _require(self.pending is None, "pending operation requires review")
@@ -135,7 +352,7 @@ class GroupRegistryState:
 
     def capacity(self, kind):
         result = self.registry.capacity(kind)
-        result["reserved"] = sum(o["state"] in ACTIVE and o["action"] == "enroll"
+        result["reserved"] = sum(o["state"] in ACTIVE and o["action"] in ("enroll", "temporal_create")
                                  and o["kind"] == kind for o in self._operations)
         return result
 
@@ -156,14 +373,17 @@ class GroupRegistryState:
         A future runtime adapter must authenticate the source and establish
         the correlation before invoking this method.
         """
-        _require(type(evidence) is dict and set(evidence) == {
-            "operation_id", "model_id", "ieee_addr", "generation", "action",
-            "group_id", "kind", "slot", "application_confirmed", "delivery"
-        } and evidence["model_id"] == MODEL and evidence["ieee_addr"] == self.ieee_addr
-            and evidence["application_confirmed"] is True and evidence["delivery"] == "confirmed"
-            and type(evidence["generation"]) is int and type(evidence["group_id"]) is int,
-            "application evidence required")
+        _require(type(evidence) is dict and evidence.get("model_id") == MODEL
+                 and evidence.get("ieee_addr") == self.ieee_addr
+                 and evidence.get("application_confirmed") is True and evidence.get("delivery") == "confirmed"
+                 and type(evidence.get("generation")) is int and _uuid(evidence.get("operation_id")),
+                 "application evidence required")
         op = self._active(evidence["operation_id"])
+        if op["action"] in TEMPORAL_ACTIONS:
+            return self._confirm_temporal(evidence, op)
+        _require(set(evidence) == {"operation_id", "model_id", "ieee_addr", "generation", "action",
+                   "group_id", "kind", "slot", "application_confirmed", "delivery"}
+                 and type(evidence["group_id"]) is int, "invalid permanent evidence")
         _require(all(evidence[k] == op[k] for k in ("generation", "action", "group_id", "kind")),
                  "operation evidence mismatch")
         slot = evidence["slot"]

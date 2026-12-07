@@ -167,6 +167,119 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await self.persistence().load()
         self.assertFalse(self.path.exists())
 
+    def temporal(self, category=32, reference=1, start=1796640000, duration=600):
+        return {"category": category, "reference": reference, "start": start, "end": start+duration,
+                "days": 127 if category==32 else 0, "from": 60 if category==32 else 0, "to": 120 if category==32 else 0}
+
+    def dynamic(self, start=1796640000):
+        return {"category":None,"reference":None,"start":start,"end":start+300,"days":None,"from":None,"to":None}
+
+    def temporal_proof(self, op, slot=1, **changes):
+        return dict(operation_id=op["operation_id"],model_id="LC0001",ieee_addr=IEEE,
+                    generation=op["generation"],action=op["action"],kind=op["kind"],slot=slot,
+                    profile=op["profile"],application_confirmed=True,delivery="confirmed") | changes
+
+    async def test_temporal_create_edit_delete(self):
+        p,g = await self.setup_group()
+        profile = self.temporal()
+        op = await p.mutate_group("reserve_temporal_create","temporary","Visita",profile)
+        q = self.persistence()
+        r = await q.load()
+        self.assertEqual(r.pending,op)
+        self.assertEqual(r.capacity("temporary")["reserved"],1)
+        with self.assertRaises(ValueError):
+            await q.mutate_group("reserve_enroll",g["profile_id"],"pin","PIN")
+        with self.assertRaises(ValueError):
+            await q.mutate_group("confirm",self.temporal_proof(op,profile=profile | {"reference":2}))
+        with self.assertRaises(ValueError):
+            await q.mutate_group("confirm",self.temporal_proof(op,delivery="expired"))
+        row = await q.mutate_group("confirm",self.temporal_proof(op))
+        record_id = row["record_id"]
+        updated = profile | {"end":profile["end"]+300,"days":31}
+        edit = await q.mutate_group("reserve_temporal_edit",record_id,updated,at=profile["start"]+5)
+        self.assertEqual(q.committed["registry"]["credentials"][0]["end"],profile["end"])
+        with self.assertRaises(ValueError):
+            await q.mutate_group("confirm",self.temporal_proof(edit,slot=2))
+        await q.mutate_group("confirm",self.temporal_proof(edit))
+        self.assertEqual(q.committed["registry"]["credentials"][0]["end"],updated["end"])
+        self.assertEqual(q.committed["operations"][0]["profile"],profile)
+        delete = await q.mutate_group("reserve_temporal_delete",record_id)
+        await q.mutate_group("mark_uncertain",delete["operation_id"])
+        r = await self.persistence().load()
+        self.assertEqual(r.capacity("temporary")["used"],1)
+        await q.mutate_group("confirm",self.temporal_proof(delete))
+        self.assertEqual(q.committed["registry"]["credentials"][0]["state"],"retired")
+        replacement = await q.mutate_group("reserve_temporal_create","temporary","Outro",profile)
+        new = await q.mutate_group("confirm",self.temporal_proof(replacement))
+        self.assertNotEqual(new["record_id"],record_id)
+        self.assertEqual((await self.persistence().load()).data,q.committed)
+
+    async def test_dynamic_and_otp_review(self):
+        p,_ = await self.setup_group()
+        profile = self.dynamic()
+        op = await p.mutate_group("reserve_temporal_create","dynamic","Visita",profile)
+        row = await p.mutate_group("confirm",self.temporal_proof(op,slot=None))
+        with self.assertRaises(ValueError):
+            await p.mutate_group("reserve_temporal_create","dynamic","Outro",profile)
+        with self.assertRaises(ValueError):
+            await p.mutate_group("reserve_temporal_delete",row["record_id"])
+        for at,verified in ((profile["end"]+59,True),(profile["end"]+60,False)):
+            with self.assertRaises(ValueError):
+                await p.mutate_group("review_temporal_inactive",row["record_id"],owner_verified=verified,at=at)
+        await p.mutate_group("review_temporal_inactive",row["record_id"],owner_verified=True,at=profile["end"]+60)
+        otp = self.temporal(category=0,duration=86400)
+        op = await p.mutate_group("reserve_temporal_create","temporary","Visita",otp)
+        row = await p.mutate_group("confirm",self.temporal_proof(op))
+        with self.assertRaises(ValueError):
+            await p.mutate_group("reserve_temporal_edit",row["record_id"],otp,at=otp["start"]+1)
+        await p.mutate_group("review_temporal_inactive",row["record_id"],owner_verified=True,at=otp["start"]+1)
+        self.assertEqual([r["state"] for r in p.committed["registry"]["credentials"]],["expired","consumed"])
+        self.assertEqual((await self.persistence().load()).data,p.committed)
+
+    async def test_uncertain_temporal_recovery(self):
+        p,_ = await self.setup_group()
+        profile = self.dynamic()
+        op = await p.mutate_group("reserve_temporal_create","dynamic","Visita",profile)
+        await p.mutate_group("mark_uncertain",op["operation_id"])
+        q = self.persistence()
+        await q.load()
+        with self.assertRaises(ValueError):
+            await q.mutate_group("review_pending_temporal_inactive",op["operation_id"],owner_verified=True,at=profile["end"])
+        await q.mutate_group("review_pending_temporal_inactive",op["operation_id"],owner_verified=True,at=profile["end"]+60)
+        self.assertEqual(q.committed["registry"]["credentials"],[])
+        profile = self.temporal()
+        op = await q.mutate_group("reserve_temporal_create","temporary","Visita",profile)
+        row = await q.mutate_group("confirm",self.temporal_proof(op))
+        updated = profile | {"end":profile["end"]+600}
+        edit = await q.mutate_group("reserve_temporal_edit",row["record_id"],updated,at=profile["start"]+1)
+        await q.mutate_group("mark_uncertain",edit["operation_id"])
+        with self.assertRaises(ValueError):
+            await q.mutate_group("review_pending_temporal_inactive",edit["operation_id"],owner_verified=True,at=profile["end"]+60)
+        await q.mutate_group("review_pending_temporal_inactive",edit["operation_id"],owner_verified=True,at=updated["end"]+60)
+        self.assertEqual(q.committed["registry"]["credentials"][0]["state"],"expired")
+        self.assertEqual((await self.persistence().load()).data,q.committed)
+
+    async def test_temporal_validation_and_storage_failure(self):
+        p,_ = await self.setup_group()
+        profile = self.temporal()
+        for invalid in (profile | {"pin":"123456"},profile | {"days":True},
+                        profile | {"end":profile["start"]+599},profile | {"from":120}):
+            with self.assertRaises(ValueError):
+                await p.mutate_group("reserve_temporal_create","temporary","Visita",invalid)
+        op = await p.mutate_group("reserve_temporal_create","temporary","Visita",profile)
+        prior = deepcopy(p.committed)
+        self.store.fail = True
+        with self.assertRaises(OSError):
+            await p.mutate_group("confirm",self.temporal_proof(op))
+        self.assertEqual(p.committed,prior)
+        self.store.fail = False
+        self.assertEqual((await self.persistence().load()).pending,op)
+        broken = deepcopy(prior)
+        broken["operations"][0]["profile"]["pin"]="123456"
+        await self.store.async_save(broken)
+        with self.assertRaises(RegistryStorageError):
+            await self.persistence().load()
+
 
 if __name__ == "__main__":
     unittest.main()
