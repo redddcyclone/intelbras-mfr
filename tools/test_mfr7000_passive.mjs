@@ -1705,3 +1705,35 @@ test('expired pending edit review waits for both profiles and deletes only match
     await credentialV1(f,'credential.review_expired',params,'d');
     assert.equal(f.adapter.frames.length,0);
 });
+
+test('sealed PIN reveal requires explicit option and exact creation identity, sends no RF',async t=>{
+    const {generateKeyPairSync,privateDecrypt,constants}=await import('node:crypto');
+    const {revealLabel}=await import('../zigbee2mqtt/external_extensions/intelbras_mfr/pin-reveal.mjs');
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    f.entity.options.mfr7000_managed_credentials=true;
+    const now=Math.floor(Date.now()/1000),profile={category:null,reference:null,start:now,end:now+300,days:null,from:null,to:null};
+    const creation_id='a'.repeat(32),pin='12345678';
+    m.store.write({version:1,ieee_addr:ieeeAddr,generation:0,operation_id:creation_id,action:'temporal_create',
+        group_id:null,kind:'dynamic',slot:null,profile,pending_pin:null,started_at:Date.now(),state:'confirmed',
+        vault:[{kind:'dynamic',profile,slot:null,pin,creation_id}]});
+    const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048,publicExponent:65537});
+    const params={generation:0,creation_id,kind:'dynamic',profile,slot:null,confirm:'OWNER_APPROVED_PIN_REVEAL',
+        public_key:publicKey.export({type:'spki',format:'der'}).toString('base64')};
+    await assert.rejects(credentialV1(f,'credential.reveal',params,'b'),/failed or uncertain/);
+    f.entity.options.mfr7000_pin_reveal=true;
+    await assert.rejects(credentialV1(f,'credential.reveal',{...params,creation_id:'c'.repeat(32)},'c'),/failed or uncertain/);
+    const request={version:1,operation_id:'d'.repeat(32),operation:'credential.reveal',target:{ieee_addr:ieeeAddr,model_id:'LC0001'},
+        expires_at:Date.now()+10000,parameters:params};
+    await f.packet('executeOperationV1',{ieeeAddr,networkAddress,value:JSON.stringify(request)});
+    const out=f.pub.find(x=>x.topic==='intelbras_mfr/pin_sealed_v1');
+    assert.equal(privateDecrypt({key:privateKey,padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:'sha256',
+        oaepLabel:revealLabel(request)},Buffer.from(out.data.ciphertext,'base64')).toString('ascii'),pin);
+    assert.equal(out.options.clientOptions.retain,false);
+    assert.equal(out.options.clientOptions.qos,0);
+    assert.equal(f.adapter.frames.length,0);
+    assert.ok(!JSON.stringify(f.pub).includes(pin));
+    await assert.rejects(f.packet('executeOperationV1',{ieeeAddr,networkAddress,value:JSON.stringify(request)}),/duplicate v1/);
+    m.store.write({...m.store.read(),state:'pending',pending_pin:pin,slot:null,vault:[]});
+    await assert.rejects(credentialV1(f,'credential.reveal',params,'e'),/failed or uncertain/);
+    assert.equal(f.pub.filter(x=>x.topic==='intelbras_mfr/pin_sealed_v1').length,1);
+});

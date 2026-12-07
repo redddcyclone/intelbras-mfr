@@ -3,6 +3,7 @@
 import {normalizedIeee,fail} from './common.mjs';
 import {validatedClockZone} from './wire.mjs';
 import {validTemporalProfile,validTemporalSlot} from './temporal-profile.mjs';
+import {parseRevealKey} from './pin-reveal.mjs';
 const ID=/^[a-f0-9]{32}$/;
 import {modelCapabilities,supportsOperationV1} from './models.mjs';
 const WINDOW_MS=15000;
@@ -29,13 +30,18 @@ export function parseOperationRequest(value,now=Date.now()){
     }else if(r.operation==='clock.sync'){
         if(!keys(r.parameters,'time_zone'))fail('invalid v1 clock parameters');
         parameters={time_zone:validatedClockZone(r.parameters.time_zone)};
-    }else if(r.operation.startsWith('temporal.')||r.operation==='credential.inactive'){
+    }else if(r.operation.startsWith('temporal.')||['credential.inactive','credential.reveal'].includes(r.operation)){
         const p=r.parameters,gen=Number.isSafeInteger(p?.generation)&&p.generation>=0;
         if(!gen||!validTemporalProfile(p?.kind,p?.profile))fail('invalid temporal profile');
         if(r.operation==='temporal.create'&&keys(p,'confirm,generation,kind,profile')&&p.confirm==='OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY')parameters={...p};
         else if(r.operation==='temporal.edit'&&keys(p,'generation,kind,profile,slot')&&p.kind==='temporary'&&p.profile.category===32&&validTemporalSlot(p.kind,p.slot))parameters={...p};
         else if(r.operation==='temporal.delete'&&keys(p,'confirm,generation,kind,profile,slot')&&p.kind==='temporary'&&validTemporalSlot(p.kind,p.slot)&&p.confirm==='OWNER_APPROVED_CREDENTIAL_DELETE')parameters={...p};
         else if(r.operation==='credential.inactive'&&keys(p,'confirm,generation,kind,profile,slot')&&validTemporalSlot(p.kind,p.slot)&&p.confirm==='OWNER_VERIFIED_INACTIVE_CREDENTIAL')parameters={...p};
+        else if(r.operation==='credential.reveal'&&keys(p,'confirm,creation_id,generation,kind,profile,public_key,slot')&&
+            p.confirm==='OWNER_APPROVED_PIN_REVEAL'&&typeof p.creation_id==='string'&&ID.test(p.creation_id)&&validTemporalSlot(p.kind,p.slot)){
+            try{parseRevealKey(p.public_key);}catch{fail('invalid reveal public key');}
+            parameters={...p};
+        }
         else fail('invalid temporal operation');
         parameters.profile=Object.freeze({...p.profile});
     }else if(r.operation.startsWith('credential.')||r.operation==='group.delete'){
@@ -111,7 +117,7 @@ export class OperationGateway {
             const service=p.activeOperations();
             if(!service?.executeOperation)fail('v1 operation unavailable');
             const receipt=await service.executeOperation(request,{ieeeAddr,networkAddress});
-            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt','authorization.resume','credential.result','credential.ack','credential.review','credential.review_expired','credential.inactive'].includes(request.operation)){
+            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt','authorization.resume','credential.result','credential.ack','credential.review','credential.review_expired','credential.inactive','credential.reveal'].includes(request.operation)){
                 row.submission='not_sent';row.finished=true;
                 this.#publish(row,'submission',row.submission,null,'local_operation_completed');
                 return receipt;

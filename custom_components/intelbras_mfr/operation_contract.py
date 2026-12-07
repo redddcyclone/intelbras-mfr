@@ -34,7 +34,7 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
             ZoneInfo(zone)
         except (ValueError, ZoneInfoNotFoundError):
             raise ValueError("unknown v1 time zone") from None
-    elif operation.startswith("temporal.") or operation == "credential.inactive":
+    elif operation.startswith("temporal.") or operation in ("credential.inactive", "credential.reveal"):
         generation, kind, profile = (parameters.get(k) for k in ("generation", "kind", "profile"))
         validate_profile(kind, profile)
         if type(generation) is not int or not 0 <= generation <= 9007199254740991:
@@ -48,6 +48,11 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
         elif operation == "temporal.delete" and set(parameters) == {"confirm","generation","kind","profile","slot"} and kind == "temporary" and valid_slot and parameters["confirm"] == "OWNER_APPROVED_CREDENTIAL_DELETE":
             pass
         elif operation == "credential.inactive" and set(parameters) == {"confirm","generation","kind","profile","slot"} and valid_slot and parameters["confirm"] == "OWNER_VERIFIED_INACTIVE_CREDENTIAL":
+            pass
+        elif (operation == "credential.reveal" and set(parameters) == {"confirm","creation_id","generation","kind","profile","public_key","slot"}
+              and valid_slot and parameters["confirm"] == "OWNER_APPROVED_PIN_REVEAL"
+              and isinstance(parameters["creation_id"], str) and _ID.fullmatch(parameters["creation_id"])
+              and isinstance(parameters["public_key"], str) and re.fullmatch(r"[A-Za-z0-9+/]{392}", parameters["public_key"])):
             pass
         else:
             raise ValueError("invalid temporal operation")
@@ -121,7 +126,7 @@ def matches_result(result, request):
             and all(result[k] == request[k] for k in ("operation_id", "operation", "target"))
             and result["stage"] in ("submission", "delivery")
             and result["submission"] in ("accepted", "unknown", "not_sent")
-            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume", "credential.result", "credential.ack", "credential.review", "credential.review_expired", "credential.inactive") and result["stage"] == "submission" and result["delivery"] is None))
+            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume", "credential.result", "credential.ack", "credential.review", "credential.review_expired", "credential.inactive", "credential.reveal") and result["stage"] == "submission" and result["delivery"] is None))
             and result["delivery"] in (None, "confirmed", "expired", "failed")
             and (result["stage"] != "delivery" or result["delivery"] is not None)
             and result["application_confirmed"] is False and result["physical_confirmed"] is False)

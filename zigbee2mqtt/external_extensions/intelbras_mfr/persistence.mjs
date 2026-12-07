@@ -319,7 +319,8 @@ function validManagedCredential(row){
     if(row.state==='reviewed_inactive'&&!['temporal_create','temporal_edit','temporal_delete'].includes(row.action))return false;
     const validPin=(kind,pin)=>typeof pin==='string'&&(kind==='dynamic'?/^[0-9]{8}$/:/^[0-9]{6}$/).test(pin);
     const vault=row.vault??[];
-    if(!Array.isArray(vault)||vault.length>256||!vault.every(v=>v&&Object.keys(v).sort().join(',')==='kind,pin,profile,slot'&&
+    if(!Array.isArray(vault)||vault.length>256||!vault.every(v=>v&&['kind,pin,profile,slot','creation_id,kind,pin,profile,slot'].includes(Object.keys(v).sort().join(','))&&
+        (!Object.hasOwn(v,'creation_id')||(typeof v.creation_id==='string'&&/^[a-f0-9]{32}$/.test(v.creation_id)))&&
         validTemporalProfile(v.kind,v.profile)&&validTemporalSlot(v.kind,v.slot)&&validPin(v.kind,v.pin))||
         new Set(vault.map(v=>temporalKey(v.kind,v.profile))).size!==vault.length||
         new Set(vault.filter(v=>v.kind==='temporary').map(v=>v.profile.category+':'+v.slot)).size!==vault.filter(v=>v.kind==='temporary').length)return false;

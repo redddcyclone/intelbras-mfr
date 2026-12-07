@@ -392,6 +392,9 @@ function definition(modelID, model) {
             e.binary('mfr7000_persistence_trial',ea.SET,true,false)
                 .withLabel('Experimental persistence trial')
                 .withDescription('Owner-approved 30-minute authorization, locally stored. Explicit renewal only; keep alternative entry available.'),
+            e.binary('mfr7000_pin_reveal',ea.SET,true,false)
+                .withLabel('Sealed temporary PIN presentation (experimental)')
+                .withDescription('Only enable with trusted MQTT command publishers and authorized HA clients. Returns encrypted PIN material, no RF commands.'),
             e.binary('mfr7000_managed_credentials',ea.SET,true,false)
                 .withLabel('Managed credential operations (experimental)')
                 .withDescription('Opt-in v1 credential transactions. Requires trusted MQTT, owner presence and no legacy test credentials. No startup commands.'),

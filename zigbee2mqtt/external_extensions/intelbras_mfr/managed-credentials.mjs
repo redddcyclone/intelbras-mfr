@@ -4,6 +4,7 @@ import {fail,normalizedIeee} from './common.mjs';
 import {randomInt} from 'node:crypto';
 import {temporalKey,sameProfile,validTemporalSlot} from './temporal-profile.mjs';
 import {ManagedCredentialStore} from './persistence.mjs';
+import {sealPin} from './pin-reveal.mjs';
 
 const KIND=Object.freeze({pin:1,rfid:2,bio:3,group:0});
 const WINDOW=120000;
@@ -92,6 +93,22 @@ export class ManagedCredentials {
         this.target(ieeeAddr,networkAddress);
         const op=request.operation,p=request.parameters,old=this.store.read();
         if(old&&old.ieee_addr!==ieeeAddr)fail('managed credential mailbox belongs to another device');
+        if(op==='credential.reveal'){
+            // Separate opt-in. A trusted broker writer is the authorization
+            // boundary here; the HA caller must also authorize its own user.
+            if(this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_pin_reveal!==true||
+                !old||old.state==='pending'||old.generation!==p.generation||
+                this.ports.transactions.count('lc0001')||Date.now()>=request.expires_at)
+                fail('PIN reveal unavailable');
+            const v=(old.vault??[]).find(v=>v.creation_id===p.creation_id&&v.kind===p.kind&&v.slot===p.slot&&sameProfile(v.profile,p.profile));
+            if(!v||Date.now()>=v.profile.end*1000)fail('no matching unexpired confirmed PIN');
+            const sealed=sealPin(request,v.pin);
+            if(Date.now()>=request.expires_at)fail('PIN reveal expired');
+            try{await this.ports.mqtt.publish('intelbras_mfr/pin_sealed_v1',JSON.stringify(sealed),
+                {clientOptions:{retain:false,qos:0}});}
+            catch{fail('sealed PIN publication failed');}
+            return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
+        }
         if(op==='credential.cancel')return this.cancel(request,{ieeeAddr,networkAddress},old);
         if(['credential.result','credential.ack','credential.review','credential.review_expired'].includes(op)){
             if(this.ports.transactions.count('lc0001'))fail('wait for current transmission to complete');
@@ -263,7 +280,9 @@ export class ManagedCredentials {
                 confirmed.vault=row.vault.filter(v=>temporalKey(v.kind,v.profile)!==key);
                 if(row.action!=='temporal_delete'){
                     const pin=row.action==='temporal_create'?row.pending_pin:existing?.pin;
-                    confirmed.vault.push({kind:row.kind,profile:row.profile,slot:j.slot,pin});
+                    confirmed.vault.push({kind:row.kind,profile:row.profile,slot:j.slot,pin,
+                        ...(row.action==='temporal_create'?{creation_id:row.operation_id}:
+                            existing?.creation_id?{creation_id:existing.creation_id}:{})});
                 }
                 confirmed.pending_pin=null;
             }
