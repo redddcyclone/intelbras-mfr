@@ -65,8 +65,11 @@ class GroupRegistryState:
             _require(type(op) is dict and type(op.get("generation")) is int
                      and op["generation"] == generation, "operation generation out of order")
             if op.get("action") == "factory_reset":
-                _require(set(op) == {"operation_id", "action", "state", "generation",
-                                     "new_generation", "reviewed_at", "superseded_operation_id"}
+                reset_fields = {"operation_id", "action", "state", "generation",
+                                "new_generation", "reviewed_at", "superseded_operation_id"}
+                _require(set(op) in (reset_fields, reset_fields | {"reconciled_at"})
+                         and ("reconciled_at" not in op or (type(op["reconciled_at"]) is int
+                              and op["reconciled_at"] >= 1577836800000))
                          and _uuid(op["operation_id"]) and op["operation_id"] not in ids
                          and op["state"] == "owner_verified_reset"
                          and type(op["new_generation"]) is int and op["new_generation"] == generation + 1
@@ -214,6 +217,19 @@ class GroupRegistryState:
             self.registry = GroupRegistry(self.ieee_addr, prior)
             self._operations = prior_ops
             raise
+        return deepcopy(op)
+
+    def confirm_reset_reconciliation(self, *, reset_id, generation, applied_at):
+        """Persist only matching local Z2M reconciliation evidence."""
+        op = next((o for o in reversed(self._operations) if o["action"] == "factory_reset"), None)
+        _require(op is not None and op["operation_id"] == reset_id
+                 and type(generation) is int and generation == op["new_generation"] == self.registry.data["generation"]
+                 and type(applied_at) is int and applied_at >= 1577836800000,
+                 "reset reconciliation mismatch")
+        _require("reconciled_at" not in op or op["reconciled_at"] == applied_at,
+                 "conflicting reset reconciliation evidence")
+        op["reconciled_at"] = applied_at
+        self._validate()
         return deepcopy(op)
 
     def _validate_temporal(self, op, data, credentials, ids, profiles):

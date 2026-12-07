@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from .operation_contract import build_request
+from .reset_bridge import require_reconciled
 
 
 def reveal_label(request):
@@ -30,6 +31,7 @@ def _binding(persistence, record_id, now_ms):
     if (persistence.fault or not data or data.get("model_id") != "LC0001"
             or type(now_ms) is not int or now_ms <= 0):
         raise ValueError("registry unavailable")
+    require_reconciled(data, now_ms)
     if any(o["state"] in ("reserved", "uncertain") for o in data["operations"]):
         raise ValueError("pending operation requires review")
     row = next((r for r in data["registry"]["credentials"] if r["record_id"] == record_id), None)

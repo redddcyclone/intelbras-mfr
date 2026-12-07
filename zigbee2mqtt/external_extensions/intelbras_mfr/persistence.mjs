@@ -265,6 +265,16 @@ class PrivateAuthorizationRecordStore {
             throw Error('authorization storage invalid or inaccessible; no transmission');
         } finally {if(fd!==undefined)fs.closeSync(fd);}
     }
+    clear() {
+        // Used only by explicit, target-validated reconciliation. Validate
+        // before unlinking and persist the directory update.
+        this.read();
+        try{fs.unlinkSync(this.path);}catch(e){if(e?.code!=='ENOENT')throw Error('private storage clear failed');}
+        if(process.platform!=='win32'){
+            const dir=fs.openSync(dirname(this.path),'r');
+            try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}
+        }
+    }
     write(row) {
         if(!this.validate(row)||Buffer.byteLength(JSON.stringify(row),'utf8')>this.maxBytes)throw Error('invalid private storage record');
         const temp=this.path+'.'+randomBytes(8).toString('hex')+'.tmp';
@@ -455,3 +465,16 @@ class DynamicTrialStore {
     }
 }
 export {DynamicTrialStore,DYNAMIC_TRIAL_FILE};
+
+const RESET_FENCE_FILE=fileURLToPath(new URL('../../intelbras_mfr_reset_fence.json',import.meta.url));
+function validResetFence(row){
+    return !!row&&Object.keys(row).sort().join(',')==='applied_at,ieee_addr,new_generation,old_generation,phase,reset_id,version'&&
+        row.version===1&&typeof row.ieee_addr==='string'&&normalizedIeee(row.ieee_addr)===row.ieee_addr&&
+        typeof row.reset_id==='string'&&/^[a-f0-9]{32}$/.test(row.reset_id)&&
+        Number.isSafeInteger(row.old_generation)&&row.old_generation>=0&&
+        Number.isSafeInteger(row.new_generation)&&row.new_generation===row.old_generation+1&&
+        (row.phase==='pending'?row.applied_at===null:row.phase==='applied'&&Number.isSafeInteger(row.applied_at)&&row.applied_at>=1577836800000);
+}
+export class ResetFenceStore extends PrivateAuthorizationRecordStore{
+    constructor(path=RESET_FENCE_FILE){super(path,validResetFence);}
+}

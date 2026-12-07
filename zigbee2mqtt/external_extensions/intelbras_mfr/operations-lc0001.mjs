@@ -7,6 +7,7 @@ import {validatedClockZone} from './wire.mjs';
 import {MFR7000_AUTH_TRIAL_SECONDS} from './codec-lc0001.mjs';
 import {RemoteAuthorization} from './remote-authorization.mjs';
 import {ManagedCredentials} from './managed-credentials.mjs';
+import {ResetReconciliation} from './reset-reconciliation.mjs';
 import {AuthorizationTrialStore,CredentialTrialStore,TemporaryTrialStore,DynamicTrialStore} from './persistence.mjs';
 
 export class LC0001Operations {
@@ -29,6 +30,7 @@ export class LC0001Operations {
             legacyTemporal:()=>!!this.temporaryStore.read()||!!this.dynamicStore.read(),clockInitialized:ieee=>this.clockInitialized(ieee)});
         this.temporaryStore=new TemporaryTrialStore();this.temporaryAttempt=null;
         this.dynamicStore=new DynamicTrialStore();this.dynamicAttempt=null;
+        this.resetReconciliation=new ResetReconciliation(ports,this);
     }
 
     get writeInFlight(){return this.ports.transactions.count('lc0001')>0;}
@@ -115,6 +117,7 @@ export class LC0001Operations {
     }
 
     trialTarget(ieeeAddr,networkAddress) {
+        this.resetReconciliation.require(normalizedIeee(ieeeAddr),false);
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
             this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_volume_trial!==true ||
@@ -131,6 +134,8 @@ export class LC0001Operations {
     }
 
     async executeOperation(request,target){
+        if(request.operation==='registry.reset_reconcile'||request.operation==='registry.reset_result')return this.resetReconciliation.execute(request,target);
+        this.resetReconciliation.require(target.ieeeAddr,false,request.parameters.generation??null);
         if(request.operation==='volume.set')return this.volumeTrial({...target,volume:request.parameters.level,mode:'plaintext',request});
         if(request.operation==='clock.sync')return this.clockTrial({...target,timeZone:request.parameters.time_zone,request});
         if(request.operation.startsWith('credential.')||request.operation.startsWith('temporal.')||request.operation==='group.delete')return this.managedCredentials.execute(request,target);
@@ -175,6 +180,7 @@ export class LC0001Operations {
     }
 
     remoteTarget(ieeeAddr,networkAddress) {
+        this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.managedAuthorization.legacyAllowed(ieeeAddr))fail('legacy remote trial disabled by managed authorization');
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
             this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
@@ -240,6 +246,7 @@ export class LC0001Operations {
     }
 
     clockTarget(ieeeAddr,networkAddress) {
+        this.resetReconciliation.require(normalizedIeee(ieeeAddr),false);
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
             this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_clock_trial!==true ||
@@ -285,6 +292,7 @@ export class LC0001Operations {
     }
 
     clockRequestEnabled(ieeeAddr,networkAddress) {
+        try{if(!this.resetReconciliation.allowed(ieeeAddr))return false;}catch{return false;}
         return this.ports.isLive()&&this.ports.targetIeee()===ieeeAddr&&this.ports.modelId()==='LC0001'&&
             this.ports.transport()?.name==='Ember (experimental)'&&this.ports.acceptsSource(networkAddress)&&
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_auto_clock_trial===true;
@@ -351,6 +359,7 @@ export class LC0001Operations {
     }
 
     authorizationTarget(ieeeAddr,networkAddress,persistent=false) {
+        this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.managedAuthorization.legacyAllowed(ieeeAddr))fail('legacy authorization trial disabled by managed authorization');
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
             this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
@@ -459,6 +468,7 @@ export class LC0001Operations {
     }
 
     credentialTarget(ieeeAddr,networkAddress) {
+        this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.ports.isLive()||this.ports.targetIeee()!==normalizedIeee(ieeeAddr)||this.ports.modelId()!=='LC0001'||
             this.ports.transport()?.name!=='Ember (experimental)'||!this.ports.acceptsSource(networkAddress)||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_credential_trial!==true||
@@ -607,6 +617,7 @@ export class LC0001Operations {
     }
 
     temporaryTarget(ieeeAddr,networkAddress) {
+        this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.ports.isLive()||this.ports.targetIeee()!==normalizedIeee(ieeeAddr)||this.ports.modelId()!=='LC0001'||
             this.ports.transport()?.name!=='Ember (experimental)'||!this.ports.acceptsSource(networkAddress)||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_temporary_trial!==true||
@@ -729,6 +740,7 @@ export class LC0001Operations {
     }
 
     dynamicTarget(ieeeAddr,networkAddress) {
+        this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.ports.isLive()||this.ports.targetIeee()!==normalizedIeee(ieeeAddr)||this.ports.modelId()!=='LC0001'||
             this.ports.transport()?.name!=='Ember (experimental)'||!this.ports.acceptsSource(networkAddress)||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_dynamic_trial!==true||

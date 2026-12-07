@@ -34,6 +34,16 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
             ZoneInfo(zone)
         except (ValueError, ZoneInfoNotFoundError):
             raise ValueError("unknown v1 time zone") from None
+    elif operation in ("registry.reset_reconcile", "registry.reset_result"):
+        expected = {"old_generation", "new_generation", "reset_id"}
+        if operation == "registry.reset_reconcile":
+            expected.add("confirm")
+        old, new, reset_id = (parameters.get(k) for k in ("old_generation", "new_generation", "reset_id"))
+        if (set(parameters) != expected or type(old) is not int or type(new) is not int
+                or not 0 <= old < 9007199254740991 or new != old + 1
+                or not isinstance(reset_id, str) or not _ID.fullmatch(reset_id)
+                or (operation == "registry.reset_reconcile" and parameters["confirm"] != "OWNER_VERIFIED_FACTORY_RESET")):
+            raise ValueError("invalid reset reconciliation")
     elif operation.startswith("temporal.") or operation in ("credential.inactive", "credential.reveal"):
         generation, kind, profile = (parameters.get(k) for k in ("generation", "kind", "profile"))
         validate_profile(kind, profile)
@@ -126,7 +136,7 @@ def matches_result(result, request):
             and all(result[k] == request[k] for k in ("operation_id", "operation", "target"))
             and result["stage"] in ("submission", "delivery")
             and result["submission"] in ("accepted", "unknown", "not_sent")
-            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume", "credential.result", "credential.ack", "credential.review", "credential.review_expired", "credential.inactive", "credential.reveal") and result["stage"] == "submission" and result["delivery"] is None))
+            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume", "credential.result", "credential.ack", "credential.review", "credential.review_expired", "credential.inactive", "credential.reveal", "registry.reset_reconcile", "registry.reset_result") and result["stage"] == "submission" and result["delivery"] is None))
             and result["delivery"] in (None, "confirmed", "expired", "failed")
             and (result["stage"] != "delivery" or result["delivery"] is not None)
             and result["application_confirmed"] is False and result["physical_confirmed"] is False)

@@ -4,6 +4,7 @@ Runtime must establish a trusted, non-retained subscription and admin
 authorization. This module does not publish, subscribe or retransmit.
 """
 from .operation_contract import build_request
+from .reset_bridge import require_reconciled
 
 _ACTIONS = {"enroll": "credential.enroll", "delete": "credential.delete", "group_delete": "group.delete",
             "temporal_create": "temporal.create", "temporal_edit": "temporal.edit", "temporal_delete": "temporal.delete"}
@@ -14,6 +15,7 @@ def reserved_request(persistence, operation_id, *, now_ms):
     data = persistence.committed
     if persistence.fault or not data or data.get("model_id") != "LC0001":
         raise ValueError("registry unavailable")
+    require_reconciled(data, now_ms)
     op = next((r for r in data["operations"] if r["operation_id"] == operation_id), None)
     if (not op or op["state"] != "reserved" or op["action"] not in _ACTIONS
             or op["generation"] != data["registry"]["generation"]):
@@ -42,6 +44,7 @@ def mailbox_request(persistence, operation_id, *, now_ms, action):
     data = persistence.committed
     if persistence.fault or not data or data.get("model_id") != "LC0001":
         raise ValueError("registry unavailable")
+    require_reconciled(data, now_ms)
     op = next((r for r in data["operations"] if r["operation_id"] == operation_id), None)
     if not op or op["action"] not in _ACTIONS or op["generation"] != data["registry"]["generation"]:
         raise ValueError("unknown current operation")

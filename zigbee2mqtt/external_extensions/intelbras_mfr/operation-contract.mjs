@@ -30,6 +30,13 @@ export function parseOperationRequest(value,now=Date.now()){
     }else if(r.operation==='clock.sync'){
         if(!keys(r.parameters,'time_zone'))fail('invalid v1 clock parameters');
         parameters={time_zone:validatedClockZone(r.parameters.time_zone)};
+    }else if(['registry.reset_reconcile','registry.reset_result'].includes(r.operation)){
+        const p=r.parameters;
+        if(!keys(p,r.operation==='registry.reset_reconcile'?'confirm,new_generation,old_generation,reset_id':'new_generation,old_generation,reset_id')||
+            typeof p.reset_id!=='string'||!ID.test(p.reset_id)||!Number.isSafeInteger(p.old_generation)||p.old_generation<0||
+            !Number.isSafeInteger(p.new_generation)||p.new_generation!==p.old_generation+1||
+            (r.operation==='registry.reset_reconcile'&&p.confirm!=='OWNER_VERIFIED_FACTORY_RESET'))fail('invalid reset reconciliation');
+        parameters={...p};
     }else if(r.operation.startsWith('temporal.')||['credential.inactive','credential.reveal'].includes(r.operation)){
         const p=r.parameters,gen=Number.isSafeInteger(p?.generation)&&p.generation>=0;
         if(!gen||!validTemporalProfile(p?.kind,p?.profile))fail('invalid temporal profile');
@@ -117,7 +124,7 @@ export class OperationGateway {
             const service=p.activeOperations();
             if(!service?.executeOperation)fail('v1 operation unavailable');
             const receipt=await service.executeOperation(request,{ieeeAddr,networkAddress});
-            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt','authorization.resume','credential.result','credential.ack','credential.review','credential.review_expired','credential.inactive','credential.reveal'].includes(request.operation)){
+            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt','authorization.resume','credential.result','credential.ack','credential.review','credential.review_expired','credential.inactive','credential.reveal','registry.reset_reconcile','registry.reset_result'].includes(request.operation)){
                 row.submission='not_sent';row.finished=true;
                 this.#publish(row,'submission',row.submission,null,'local_operation_completed');
                 return receipt;

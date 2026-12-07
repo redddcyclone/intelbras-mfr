@@ -437,5 +437,33 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await p.mutate_group("review_pending_temporal_inactive",op["operation_id"],owner_verified=True,at=profile["end"]+60)
         self.assertEqual(mailbox_request(p,op["operation_id"],action="credential.review_expired",**kwargs)["parameters"]["confirm"],"OWNER_VERIFIED_INACTIVE_CREDENTIAL")
 
+    async def test_reset_bridge_requires_durable_matching_reconciliation(self):
+        from intelbras_mfr.reset_bridge import reset_request,commit_reset_evidence
+        from intelbras_mfr.credential_bridge import reserved_request
+        p,g=await self.setup_group()
+        reset=await p.mutate_group("review_factory_reset",ieee_addr=IEEE,expected_generation=0,
+                       confirmation="OWNER_VERIFIED_FACTORY_RESET",at=1796640000)
+        new=await p.mutate_group("create_group",5,"Morador")
+        op=await p.mutate_group("reserve_enroll",new["profile_id"],"bio","Digital")
+        now=1796640010000
+        req=reset_request(p,now_ms=now,action="registry.reset_reconcile")
+        self.assertEqual(req["parameters"]["reset_id"],reset["operation_id"])
+        with self.assertRaises(ValueError):
+            reserved_request(p,op["operation_id"],now_ms=now)
+        evidence=dict(version=1,model_id="LC0001",ieee_addr=IEEE,reset_id=reset["operation_id"],
+                      old_generation=0,new_generation=1,state="reconciled",applied_at=now)
+        for bad in ({"new_generation":2},{"reset_id":"f"*32},{"applied_at":now+1}):
+            with self.assertRaises(ValueError):
+                await commit_reset_evidence(p,evidence | bad,trusted_live_message=True,now_ms=now)
+        with self.assertRaises(ValueError):
+            await commit_reset_evidence(p,evidence,trusted_live_message=False,now_ms=now)
+        await commit_reset_evidence(p,evidence,trusted_live_message=True,now_ms=now)
+        q=self.persistence();await q.load()
+        with self.assertRaises(ValueError):
+            reserved_request(q,op["operation_id"],now_ms=now+14999)
+        self.assertEqual(reserved_request(q,op["operation_id"],now_ms=now+15000)["parameters"]["generation"],1)
+        await commit_reset_evidence(q,evidence,trusted_live_message=True,now_ms=now+15000)
+        self.assertEqual(q.committed["operations"][0]["reconciled_at"],now)
+
 if __name__ == "__main__":
     unittest.main()

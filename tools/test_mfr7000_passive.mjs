@@ -154,6 +154,7 @@ async function fixture(t){
     ext.lc0001.managedCredentials.store.path=join(dir,'managed-credentials.json');
     ext.lc0001.temporaryStore.path=join(dir,'temporary.json');
     ext.lc0001.dynamicStore.path=join(dir,'dynamic.json');
+    ext.lc0001.resetReconciliation.store.path=join(dir,'reset-fence.json');
     t.after(async()=>{await ext.nativePublishTail;await ext.stop();await rm(dir,{recursive:true,force:true})});
     await ext.start();
     const frame={profileId:0,clusterId:0xfa0,sourceEndpoint:0,destinationEndpoint:0,options:0};
@@ -1736,4 +1737,65 @@ test('sealed PIN reveal requires explicit option and exact creation identity, se
     m.store.write({...m.store.read(),state:'pending',pending_pin:pin,slot:null,vault:[]});
     await assert.rejects(credentialV1(f,'credential.reveal',params,'e'),/failed or uncertain/);
     assert.equal(f.pub.filter(x=>x.topic==='intelbras_mfr/pin_sealed_v1').length,1);
+});
+
+test('reset reconciliation clears private state, persists generation and never transmits',async t=>{
+    const f=await fixture(t),l=f.ext.lc0001,now=Math.floor(Date.now()/1000);
+    Object.assign(f.entity.options,{mfr7000_managed_credentials:true,mfr7000_managed_remote:true,mfr7000_persistence_trial:true});
+    l.authorizationStore.write({version:1,model:'LC0001',ieeeAddr,code:'12345678',start:now,end:now+1800,status:'confirmed'});
+    l.managedAuthorization.store.write({version:2,model:'LC0001',ieeeAddr,code:'87654321',start:now,end:now+1800,
+        operationId:'a'.repeat(32),controlOperationId:null,updatedAt:now,status:'confirmed'});
+    const profile={category:null,reference:null,start:now,end:now+300,days:null,from:null,to:null};
+    l.managedCredentials.store.write({version:1,ieee_addr:ieeeAddr,generation:0,operation_id:'b'.repeat(32),
+        action:'temporal_create',group_id:null,kind:'dynamic',slot:null,profile,pending_pin:null,started_at:Date.now(),
+        state:'confirmed',vault:[{kind:'dynamic',profile,slot:null,pin:'12345678',creation_id:'b'.repeat(32)}]});
+    l.credentialStore.write([{ieeeAddr,group:5,kind:1,slot:1}]);
+    l.dynamicStore.write({ieeeAddr,pin:'12345678',start:now,end:now+300,status:'confirmed'});
+    const params={old_generation:0,new_generation:1,reset_id:'c'.repeat(32)};
+    await credentialV1(f,'registry.reset_reconcile',{...params,confirm:'OWNER_VERIFIED_FACTORY_RESET'},'d');
+    assert.equal(l.resetReconciliation.store.read().phase,'applied');
+    for(const store of [l.authorizationStore,l.managedAuthorization.store,l.managedCredentials.store,l.dynamicStore,l.temporaryStore])assert.equal(store.read(),null);
+    assert.deepEqual(l.credentialStore.read(),[]);
+    assert.equal(f.adapter.frames.length,0);
+    await credentialV1(f,'registry.reset_result',params,'e');
+    assert.equal(f.pub.filter(x=>x.topic==='intelbras_mfr/registry_reset_evidence_v1').length,2);
+    await assert.rejects(credentialV1(f,'authorization.register',{confirm:'OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION'},'f'),/failed or uncertain/);
+    l.resetReconciliation.store.write({...l.resetReconciliation.store.read(),applied_at:Date.now()-16000});
+    await assert.rejects(f.packet('mfr7000AuthorizationTrial',{ieeeAddr,networkAddress,action:'REGISTER_P'}),/legacy writer blocked/);
+    await assert.rejects(credentialV1(f,'credential.enroll',{generation:0,group_id:5,kind:'bio'},'1'),/failed or uncertain/);
+    await credentialV1(f,'credential.enroll',{generation:1,group_id:5,kind:'bio'},'2');
+    assert.equal(f.adapter.frames.length,1);
+    assert.equal(l.managedCredentials.store.read().generation,1);
+    // Replaying old reset evidence must never clear the new generation.
+    await credentialV1(f,'registry.reset_reconcile',{...params,confirm:'OWNER_VERIFIED_FACTORY_RESET'},'3');
+    assert.equal(l.managedCredentials.store.read().generation,1);
+});
+test('partial reset fails closed across restart and resumes only exact reset',async t=>{
+    const f=await fixture(t),l=f.ext.lc0001,now=Math.floor(Date.now()/1000);
+    f.entity.options.mfr7000_managed_credentials=true;
+    l.authorizationStore.write({version:1,model:'LC0001',ieeeAddr,code:'12345678',start:now,end:now+1800,status:'confirmed'});
+    l.dynamicStore.write({ieeeAddr,pin:'12345678',start:now,end:now+300,status:'confirmed'});
+    const params={old_generation:0,new_generation:1,reset_id:'a'.repeat(32),confirm:'OWNER_VERIFIED_FACTORY_RESET'};
+    l.dynamicStore.write=()=>{throw Error('synthetic clear failure');};
+    await assert.rejects(credentialV1(f,'registry.reset_reconcile',params,'b'),/failed or uncertain/);
+    assert.equal(l.resetReconciliation.store.read().phase,'pending');
+    assert.equal(l.authorizationStore.read(),null);
+    const g=await fixture(t),m=g.ext.lc0001;g.entity.options.mfr7000_managed_credentials=true;
+    m.resetReconciliation.store.path=l.resetReconciliation.store.path;
+    m.dynamicStore.path=l.dynamicStore.path;
+    await assert.rejects(credentialV1(g,'credential.enroll',{generation:0,group_id:5,kind:'bio'},'c'),/failed or uncertain/);
+    await assert.rejects(credentialV1(g,'registry.reset_reconcile',{...params,reset_id:'f'.repeat(32)},'d'),/failed or uncertain/);
+    await credentialV1(g,'registry.reset_reconcile',params,'e');
+    assert.equal(m.resetReconciliation.store.read().phase,'applied');
+    assert.equal(m.dynamicStore.read(),null);
+    assert.equal(g.adapter.frames.length,0);
+});
+test('reset refuses private records for another IEEE before writing fence',async t=>{
+    const f=await fixture(t),l=f.ext.lc0001,now=Math.floor(Date.now()/1000);
+    f.entity.options.mfr7000_managed_credentials=true;
+    l.authorizationStore.write({version:1,model:'LC0001',ieeeAddr:'0x0011223344556678',code:'12345678',start:now,end:now+1800,status:'confirmed'});
+    await assert.rejects(credentialV1(f,'registry.reset_reconcile',{old_generation:0,new_generation:1,reset_id:'a'.repeat(32),confirm:'OWNER_VERIFIED_FACTORY_RESET'},'b'),/failed or uncertain/);
+    assert.equal(l.resetReconciliation.store.read(),null);
+    assert.ok(l.authorizationStore.read());
+    assert.equal(f.adapter.frames.length,0);
 });
