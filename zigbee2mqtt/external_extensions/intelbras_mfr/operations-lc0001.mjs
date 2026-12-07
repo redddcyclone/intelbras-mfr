@@ -10,7 +10,6 @@ import {AuthorizationTrialStore,CredentialTrialStore,TemporaryTrialStore,Dynamic
 export class LC0001Operations {
     constructor(ports){
         this.ports=Object.freeze({...ports});
-        this.writeInFlight=false;
         this.volumeAttempt=null;
         this.remoteAttempt=null;
         this.clockAttempt=null;
@@ -25,6 +24,8 @@ export class LC0001Operations {
         this.temporaryStore=new TemporaryTrialStore();this.temporaryAttempt=null;
         this.dynamicStore=new DynamicTrialStore();this.dynamicAttempt=null;
     }
+
+    get writeInFlight(){return this.ports.transactions.count('lc0001')>0;}
 
     reset(){
         this.volumeAttempt=null;
@@ -124,18 +125,17 @@ export class LC0001Operations {
         if(this.trialBusy())
             fail('MFR 7000 trial: wait 45 seconds between individual probes');
         const deadline=Date.now()+15000;
-        this.writeInFlight=true;
-        try {
-            return await this.ports.transport().execute(async()=>{
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
+            expiredMessage:'MFR 7000 trial authorization expired while queued'},async lease=>{
                 this.trialTarget(ieeeAddr,networkAddress);
-                if(Date.now()>=deadline)fail('MFR 7000 trial authorization expired while queued');
                 const job={ieeeAddr,networkAddress,volume,mode,at:Date.now(),transactionId:this.ports.transport().nextTransactionId()};
                 this.volumeAttempt=job;
                 this.trialReport(job,'submitting');
                 let receipt;
                 try {
-                    receipt=await this.ports.transport().sendMfr7000Volume({destination:networkAddress,
-                        transactionId:job.transactionId,ieeeAddr,volume,mode});
+                    receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'volumeTrial'},
+                        ()=>this.ports.transport().sendMfr7000Volume({destination:networkAddress,
+                        transactionId:job.transactionId,ieeeAddr,volume,mode}));
                 } catch(error) {
                     this.trialReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
                     throw error;
@@ -143,8 +143,7 @@ export class LC0001Operations {
                 this.trialReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
                 if(!receipt.accepted)fail('MFR 7000 local transport rejected');
                 return {transportAccepted:true,applicationConfirmed:false};
-            });
-        } finally {this.writeInFlight=false;}
+        });
     }
 
     // A single shared guard for both trial kinds. Never queue a second action.
@@ -177,18 +176,17 @@ export class LC0001Operations {
         if(![0,1].includes(value))fail('MFR 7000 remote trial: invalid action');
         if(this.trialBusy())fail('MFR 7000 trial: wait 45 seconds between individual probes');
         const deadline=Date.now()+15000;
-        this.writeInFlight=true; // shared gate for experimental writes
-        try {
-            return await this.ports.transport().execute(async()=>{
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
+            expiredMessage:'MFR 7000 trial authorization expired while queued'},async lease=>{
                 this.remoteTarget(ieeeAddr,networkAddress);
-                if(Date.now()>=deadline)fail('MFR 7000 trial authorization expired while queued');
                 const job={ieeeAddr,networkAddress,value,at:Date.now(),transactionId:this.ports.transport().nextTransactionId()};
                 this.remoteAttempt=job;
                 this.remoteReport(job,'submitting');
                 let receipt;
                 try {
-                    receipt=await this.ports.transport().sendMfr7000RemoteTrial({destination:networkAddress,
-                        transactionId:job.transactionId,ieeeAddr,value});
+                    receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'remoteTrial'},
+                        ()=>this.ports.transport().sendMfr7000RemoteTrial({destination:networkAddress,
+                        transactionId:job.transactionId,ieeeAddr,value}));
                 } catch(error) {
                     this.remoteReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
                     throw error;
@@ -196,8 +194,7 @@ export class LC0001Operations {
                 this.remoteReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
                 if(!receipt.accepted)fail('MFR 7000 local transport rejected');
                 return {transportAccepted:true,applicationConfirmed:false};
-            });
-        } finally {this.writeInFlight=false;}
+        });
     }
 
     clockTarget(ieeeAddr,networkAddress) {
@@ -220,18 +217,17 @@ export class LC0001Operations {
         const zone=validatedClockZone(timeZone);
         if(this.trialBusy())fail('MFR 7000 trial: wait 45 seconds between individual probes');
         const deadline=Date.now()+15000;
-        this.writeInFlight=true;
-        try {
-            return await this.ports.transport().execute(async()=>{
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
+            expiredMessage:'MFR 7000 trial authorization expired while queued'},async lease=>{
                 this.clockTarget(ieeeAddr,networkAddress);
-                if(Date.now()>=deadline)fail('MFR 7000 trial authorization expired while queued');
                 const job={ieeeAddr,networkAddress,timeZone:zone,at:Date.now(),transactionId:this.ports.transport().nextTransactionId()};
                 this.clockAttempt=job;
                 this.clockReport(job,'submitting');
                 let receipt;
                 try {
-                    receipt=await this.ports.transport().sendMfr7000ClockTrial({destination:networkAddress,
-                        transactionId:job.transactionId,ieeeAddr,timeZone:zone});
+                    receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'clockTrial'},
+                        ()=>this.ports.transport().sendMfr7000ClockTrial({destination:networkAddress,
+                        transactionId:job.transactionId,ieeeAddr,timeZone:zone}));
                 } catch(error) {
                     this.clockReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
                     throw error;
@@ -240,8 +236,7 @@ export class LC0001Operations {
                 if(!receipt.accepted)fail('MFR 7000 local transport rejected');
                 this.autoClockZone=zone;
                 return {transportAccepted:true,applicationConfirmed:false};
-            });
-        } finally {this.writeInFlight=false;}
+        });
     }
 
     clockRequestEnabled(ieeeAddr,networkAddress) {
@@ -281,24 +276,24 @@ export class LC0001Operations {
         if(this.writeInFlight||this.credentialSession||
             [this.volumeAttempt,this.remoteAttempt,this.authorizationAttempt,this.clockAttempt,this.credentialAttempt,this.temporaryAttempt,this.dynamicAttempt]
             .some(v=>v&&(now<v.at||now-v.at<10000)))return;
-        this.writeInFlight=true;
         try{
-            await this.ports.transport().execute(async()=>{
+            await this.ports.transactions.execute({ieeeAddr:job.ieeeAddr,networkAddress:job.networkAddress,
+                deadline:job.at+15000,scope:'lc0001',exclusive:true},async lease=>{
                 if(this.clockRequest!==job||!this.clockRequestEnabled(job.ieeeAddr,job.networkAddress)||
                     Date.now()-job.at>=15000||Date.now()<job.at||this.credentialSession)return;
                 this.clockRequest=null;
                 job.at=Date.now();job.transactionId=this.ports.transport().nextTransactionId();
                 this.clockAttempt=job;
                 this.clockReport(job,'automatic_clock_submitting');
-                const receipt=await this.ports.transport().sendMfr7000ClockTrial({destination:job.networkAddress,
-                    transactionId:job.transactionId,ieeeAddr:job.ieeeAddr,timeZone:job.timeZone});
+                const receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'requestedClock'},
+                    ()=>this.ports.transport().sendMfr7000ClockTrial({destination:job.networkAddress,
+                        transactionId:job.transactionId,ieeeAddr:job.ieeeAddr,timeZone:job.timeZone}));
                 this.clockReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
             });
         }catch(_){
             this.clockReport(job,'submit_error',{detail:'outcome uncertain; no automatic retry'});
         }finally{
             if(this.clockRequest===job)this.clockRequest=null;
-            this.writeInFlight=false;
         }
     }
 
@@ -326,11 +321,9 @@ export class LC0001Operations {
         this.authorizationTarget(ieeeAddr,networkAddress,persistent);
         if(this.trialBusy())fail('MFR 7000 trial: wait 45 seconds between individual probes');
         const deadline=Date.now()+15000;
-        this.writeInFlight=true;
-        try {
-            return await this.ports.transport().execute(async()=>{
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
+            expiredMessage:'MFR 7000 trial authorization expired while queued'},async lease=>{
                 this.authorizationTarget(ieeeAddr,networkAddress,persistent);
-                if(Date.now()>=deadline)fail('MFR 7000 trial authorization expired while queued');
                 const now=Math.floor(Date.now()/1000);
                 let record=this.authorizationRecords.get(slot);
                 const stored=this.authorizationStore.read();
@@ -377,8 +370,9 @@ export class LC0001Operations {
                 this.authorizationReport(job,'submitting');
                 let receipt;
                 try {
-                    receipt=await this.ports.transport().sendMfr7000AuthorizationTrial({destination:networkAddress,
-                        transactionId:job.transactionId,ieeeAddr,record,value});
+                    receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'authorizationTrial'},
+                        ()=>this.ports.transport().sendMfr7000AuthorizationTrial({destination:networkAddress,
+                        transactionId:job.transactionId,ieeeAddr,record,value}));
                 } catch {
                     this.authorizationReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
                     fail('authorization trial submission failed; inspect sanitized observations');
@@ -388,8 +382,7 @@ export class LC0001Operations {
                 job.accepted=true;
                 this.finishPersistentAuthorization(job);
                 return {transportAccepted:true,applicationConfirmed:false};
-            });
-        } finally {this.writeInFlight=false;}
+        });
     }
 
     finishPersistentAuthorization(job) {
@@ -482,11 +475,9 @@ export class LC0001Operations {
         if(this.writeInFlight)fail('another trial is in flight');
         check();
         const deadline=Date.now()+15000;
-        this.writeInFlight=true;
-        try{
-            return await this.ports.transport().execute(async()=>{
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
+            expiredMessage:'credential trial expired while queued'},async lease=>{
                 this.credentialTarget(ieeeAddr,networkAddress);
-                if(Date.now()>=deadline)fail('credential trial expired while queued');
                 const existing=this.credentialSession;
                 if(action==='CLOSE'&&(!existing||existing.group!==group||existing.kind!==kind||
                     existing.ieeeAddr!==ieeeAddr||existing.networkAddress!==networkAddress||existing.closeSent))
@@ -499,14 +490,14 @@ export class LC0001Operations {
                 if(action==='CLOSE')existing.closeSent=true;
                 this.credentialReport(job,'submitting');
                 let receipt;
-                try {receipt=await this.ports.transport().sendMfr7000CredentialTrial({destination:networkAddress,
-                    transactionId:job.transactionId,ieeeAddr,action,kind,group,slot});}
+                try {receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'credentialTrial'},
+                        ()=>this.ports.transport().sendMfr7000CredentialTrial({destination:networkAddress,
+                    transactionId:job.transactionId,ieeeAddr,action,kind,group,slot}));}
                 catch(_) {this.credentialReport(job,'submit_error',{detail:'uncertain; stop trial and review physically'});fail('credential trial submission uncertain');}
                 this.credentialReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
                 if(!receipt.accepted)fail('credential trial rejected; stop and review physically');
                 return {transportAccepted:true,applicationConfirmed:false};
-            });
-        } finally {this.writeInFlight=false;}
+        });
     }
     checkCredentialReply() {
         const job=this.credentialAttempt,now=Date.now();
@@ -577,11 +568,9 @@ export class LC0001Operations {
         if(!['CREATE','EDIT','DELETE','FORGET_INACTIVE','DELETE_EMPTY_GROUP'].includes(action))fail('invalid temporary trial action');
         if(this.trialBusy())fail('MFR 7000 trial: wait 45 seconds between individual probes');
         const deadline=Date.now()+15000;
-        this.writeInFlight=true;
-        try{
-            return await this.ports.transport().execute(async()=>{
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
+            expiredMessage:'temporary trial expired while queued'},async lease=>{
                 this.temporaryTarget(ieeeAddr,networkAddress);
-                if(Date.now()>=deadline)fail('temporary trial expired while queued');
                 const old=this.temporaryStore.read(),now=Math.floor(Date.now()/1000);
                 if(old&&old.ieeeAddr!==ieeeAddr)fail('temporary trial store belongs to another lock');
                 let profile=null;
@@ -632,16 +621,16 @@ export class LC0001Operations {
                 this.temporaryAttempt=job;
                 this.temporaryReport(job,'submitting',profile?{start:profile.start,end:profile.end,slot_ref:profile.slot}:{});
                 let receipt;
-                try{receipt=await this.ports.transport().sendMfr7000TemporaryTrial({destination:networkAddress,
-                    transactionId:job.transactionId,ieeeAddr,action,profile,group});}
+                try{receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'temporaryTrial'},
+                        ()=>this.ports.transport().sendMfr7000TemporaryTrial({destination:networkAddress,
+                    transactionId:job.transactionId,ieeeAddr,action,profile,group}));}
                 catch(_){this.temporaryReport(job,'submit_error',{detail:'outcome unknown; no retry'});fail('temporary trial submission uncertain');}
                 job.accepted=receipt.accepted;
                 this.temporaryReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
                 if(!receipt.accepted)fail('temporary trial transport rejected; owner review required');
                 this.finishTemporaryTrial(job);
                 return {transportAccepted:true,applicationConfirmed:false};
-            });
-        }finally{this.writeInFlight=false;}
+        });
     }
     checkTemporaryReply(){
         const job=this.temporaryAttempt,now=Date.now();
@@ -700,11 +689,9 @@ export class LC0001Operations {
             fail('invalid owner-confirmed dynamic trial action');
         if(this.trialBusy())fail('MFR 7000 trial: wait 45 seconds between independent probes');
         const deadline=Date.now()+15000;
-        this.writeInFlight=true;
-        try{
-            return await this.ports.transport().execute(async()=>{
+        return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
+            expiredMessage:'dynamic trial expired while queued'},async lease=>{
                 this.dynamicTarget(ieeeAddr,networkAddress);
-                if(Date.now()>=deadline)fail('dynamic trial expired while queued');
                 const old=this.dynamicStore.read(),now=Math.floor(Date.now()/1000);
                 if(old&&old.ieeeAddr!==ieeeAddr)fail('dynamic trial store belongs to another lock');
                 if(action==='FORGET_EXPIRED'){
@@ -721,15 +708,15 @@ export class LC0001Operations {
                 this.dynamicAttempt=job;
                 this.dynamicReport(job,'submitting');
                 let receipt;
-                try{receipt=await this.ports.transport().sendMfr7000DynamicTrial({destination:networkAddress,transactionId:job.transactionId,ieeeAddr,record});}
+                try{receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'dynamicTrial'},
+                        ()=>this.ports.transport().sendMfr7000DynamicTrial({destination:networkAddress,transactionId:job.transactionId,ieeeAddr,record}));}
                 catch(_){this.dynamicReport(job,'submit_error',{detail:'outcome unknown; wait for expiry; no retry'});fail('dynamic trial submission uncertain');}
                 job.accepted=receipt.accepted;
                 this.dynamicReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
                 if(!receipt.accepted)fail('dynamic trial rejected; owner review required');
                 this.finishDynamicTrial(job);
                 return {transportAccepted:true,applicationConfirmed:false};
-            });
-        }finally{this.writeInFlight=false;}
+        });
     }
     checkDynamicReply(){
         const job=this.dynamicAttempt,now=Date.now();

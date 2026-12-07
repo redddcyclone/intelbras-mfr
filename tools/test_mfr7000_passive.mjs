@@ -1307,3 +1307,20 @@ test('model operations are explicit and CBC state does not bleed into LC0001',as
     assert.equal(f.adapter.frames.length,0);
     assert.equal(f.ext.lastTx,undefined);
 });
+
+test('LC0001 uses common transport evidence and rejects duplicate delivery',async t=>{
+    const f=await fixture(t);
+    f.entity.options.mfr7000_volume_trial=true;
+    await f.packet('mfr7000VolumeTrial',{ieeeAddr,networkAddress,volume:3,mode:'plaintext'});
+    const [type,destination,frame,tag]=f.adapter.frames.at(-1);
+    let [record]=f.ext.transactions.snapshot();
+    assert.equal(record.operation,'volumeTrial');
+    assert.equal(record.local,'accepted');
+    assert.equal(record.delivery,null);
+    f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+    [record]=f.ext.transactions.snapshot();
+    assert.equal(record.delivery,'confirmed');
+    assert.equal(f.ext.transactions.acceptConfirmation({sourceEndpoint:0,transactionId:record.transactionId,outcome:'confirmed'}),false);
+    assert.equal(f.ext.transactions.count(),0);
+    assert.equal(f.ext.lc0001.writeInFlight,false);
+});

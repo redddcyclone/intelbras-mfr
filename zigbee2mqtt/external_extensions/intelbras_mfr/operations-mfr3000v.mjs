@@ -325,7 +325,8 @@ export class MFR3000VOperations {
     async sendAutoClockAfterTemporaryCreate(pending) {
         if (!this.autoClockCurrent(pending)) return;
         let submitted=false;
-        const accepted=await this.ports.transport().execute(async () => {
+        const accepted=await this.ports.transactions.execute({ieeeAddr:pending.ieeeAddr,networkAddress:pending.short,
+            deadline:pending.deadline,scope:'cbc-clock'},async lease=>{
             if (!this.autoClockCurrent(pending) || Date.now()>=pending.deadline ||
                 !this.autoClockAcksReady(pending)) return false;
             this.ports.transport().checkReady();
@@ -336,7 +337,8 @@ export class MFR3000VOperations {
             const data=this.ports.codec().syncClock({ieeeAddr:pending.ieeeAddr,modelId:this.modelIdFor(pending.ieeeAddr),clock});
             submitted=true;
             this.ports.logger.debug?.(`[MFR] automatic TX24 submitting after RX18 + D6 + ZCL confirmations; rx18_to_tx_ms=${sentAt-pending.at}; d6_to_tx_ms=${sentAt-pending.d6At}; timezone=${pending.timeZone}`);
-            const receipt=await this.ports.transport().sendFrame({destination:pending.short, sourceEndpoint:0, transactionId, data});
+            const receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId,operation:'clockFollowup'},
+                ()=>this.ports.transport().sendFrame({destination:pending.short, sourceEndpoint:0, transactionId, data}));
             return receipt.accepted;
         });
         if (accepted && this.autoClockCurrent(pending)) {
@@ -495,7 +497,8 @@ export class MFR3000VOperations {
         }
         const authorizedModelId = this.modelIdFor(authorizedIeee);
         let remoteAttempt=null;
-        const result = await this.ports.transport().execute(async () => {
+        const result = await this.ports.transactions.execute({ieeeAddr:authorizedIeee,networkAddress:currentShort,
+            deadline:authorizationDeadline,scope:'cbc-explicit'},async lease=>{
             // The adapter may queue this work. Recheck identity and address
             // immediately before sending; a stale short address is unsafe.
             if (Date.now() >= authorizationDeadline) fail('authorization expired while awaiting transport; no frame sent');
@@ -517,7 +520,8 @@ export class MFR3000VOperations {
                     token:at>=ambiguousUntil&&this.explicitTxInFlight===1 ? remoteOperationId : null};
                 this.remoteAttempt=remoteAttempt;
             }
-            const receipt = await this.ports.transport().sendFrame({destination:currentShort, sourceEndpoint:0, transactionId, data});
+            const receipt = await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId,operation},
+                ()=>this.ports.transport().sendFrame({destination:currentShort, sourceEndpoint:0, transactionId, data}));
             if (!receipt.accepted) fail(`local transport refused request: ${receipt.detail}`);
             return {transactionId, evidence:receipt.evidence};
         });
@@ -723,7 +727,8 @@ export class MFR3000VOperations {
     async sendDefaultResponseJob(job) {
         const data = Buffer.from([0x18, job.seq, 0x0b, 0x00, 0x00]);
         try {
-            await this.ports.transport().execute(async () => {
+            await this.ports.transactions.execute({ieeeAddr:this.ports.targetIeee(),networkAddress:job.sourceNwk,
+                deadline:job.firstRxAt+DEFAULT_RESPONSE_MAX_QUEUE_AGE_MS,scope:'cbc-default-response'},async lease=>{
                 if (!this.ports.isLive() || job.completed) throw new Error('extension stopped');
                 this.ports.transport().checkReady();
                 const dev = this.ports.controller()?.getDeviceByIeeeAddr?.(this.ports.targetIeee());
@@ -732,7 +737,8 @@ export class MFR3000VOperations {
                 job.transactionId = transactionId;
                 // Register before sending; delivery confirmation might arrive early.
                 this.defaultRspConfirms.set(transactionId, job);
-                const receipt = await this.ports.transport().sendFrame({destination:job.sourceNwk, sourceEndpoint:1, transactionId, data, requestAck:true});
+                const receipt = await this.ports.transactions.submit(lease,{sourceEndpoint:1,transactionId,operation:'defaultResponse'},
+                    ()=>this.ports.transport().sendFrame({destination:job.sourceNwk, sourceEndpoint:1, transactionId, data, requestAck:true}));
                 if (!receipt.accepted) {
                     throw new Error(receipt.detail);
                 }

@@ -8,6 +8,7 @@ import {resolveTransport} from './transport.mjs';
 import {AccessOutbox, ACCESS_FILE, accessFresh} from './persistence.mjs';
 import {MFR3000VOperations} from './operations-mfr3000v.mjs';
 import {LC0001Operations} from './operations-lc0001.mjs';
+import {TransactionCoordinator} from './transaction-coordinator.mjs';
 const RECOVERY_POLL_MS = 5000;
 
 /* Application logic uses normalized transport receipts and confirmations. */
@@ -56,6 +57,8 @@ export default class IntelbrasMFRAPS {
             publishRx: meta => this.publishRx(meta),
             publishHaEvents: (decoded,observedAt) => this.publishHaEvents(decoded,observedAt),
         };
+        this.transactions=new TransactionCoordinator(ports);
+        ports.transactions=this.transactions;
         this.mfr3000v=new MFR3000VOperations(ports);
         this.lc0001=new LC0001Operations(ports);
         this.operationServices=new Map([['mfr3000v',this.mfr3000v],['lc0001',this.lc0001]]);
@@ -85,6 +88,7 @@ export default class IntelbrasMFRAPS {
         if (selected !== this.selectedLockIeee || selectedModelId !== this.selectedLockModelId) {
             // A different device MUST NOT inherit arm, operation correlation,
             // ACK queue, biometric events or cached actuator observations.
+            this.transactions.reset();
             for(const service of this.operationServices.values())service.reset();
             this.seenRx.clear();
             this.haReadModel = {lock_state:null, last_access_method:null,
@@ -161,6 +165,7 @@ export default class IntelbrasMFRAPS {
 
     async stop() {
         this.live = false;
+        this.transactions.reset();
         for(const service of this.operationServices.values())service.reset();
         clearInterval(this.recoveryTimer);
         this.recoveryTimer = null;
@@ -462,7 +467,7 @@ export default class IntelbrasMFRAPS {
 
     onTransportConfirm(confirmation) {
         if (!this.live||!this.targetIeee) return;
-        this.activeOperations()?.onConfirm(confirmation);
+        if(this.transactions.acceptConfirmation(confirmation))this.activeOperations()?.onConfirm(confirmation);
     }
 
     onTransportRx({source, sourceNwk, aps, metadata:extra = {}, responseSequence = null}) {

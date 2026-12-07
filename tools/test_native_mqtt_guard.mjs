@@ -263,3 +263,25 @@ test('native authorization expires while waiting in transport queue',async t=>{
     assertNoTx(f);
     assert.equal(f.ext.mfr3000v.basicInFlight,false);
 });
+
+test('target selection A -> ambiguous -> A invalidates queued CBC authorization',async t=>{
+    const f=await fixture(t);
+    f.adapter.pause();
+    const pending=f.native(volume(2));
+    await Promise.resolve();
+    assert.equal(f.ext.transactions.count('cbc-explicit'),1);
+    f.setDevices([f.dev,{...f.dev,ieeeAddr:'0x0011223344556688'}]);
+    assert.equal(f.ext.targetIeee,null);
+    f.setDevices([f.dev]);
+    assert.equal(f.ext.targetIeee,ieeeAddr);
+    f.adapter.resume();
+    await assert.rejects(pending,/target changed while awaiting transport/);
+    assertNoTx(f);
+    assert.equal(f.ext.transactions.count(),0);
+    assertAccepted(await f.native(volume(2)));
+    assertOneTx(f,'setVolume');
+    const [record]=f.ext.transactions.snapshot();
+    assert.equal(record.local,'accepted');
+    assert.equal(record.operation,'setVolume');
+    assert.equal(record.delivery,null);
+});
