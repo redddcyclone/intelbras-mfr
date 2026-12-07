@@ -11,7 +11,8 @@ import logging
 import time
 
 from .credential_bridge import commit_evidence, mailbox_request, reserved_request
-from .operation_contract import mqtt_payload, matches_result
+from .operation_contract import mqtt_payload, matches_result, build_request
+from .managed_controls import ManagedControls, CONTROL_OPERATIONS
 from .managed_enrollment import EnrollmentObservation, READINGS
 from .reset_bridge import commit_reset_evidence, require_reconciled
 
@@ -25,6 +26,7 @@ _RESET_EVIDENCE = "registry_reset_evidence_v1"
 _RESULT = "operation_result_v1"
 _PROGRESS = "credential_progress_v1"
 _PIN_SEALED = "pin_sealed_v1"
+_AUTH_STATUS = "remote_authorization_status"
 _LOCAL_ACTION = {"confirmed": "credential.ack", "reviewed_no_effect": "credential.review",
                  "reviewed_inactive": "credential.review_expired"}
 
@@ -62,6 +64,7 @@ class ManagedCredentialRuntime:
         self._local_requests = {}
         self._enrollment = None
         self._pin_job = None
+        self.controls = ManagedControls()
         self._unsubs = []
         self._started = False
         self._closed = False
@@ -81,6 +84,7 @@ class ManagedCredentialRuntime:
                 (self.topic(_RESULT), self._operation_result),
                 (self.topic(_PROGRESS), self._enrollment_progress),
                 (self.topic(_PIN_SEALED), self._pin_response),
+                (self.topic(_AUTH_STATUS), self._authorization_status),
             ):
                 self._unsubs.append(await self._subscribe(channel, handler, qos=1))
             self._started = True
@@ -103,17 +107,22 @@ class ManagedCredentialRuntime:
 
     async def _inventory(self, msg):
         if not self._closed and msg.topic == self.router.bridge_devices_topic:
+            before = self.router.transport_generation
             self.router.update(msg.payload)
+            if before != self.router.transport_generation:
+                self.controls.invalidate()
             self._invalidate_pin_route()
 
     async def _bridge_state(self, msg):
         if not self._closed and msg.topic == self.router.bridge_state_topic:
-            self.router.update_bridge_state(msg.payload)
+            if self.router.update_bridge_state(msg.payload):
+                self.controls.invalidate()
             self._invalidate_pin_route()
 
     def broker_state(self, connected):
         if not self._closed:
-            self.router.update_broker_state(connected)
+            if self.router.update_broker_state(connected):
+                self.controls.invalidate()
             self._invalidate_pin_route()
 
     def _ticket(self, *, transmit):
@@ -317,9 +326,41 @@ class ManagedCredentialRuntime:
 
     def _require_idle_mailbox(self):
         require_reconciled(self.persistence.committed, self._now())
+        if not self.controls.idle(self._now()):
+            raise ValueError("Control operation still in correlation window")
         op = self._latest_operation()
         if op and (op["state"] not in _LOCAL_ACTION or op.get("mailbox_reconciled") is not True):
             raise ValueError("Previous administrative operation requires reconciliation")
+
+    async def control_request(self, user_id, operation, parameters):
+        """Explicit v1 control intent, not a physical state change."""
+        if operation not in CONTROL_OPERATIONS:
+            raise ValueError("Unsupported control operation")
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            self._require_idle_mailbox()
+            request = build_request(model_id="LC0001", ieee_addr=ticket["ieee"],
+                operation=operation, parameters=parameters, now_ms=self._now())
+            self.controls.start(request, ticket, self._now())
+            self._drop_pin_job()
+            await self._send(request, ticket)
+            return {"operation_id":request["operation_id"],"state":"submitted_unconfirmed",
+                    "physical_confirmed":False}
+
+    async def control_status(self, user_id):
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=False)
+            return self.controls.snapshot(ticket, self._now())
+
+    async def _authorization_status(self, msg):
+        async with self._lock:
+            try:
+                ticket = self._ticket(transmit=False)
+                self.controls.authorization(self._decode(msg, _AUTH_STATUS), ticket, self._now())
+            except (ValueError,TypeError,KeyError,RecursionError):
+                return
 
     async def _send_local(self, request, ticket, op):
         # Correlate only local completion results from our own fresh request.
@@ -336,6 +377,7 @@ class ManagedCredentialRuntime:
             try:
                 ticket = self._ticket(transmit=False)
                 result = self._decode(msg, _RESULT)
+                self.controls.result(result, ticket, self._now())
                 oid = result.get("operation_id")
                 pending = self._local_requests.get(oid)
                 if not pending:

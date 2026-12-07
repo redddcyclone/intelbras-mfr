@@ -701,5 +701,82 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await runtime.enrollment_status("admin",oid))["state"],"requires_review")
         self.assertEqual(len(sent),1)
 
+    def auth_message(self, req, now, event, **fields):
+        from datetime import datetime, timezone
+        return dict(version=1,model_id="LC0001",ieee_addr=IEEE,operation_id=req["operation_id"],
+            operation=req["operation"],event=event,
+            observed_at=datetime.fromtimestamp(now/1000,timezone.utc).isoformat()) | fields
+
+    async def test_managed_control_inspect_register_remote_and_no_optimism(self):
+        p,g = await self.setup_group()
+        rt,_,sent,receive = await self.managed_runtime(p)
+        now = [1796640000000]
+        rt._now = lambda: now[0]
+        with self.assertRaises(ValueError):
+            await rt.control_request("admin","remote.unlock",{})
+        with self.assertRaises(ValueError):
+            await rt.control_request("viewer","authorization.inspect",{})
+        await rt.control_request("admin","authorization.inspect",{})
+        req=sent[-1][1]
+        topic=rt.topic("remote_authorization_status")
+        status=self.auth_message(req,now[0],"status",state="unregistered",expires_at=None,
+                                 registration_operation_id=None,control_operation_id=None)
+        await receive(topic,json.dumps(status),True)
+        await receive(topic,json.dumps(status | {"code":"12345678"}))
+        self.assertIsNone((await rt.control_status("admin"))["authorization"])
+        await receive(topic,json.dumps(status))
+        self.assertEqual((await rt.control_status("admin"))["authorization"]["state"],"unregistered")
+        now[0]+=15000
+        await rt.control_request("admin","authorization.register",{"confirm":"OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"})
+        req=sent[-1][1]
+        with self.assertRaises(ValueError):
+            await rt.reserve_and_send("admin","reserve_enroll",g["profile_id"],"bio","Digital",owner_confirmed=True)
+        confirmed=self.auth_message(req,now[0],"registration_confirmed",state="registered",
+                         expires_at=now[0]//1000+600,registration_operation_id=req["operation_id"],control_operation_id=None)
+        await receive(topic,json.dumps(confirmed | {"registration_operation_id":"f"*32}))
+        self.assertIsNone((await rt.control_status("admin"))["authorization"])
+        await receive(topic,json.dumps(confirmed))
+        now[0]+=60000
+        await rt.control_request("admin","remote.unlock",{})
+        req=sent[-1][1]
+        await receive(topic,json.dumps(self.auth_message(req,now[0],"remote_application_accepted",physical_confirmed=False)))
+        result=await rt.control_status("admin")
+        self.assertEqual(result["operation"]["state"],"remote_application_accepted")
+        self.assertFalse(result["operation"]["physical_confirmed"])
+        now[0]+=60000
+        with self.assertRaises(ValueError):
+            await rt.control_request("admin","remote.unlock",{})
+
+    async def test_managed_control_route_restart_and_volume_clock(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000]
+        rt._now=lambda:now[0]
+        with self.assertRaises(ValueError):
+            await rt.control_request("admin","volume.set",{"level":5})
+        await rt.control_request("admin","volume.set",{"level":3})
+        req=sent[-1][1]
+        result=self.local_completion(req) | {"stage":"delivery","submission":"accepted","delivery":"confirmed","reason":"transport_delivery_observed"}
+        await receive(rt.topic("operation_result_v1"),json.dumps(result))
+        state=await rt.control_status("admin")
+        self.assertEqual(state["operation"]["delivery"],"confirmed")
+        self.assertFalse(state["operation"]["physical_confirmed"])
+        with self.assertRaises(ValueError):
+            await rt.control_request("admin","clock.sync",{"time_zone":"America/Sao_Paulo"})
+        rt.broker_state(False);rt.broker_state(True)
+        await receive(rt.router.bridge_state_topic,"online",True)
+        self.assertIsNone((await rt.control_status("admin"))["operation"])
+        with self.assertRaises(ValueError):
+            await rt.control_request("admin","clock.sync",{"time_zone":"America/Sao_Paulo"})
+        now[0]+=60000
+        await rt.control_request("admin","clock.sync",{"time_zone":"America/Sao_Paulo"})
+        self.assertEqual(sent[-1][1]["operation"],"clock.sync")
+        await rt.close()
+        q=self.persistence();await q.load()
+        restarted,_,again,_=await self.managed_runtime(q)
+        self.assertEqual(again,[])
+        with self.assertRaises(ValueError):
+            await restarted.control_request("admin","remote.lock",{})
+
 if __name__ == "__main__":
     unittest.main()

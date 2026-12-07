@@ -82,6 +82,33 @@ def register_managed_services(hass, runtime):
         add("managed_enrollment_cancel", {vol.Required("operation_id"): ID,
             vol.Required("confirmation"): OWNER},
             lambda u,d: runtime.cancel_enrollment(u,d["operation_id"]))
+        add("managed_control_status", {}, lambda u,d: runtime.control_status(u))
+        add("managed_authorization_inspect", {}, lambda u,d: runtime.control_request(u,"authorization.inspect",{}))
+        add("managed_authorization_register", {vol.Required("confirmation"):
+            vol.In(["OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"])},
+            lambda u,d: runtime.control_request(u,"authorization.register",{"confirm":d["confirmation"]}))
+        add("managed_authorization_adopt", {vol.Required("confirmation"):
+            vol.In(["OWNER_VERIFIED_LEGACY_AUTHORIZATION"])},
+            lambda u,d: runtime.control_request(u,"authorization.adopt",{"confirm":d["confirmation"]}))
+        add("managed_authorization_renew", {vol.Required("confirmation"): OWNER},
+            lambda u,d: runtime.control_request(u,"authorization.renew",{}))
+        add("managed_authorization_recover", {vol.Required("expected_operation_id"): ID,
+            vol.Required("confirmation"): vol.In(["OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"])},
+            lambda u,d: runtime.control_request(u,"authorization.recover",{
+                "confirm":d["confirmation"],"expected_operation_id":d["expected_operation_id"]}))
+        add("managed_authorization_resume", {vol.Required("expected_operation_id"): ID,
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_CONTROL_IDLE"])},
+            lambda u,d: runtime.control_request(u,"authorization.resume",{
+                "confirm":d["confirmation"],"expected_operation_id":d["expected_operation_id"]}))
+        add("managed_remote_lock", {vol.Required("confirmation"): OWNER},
+            lambda u,d: runtime.control_request(u,"remote.lock",{}))
+        add("managed_remote_unlock", {vol.Required("confirmation"): OWNER},
+            lambda u,d: runtime.control_request(u,"remote.unlock",{}))
+        add("managed_volume_set", {vol.Required("level"): vol.All(int,vol.Range(min=0,max=3)),
+            vol.Required("confirmation"): OWNER},
+            lambda u,d: runtime.control_request(u,"volume.set",{"level":d["level"]}))
+        add("managed_clock_sync", {vol.Required("time_zone"): str, vol.Required("confirmation"): OWNER},
+            lambda u,d: runtime.control_request(u,"clock.sync",{"time_zone":d["time_zone"]}))
         add("managed_operation_replay", {vol.Required("operation_id"): ID},
             lambda u,d: recover(u,"replay",d))
         add("managed_operation_reconcile", {vol.Required("operation_id"): ID},
