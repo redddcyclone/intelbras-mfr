@@ -78,3 +78,19 @@ test('managed credential route accepts RFID only in verified managed projection'
     h.user.is_admin=false;
     assert.equal((await context.window.guardRoute('credential',h,'?record='+record)).allowed,false);
 });
+
+
+test('managed enrollment uses the existing mode card and reads the managed projection without CBC registry_state',async()=>{
+    const code=readFileSync(new URL('../custom_components/intelbras_mfr/local-forms.js',import.meta.url),'utf8');
+    const defined=new Map(),profile='a'.repeat(32);
+    const context={window:{},location:{search:'?user=5&generation=0&profile='+profile},URLSearchParams,
+        HTMLElement:class {},customElements:{get:n=>defined.get(n),define:(n,c)=>defined.set(n,c)}};
+    vm.runInNewContext(code,context);
+    const Card=defined.get('intelbras-mfr-enrollment-mode-card');
+    const row={id:5,generation:0,profile_id:profile,status:'confirmed',name:'Morador'};
+    const response={available:true,state:'native',transmitted:false,values:{model_id:'LC0001',generation:0,display_truncated:false,registry_storage:{status:'verified'},users:[row]}};
+    const fake={_config:{model_id:'LC0001'},_call:async name=>{assert.equal(name,'registry_projection_snapshot');return response;}};
+    assert.equal(await Card.prototype._readTarget.call(fake),row);
+    response.values.model_id='4UYLTLTE';
+    await assert.rejects(Card.prototype._readTarget.call(fake),/registry unavailable/);
+});

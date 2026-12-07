@@ -147,7 +147,7 @@
     return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
   }
   const policyTEN={"Permanente":"Permanent","Por período":"Limited period","Digital":"Fingerprint","Nova pessoa":"New person","Permissão de acesso":"Access permission","Permissão atual: ":"Current permission: ","Não informada":"Not set","Formulário disponível somente para administrador conectado.":"Form available to connected administrators only.","Nome da pessoa":"Person name","Usuário do Home Assistant":"Home Assistant user","Nenhum usuário":"No user","Data inicial":"Start date","Data final":"End date","A partir das":"From","Até às (inclusive)":"Until (inclusive)","Confira as datas e horários.":"Check the dates and times.","Dias permitidos":"Allowed days","Todos os dias":"Every day","Segunda a sexta":"Monday to Friday","Fim de semana":"Weekend","Acesso permitido todos os dias, sem restrição de horário.":"Access allowed every day, without time restrictions.","Primeiro acesso":"First credential","Tentar novamente":"Try again","Descartar alterações não salvas?":"Discard unsaved changes?","Criar pessoa e cadastrar acesso":"Create person and enroll credential","Salvar permissões":"Save permissions","Salvar rascunho":"Save draft","Salvando permissões…":"Saving permissions…","Criando pessoa…":"Creating person…","Carregando…":"Loading…","Complete os campos de data e horário.":"Complete the date and time fields.","Alterações não salvas. Salve o rascunho antes de aplicar.":"Unsaved changes. Save the draft before applying.","Selecione pelo menos um dia para aplicar.":"Select at least one day to apply.","Todos os dias selecionados.":"All days selected.","Rascunho carregado. Nenhum comando enviado.":"Draft loaded. No command sent.","Não foi possível carregar o formulário. Tente novamente.":"Could not load the form. Try again.","Rascunho salvo. Nenhum comando enviado à fechadura.":"Draft saved. No command sent to the lock.","Não foi possível salvar. O rascunho pode ter mudado; recarregue antes de tentar novamente.":"Could not save. The draft may have changed; reload before retrying.","Os dados mudaram. Volte à pessoa e abra o formulário novamente.":"The data has changed. Return to the person and reopen the form.","Fique ao lado da fechadura.":"Stay next to the lock.","Mantenha uma forma alternativa de acesso.":"Keep an alternative means of access.","Criar pessoa?":"Create person?","Alterar permissões?":"Change permissions?","Cadastrar":"Enroll","Salvar":"Save","Alteração cancelada.":"Change cancelled.","Permissões salvas com sucesso.":"Permissions saved successfully.","Não foi possível confirmar a alteração. Confira a fechadura antes de repetir.":"Could not confirm the change. Check the lock before retrying.","Solicitação enviada.":"Request sent.","Não foi possível iniciar. Confira se há outra operação em andamento.":"Could not start. Check whether another operation is in progress.","Não foi possível concluir. Confira a fechadura antes de tentar novamente.":"Could not complete. Check the lock before retrying.","Seg":"Mon","Ter":"Tue","Qua":"Wed","Qui":"Thu","Sex":"Fri","Sáb":"Sat","Dom":"Sun","Segunda-feira":"Monday","Terça-feira":"Tuesday","Quarta-feira":"Wednesday","Quinta-feira":"Thursday","Sexta-feira":"Friday","Sábado":"Saturday","Domingo":"Sunday","a":"to","às":"to"};
-  policyEN['Grupo']='Group';policyEN['Confirme que este grupo não contém acessos externos à integração.']='Confirm that this group contains no credentials outside the integration.';
+  policyTEN['Grupo']='Group';policyTEN['Confirme que este grupo não contém acessos externos à integração.']='Confirm that this group contains no credentials outside the integration.';
   const policyT=(h,m)=>/^pt(?:[-_]|$)/i.test(h?.locale?.language||h?.language||"pt-BR")?m:policyTEN[m]||m;
   class PolicyFormCard extends HTMLElement {
     _t(message){return policyT(this._hass,message);}
@@ -183,6 +183,7 @@
     }
     async _loadManaged(){
       const epoch=this._epoch;
+      this._managedCreate=null;this._fields=null;
       await this._task(async current=>{
         const [d,a]=await Promise.all([this._call('managed_person_create_form',{}),this._call('account_link_accounts',{})]);
         if(!current()||!this.isConnected)return;
@@ -196,18 +197,19 @@
     async _submitManaged(){
       if(this._busy||this._view?.submit?.disabled||!this._managedCreate?.available)return;
       const label=this._name.trim(),group_id=this._managedGroup,generation=this._managedCreate.generation,account_id=this._accountId||'';
-      this._submitting=true;
+      this._submitting=true;let attempted=false;
       try{await this._task(async current=>{
         const message=this._t('Confirme que este grupo não contém acessos externos à integração.')+'\n'+label+' · #'+group_id;
         if(!await window.IntelbrasMFRPageUI.confirm(this,message,{title:this._t('Criar pessoa?'),confirmText:this._t('Cadastrar')}))return;
         if(!current()||!this.isConnected)return;
+        attempted=true;
         const d=await this._call('managed_person_create',{generation,group_id,label,account_id,confirmation:'OWNER_VERIFIED_UNUSED_GROUP'});
         if(!current()||!this.isConnected)return;
         const u=d?.user;if(d.transmitted!==false||u?.generation!==generation||u?.group_id!==group_id||u?.label!==label||!/^[a-f0-9]{32}$/.test(u.profile_id||''))throw Error('unconfirmed');
         window.history.replaceState({from:'/dashboard-intelbras-mfr/pessoas'},'','/dashboard-intelbras-mfr/cadastro-acesso?user='+group_id+'&generation='+generation+'&profile='+u.profile_id);
         window.dispatchEvent(new CustomEvent('location-changed',{detail:{replace:true}}));
       },this._t('Não foi possível concluir. Confira a fechadura antes de tentar novamente.'));}
-      finally{this._submitting=false;this._managedCreate=null;this._refreshStatus();}
+      finally{this._submitting=false;if(attempted){this._managedCreate=null;this._modeEditable=false;}this._refreshStatus();}
     }
     _dateAt(d){const f=new Intl.DateTimeFormat('en-CA',{timeZone:this._hass.config.time_zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d),parts=Object.fromEntries(f.map(x=>[x.type,x.value]));return `${parts.year}-${parts.month}-${parts.day}`;}
     _freshFields(base){const now=new Date();return {...base,mode:'Permanente',start_date:this._dateAt(now),end_date:this._dateAt(new Date(now.getTime()+86400000)),start_time:'00:00:00',end_time:'23:59:00',...Object.fromEntries(DAYS.map(([k])=>[k,true]))};}
