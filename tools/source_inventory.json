@@ -74,6 +74,7 @@
   "custom_components/intelbras_mfr/operation_contract.py",
   "custom_components/intelbras_mfr/page.js",
   "custom_components/intelbras_mfr/persistence.py",
+  "custom_components/intelbras_mfr/pin-browser-crypto.js",
   "custom_components/intelbras_mfr/pin_reveal.py",
   "custom_components/intelbras_mfr/policy_draft.py",
   "custom_components/intelbras_mfr/policy_storage.py",

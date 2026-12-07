@@ -536,7 +536,8 @@
       card.append(node('h3',null,this._t('Histórico de senhas')));this._archive=node('div');card.append(this._archive);
       this._shown=true;sync();
     }
-    _secureReveal(){return globalThis.isSecureContext===true&&!!globalThis.crypto?.subtle;}
+    _nativeReveal(){return globalThis.isSecureContext===true&&!!globalThis.crypto?.subtle;}
+    _secureReveal(){return this._nativeReveal()||globalThis.IntelbrasMFRPinCrypto?.available()===true;}
     async _readManaged(){
       if(!this.isConnected||!this._allowed||this._readingProjection||this._working)return;
       const epoch=this._projectionEpoch||0,seq=this._projectionSeq=(this._projectionSeq||0)+1;
@@ -563,7 +564,7 @@
       this._managedSubmit.disabled=!ready||(!secure&&!editing)||!this._managedName.value.trim()||
         (this._managedKind.value==='dynamic'?!d?.dynamic_available:!Number.isInteger(reference)||reference<1||reference>255)||
         (scheduled&&!this._scheduleManagedData());
-      this._route.textContent=!d?this._t('Senhas indisponíveis.'):scheduled&&!d.schedule_time_zone?tr('Sincronize o relógio no mesmo fuso do HA antes de programar.','Synchronize the lock clock in the HA time zone before scheduling.'):!secure?tr('Use HTTPS para gerar ou consultar PINs. A consulta segura não está disponível em HTTP local.','Use HTTPS to generate or reveal PINs. Secure reveal is unavailable over local HTTP.'):!d.ready?tr('Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.'):'';
+      this._route.textContent=!d?this._t('Senhas indisponíveis.'):scheduled&&!d.schedule_time_zone?tr('Sincronize o relógio no mesmo fuso do HA antes de programar.','Synchronize the lock clock in the HA time zone before scheduling.'):!secure?tr('Consulta de PIN indisponível. Verifique o carregamento dos recursos locais e a fonte de aleatoriedade do navegador.','PIN reveal unavailable. Check local resources and browser secure random support.'):!d.ready?tr('Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.'):'';
       const op=d?.operation;
       if(this._noticeOverride?.message===this._t('Aguarde a conclusão da operação…')&&op?.state==='confirmed'&&op.mailbox_reconciled)this._noticeOverride=null;
       this._status.textContent=this._noticeOverride?.message||(d?.inactive_review?this._t('Salvando revisão…'):op?tr('Última operação: ','Last operation: ')+op.label+' · '+({confirmed:tr('Confirmada','Confirmed'),uncertain:tr('Não confirmada','Unconfirmed'),reserved:tr('Reservada','Reserved'),reviewed_no_effect:tr('Revisada sem efeito','Reviewed no effect'),reviewed_inactive:tr('Inatividade verificada','Inactivity verified')}[op.state]||op.state):'');
@@ -649,21 +650,30 @@
       if(!this._secureReveal()||!row.can_reveal)return;
       await this._managedAction(async current=>{
         this._hidePin();const visibility=this._pinVisibilityGeneration;
-        const subtle=globalThis.crypto.subtle;
-        const keys=await subtle.generateKey({name:'RSA-OAEP',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['encrypt','decrypt']);
-        const spki=await subtle.exportKey('spki',keys.publicKey);
-        if(!current()||visibility!==this._pinVisibilityGeneration)return;
-        const response=await window.IntelbrasMFRPageUI.readTimeout(this._hass.callWS({type:'intelbras_mfr/pin_reveal',record_id:row.record_id,public_key:btoa(String.fromCharCode(...new Uint8Array(spki)))}),12000);
-        if(response?.version!==1||response.record_id!==row.record_id||!/^[a-f0-9]{32}$/.test(response.request_id||'')||typeof response.ciphertext!=='string')throw Error('invalid response');
-        const label=new TextEncoder().encode(JSON.stringify(['intelbras_mfr.browser_pin.v1',row.record_id,response.request_id]));
-        const plain=new Uint8Array(await subtle.decrypt({name:'RSA-OAEP',label},keys.privateKey,Uint8Array.from(atob(response.ciphertext),c=>c.charCodeAt(0))));
+        const live=()=>current()&&visibility===this._pinVisibilityGeneration&&Date.now()<row.profile.end*1000;
+        let challenge=null,keys=null,plain=null;
         try{
+          if(this._nativeReveal()){
+            const subtle=globalThis.crypto.subtle;
+            keys=await subtle.generateKey({name:'RSA-OAEP',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['encrypt','decrypt']);
+            const spki=await subtle.exportKey('spki',keys.publicKey);
+            challenge={public_key:btoa(String.fromCharCode(...new Uint8Array(spki))),close(){keys=null;},
+              async decrypt(ciphertext,label){return new Uint8Array(await subtle.decrypt({name:'RSA-OAEP',label},keys.privateKey,Uint8Array.from(atob(ciphertext),c=>c.charCodeAt(0))));}};
+          }else{
+            challenge=await globalThis.IntelbrasMFRPinCrypto.create(live);
+          }
+          if(!live())return;
+          const response=await window.IntelbrasMFRPageUI.readTimeout(this._hass.callWS({type:'intelbras_mfr/pin_reveal',record_id:row.record_id,public_key:challenge.public_key}),12000);
+          if(!live())return;
+          if(response?.version!==1||response.record_id!==row.record_id||!/^[a-f0-9]{32}$/.test(response.request_id||'')||typeof response.ciphertext!=='string'||!/^[A-Za-z0-9+/]{342}==$/.test(response.ciphertext))throw Error('invalid response');
+          const label=new TextEncoder().encode(JSON.stringify(['intelbras_mfr.browser_pin.v1',row.record_id,response.request_id]));
+          plain=await challenge.decrypt(response.ciphertext,label);
           const pin=new TextDecoder().decode(plain),pattern=row.kind==='dynamic'?/^[0-9]{8}$/:/^[0-9]{6}$/;
           if(!pattern.test(pin)||!current()||visibility!==this._pinVisibilityGeneration||Date.now()>=row.profile.end*1000)return;
           this._managedRevealed=row.record_id;this._generated.append(node('div','secret',pin));
           const hide=node('button',null,this._t('Ocultar PIN'));hide.onclick=()=>this._hidePin();this._generated.append(hide);
           this._managedHideTimer=setTimeout(()=>this._hidePin(),Math.min(30000,Math.max(0,row.profile.end*1000-Date.now())));
-        }finally{plain.fill(0);}
+        }finally{if(plain)plain.fill(0);challenge?.close();keys=null;}
       });
     }
     _snapshot(){return this._allowed&&this._projection?this._projection:{};}
