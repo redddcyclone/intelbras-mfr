@@ -5,6 +5,7 @@ state. No radio commands, secrets, automatic adoption or HA admission here.
 """
 from copy import deepcopy
 from uuid import uuid4
+from datetime import datetime
 import re
 
 from .credential_identity import physical_identity
@@ -31,6 +32,16 @@ def _label(value):
     return value.strip()
 
 
+def _link_time(value):
+    if not isinstance(value, str) or not 10 <= len(value) <= 50:
+        return False
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.tzinfo is not None and _epoch(int(dt.timestamp()))
+    except (ValueError, OverflowError, OSError):
+        return False
+
+
 class GroupRegistry:
     def __init__(self, ieee_addr, data=None):
         if not isinstance(ieee_addr, str) or not re.fullmatch(r"0x[0-9a-f]{16}", ieee_addr):
@@ -54,12 +65,20 @@ class GroupRegistry:
             raise ValueError("invalid group registry")
         groups, active_groups, ids = {}, set(), set()
         for g in d["groups"]:
-            if (type(g) is not dict or set(g) != {"profile_id","group_id","label","generation","state"}
+            if (type(g) is not dict or set(g) not in ({"profile_id","group_id","label","generation","state"},
+                        {"profile_id","group_id","label","generation","state","ha_account_link"})
                     or not _uuid(g["profile_id"]) or g["profile_id"] in ids
                     or type(g["group_id"]) is not int or not 1 <= g["group_id"] <= 998
                     or type(g["generation"]) is not int or not 0 <= g["generation"] <= d["generation"]
                     or g["state"] not in ("local","retired") or _label(g["label"]) != g["label"]):
                 raise ValueError("invalid group record")
+            if "ha_account_link" in g:
+                link = g["ha_account_link"]
+                if (type(link) is not dict or set(link) != {"profile_id","generation","account_id","since"}
+                        or g["state"] != "local" or link["profile_id"] != g["profile_id"]
+                        or type(link["generation"]) is not int or link["generation"] != g["generation"]
+                        or not _uuid(link["account_id"]) or not _link_time(link["since"])):
+                    raise ValueError("invalid HA account link")
             ids.add(g["profile_id"])
             groups[g["profile_id"]] = g
             if g["state"] == "local":
@@ -116,6 +135,17 @@ class GroupRegistry:
     def rename_group(self, profile_id, label):
         group = self._group(profile_id)
         group["label"] = _label(label)
+        return deepcopy(group)
+
+    def set_account_link(self, profile_id, *, account_id, since):
+        group = self._group(profile_id)
+        if not isinstance(account_id, str) or (account_id and not _uuid(account_id)) or not _link_time(since):
+            raise ValueError("invalid HA account link")
+        if account_id:
+            group["ha_account_link"] = dict(profile_id=profile_id, generation=group["generation"],
+                                           account_id=account_id, since=since)
+        else:
+            group.pop("ha_account_link", None)
         return deepcopy(group)
 
     def capacity(self, kind):
@@ -189,6 +219,7 @@ class GroupRegistry:
         for group in self._data["groups"]:
             if group["state"] == "local":
                 group["state"] = "retired"
+                group.pop("ha_account_link", None)
         for row in self._data["credentials"]:
             if row["state"] == "confirmed":
                 row["state"] = "retired"
@@ -201,4 +232,5 @@ class GroupRegistry:
         if owner_verified is not True or any(r["profile_id"] == profile_id and r["state"] == "confirmed" for r in self._data["credentials"]):
             raise ValueError("verified empty group required")
         group["state"] = "retired"
+        group.pop("ha_account_link", None)
         return deepcopy(group)

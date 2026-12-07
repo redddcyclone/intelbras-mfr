@@ -68,6 +68,9 @@ class ManagedCredentialRuntime:
         self._pin_job = None
         self.controls = ManagedControls()
         self.native = ManagedTelemetry(router, lambda: self._now())
+        self.native.data.update(lock=self._lock, managed_runtime=self)
+        from .account_link import AccountLinkForm
+        self.account_form = AccountLinkForm(hass, self.native.data, None)
         self._identity_snapshot = persistence.committed
         self._identity_since = self._now()
         self._identity_listeners = getattr(persistence, "group_commit_listeners", None)
@@ -147,6 +150,7 @@ class ManagedCredentialRuntime:
             unsubscribe()
         self._unsubs.clear()
         self._local_requests.clear()
+        self.native.data.pop("remote_access_intents", None)
         self._enrollment = None
         self._drop_pin_job()
         self.native.notify()
@@ -256,12 +260,24 @@ class ManagedCredentialRuntime:
                     inventory = self._identity_inventory(payload["observed_at"], now)
                     key, event = managed_access_projection(payload, self.router.ieee, now=received,
                                                            inventory=inventory)
+                    from .account_link import managed_linked_account, eligible
+                    from .remote_access import actor_for
+                    account_id = (actor_for(self.native.data, payload, now=received)
+                                  if method == "remote" else managed_linked_account(inventory, event))
+                    account_name = ""
+                    if account_id:
+                        try:
+                            user = await self.hass.auth.async_get_user(account_id)
+                            if eligible(user) and user.id == account_id:
+                                account_name = user.name or "Sem nome"
+                        except Exception:
+                            _LOGGER.warning("MFR: managed access account lookup unavailable")
                 async with self._alert_lock:
                     if not self.native_available() or self.router.transport_generation != generation:
                         return
                     history = self.native.data.get("access_history")
                     if history is not None:
-                        inserted = await history.append_once(event, key)
+                        inserted = await history.append_once(event, key, account_name=account_name)
                         if inserted is False:
                             return
                     if not self.native_available() or self.router.transport_generation != generation:
@@ -564,9 +580,9 @@ class ManagedCredentialRuntime:
     async def control_request(self, user_id, operation, parameters, *, expected_ticket=None):
         """Administrative service boundary remains administrator-only."""
         return await self._control_request(operation, parameters, lambda: self._admin(user_id),
-                                           expected_ticket=expected_ticket)
+                                           expected_ticket=expected_ticket, account_id=user_id)
 
-    async def _control_request(self, operation, parameters, authorize, *, expected_ticket=None):
+    async def _control_request(self, operation, parameters, authorize, *, expected_ticket=None, account_id=None):
         if operation not in CONTROL_OPERATIONS:
             raise ValueError("Unsupported control operation")
         async with self._lock:
@@ -578,6 +594,12 @@ class ManagedCredentialRuntime:
             request = build_request(model_id="LC0001", ieee_addr=ticket["ieee"],
                 operation=operation, parameters=parameters, now_ms=self._now())
             self.controls.start(request, ticket, self._now())
+            if operation == "remote.unlock":
+                from datetime import datetime, timezone
+                from .remote_access import remember
+                remember(self.native.data, ticket, account_id,
+                         datetime.fromtimestamp(self.controls.job["sent_at"]/1000, timezone.utc),
+                         operation_id=request["operation_id"])
             self._drop_pin_job()
             await self._send(request, ticket)
             return {"operation_id":request["operation_id"],"state":"submitted_unconfirmed",
@@ -619,7 +641,8 @@ class ManagedCredentialRuntime:
         self.native.data["listeners"].add(observe)
         try:
             authorize = (lambda: self._native_authorize(user_id)) if self._native_authorize is not None else (lambda: self._admin(user_id))
-            result = await self._control_request(operation, {}, authorize, expected_ticket=ticket)
+            result = await self._control_request(operation, {}, authorize, expected_ticket=ticket,
+                account_id=getattr(user_id, "user_id", user_id if isinstance(user_id, str) else None))
             request_id = result["operation_id"]
             observe()
             result = await asyncio.wait_for(pending, 15)

@@ -533,6 +533,10 @@ class GroupRegistryState:
         self._idle()
         return self.registry.rename_group(profile_id, label)
 
+    def set_account_link(self, profile_id, *, account_id, since):
+        self._idle()
+        return self.registry.set_account_link(profile_id, account_id=account_id, since=since)
+
     def _new(self, action, profile_id, kind, label, record_id=None, slot=None):
         self._idle()
         group = self.registry._group(profile_id)

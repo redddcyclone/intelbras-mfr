@@ -1443,5 +1443,94 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(history.fault)
         self.assertEqual(sent,[])
 
+    async def test_managed_account_link_form_and_history_badges(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p,enabled=False)
+        now=[rt._now()+5000];rt._now=lambda:now[0]
+        ctx=rt.native.data;self.hass.data={DOMAIN:ctx}
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+        history=AccessHistory(self.hass,ctx,Path(self.tmp.name)/"history.sqlite3")
+        await history.load();ctx["access_history"]=history
+        uid="a"*32
+        users={"admin":SimpleNamespace(id="admin",is_active=True,is_admin=True,name="Admin"),
+               uid:SimpleNamespace(id=uid,is_active=True,is_admin=False,name="Pessoa Teste"),
+               "b"*32:SimpleNamespace(id="b"*32,is_active=False,is_admin=False,name="Inativa")}
+        async def get_user(id):return users.get(id)
+        async def get_users():return list(users.values())
+        self.hass.auth=SimpleNamespace(async_get_user=get_user,async_get_users=get_users)
+        form=rt.account_form;admin=SimpleNamespace(user_id="admin")
+        target=dict(profile_id=g["profile_id"],generation=0)
+        with self.assertRaises(ValueError):
+            await form.read(SimpleNamespace(user_id=uid),**target)
+        op=await p.mutate_group("reserve_enroll",g["profile_id"],"rfid","Tag")
+        await p.mutate_group("confirm",self.proof(op,slot=2))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        form_data=await form.read(admin,**target)
+        self.assertEqual([x["id"] for x in form_data["accounts"]],[uid])
+        with self.assertRaises(ValueError):
+            await form.save(admin,**target,binding=form_data["binding"],account_id="b"*32)
+        await form.save(admin,**target,binding=form_data["binding"],account_id=uid)
+        with self.assertRaises(ValueError):
+            await form.save(admin,**target,binding=form_data["binding"],account_id="")
+        q=self.persistence();await q.load()
+        self.assertEqual(q.committed["registry"]["groups"][0]["ha_account_link"]["account_id"],uid)
+        now[0]+=3000
+        async def access():
+            raw=dict(ieee_addr=IEEE,event="access",method="rfid",access_ref_be32=2,
+                observed_at=datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat())
+            await receive(rt.topic("events"),json.dumps(raw))
+        await access()
+        page=await rt.history_snapshot("admin")
+        self.assertEqual(page["rows"][0]["person"],"Morador")
+        self.assertEqual(page["rows"][0]["ha_account_badge"],"PT")
+        users[uid].name="Outro Nome"
+        now[0]+=3000
+        await access()
+        users[uid].is_active=False
+        now[0]+=3000
+        await access()
+        rows=(await rt.history_snapshot("admin"))["rows"]
+        self.assertEqual([row["ha_account_name"] for row in rows],["","Outro Nome","Pessoa Teste"])
+        current=await form.read(admin,**target)
+        await form.save(admin,**target,binding=current["binding"],account_id="")
+        self.assertNotIn("ha_account_link",p.committed["registry"]["groups"][0])
+        self.assertEqual(sent,[])
+
+    async def test_managed_remote_actor_only_exact_unlock_operation(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[rt._now()+5000];rt._now=lambda:now[0]
+        ctx=rt.native.data;self.hass.data={DOMAIN:ctx}
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+        history=AccessHistory(self.hass,ctx,Path(self.tmp.name)/"history.sqlite3")
+        await history.load();ctx["access_history"]=history
+        uid="a"*32
+        async def get_user(id):return SimpleNamespace(id=id,name="Pessoa Teste",is_active=True,is_admin=id==uid)
+        self.hass.auth=SimpleNamespace(async_get_user=get_user)
+        await rt.control_request(uid,"authorization.inspect",{})
+        req=sent[-1][1]
+        await receive(rt.topic("remote_authorization_status"),json.dumps(self.auth_message(req,now[0],"status",
+            state="registered",expires_at=now[0]//1000+600,registration_operation_id="c"*32,control_operation_id=None)))
+        now[0]+=15000
+        result=await rt.control_request(uid,"remote.unlock",{})
+        self.assertNotIn(uid,json.dumps(sent))
+        now[0]+=1000
+        async def access(oid):
+            await receive(rt.topic("events"),json.dumps(dict(ieee_addr=IEEE,event="access",method="remote",
+                remote_operation_id=oid,observed_at=datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat())))
+        await access("f"*32)
+        now[0]+=1000
+        await access(result["operation_id"])
+        rows=(await rt.history_snapshot(uid))["rows"]
+        self.assertEqual([row["ha_account_badge"] for row in rows],["PT",""])
+        self.assertTrue(all(not row["person"] for row in rows))
+        self.assertEqual(len(sent),2)
+
 if __name__ == "__main__":
     unittest.main()

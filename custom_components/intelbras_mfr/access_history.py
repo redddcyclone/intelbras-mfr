@@ -43,7 +43,7 @@ def project(event, key, account_name=""):
             identity, int(event.get('emergency_credential') is True),
             account_name.strip()[:128] if isinstance(account_name, str) and (
                 method == 'remote' or (identity == 'identified' and event.get('user_id')
-                and event.get('credential_kind') in ('bio', 'pin')
+                and event.get('credential_kind') in ('bio', 'pin', 'rfid')
                 and event.get('credential_match_count') == 1)) else '')
 
 
@@ -140,7 +140,7 @@ class AccessHistory:
                 except Exception:
                     _LOGGER.exception('MFR: journal refresh failed')
 
-    async def append_once(self, event, key):
+    async def append_once(self, event, key, account_name=""):
         """True: new row; False: duplicate; None: unavailable or failed.
 
         Receipt and row are committed by the same SQLite transaction. Legacy
@@ -149,7 +149,7 @@ class AccessHistory:
         if not self.active() or not self.ready or self.fault:
             return None
         try:
-            inserted = await self.hass.async_add_executor_job(self._insert, project(event, key))
+            inserted = await self.hass.async_add_executor_job(self._insert, project(event, key, account_name))
         except Exception:
             self.fault = True
             _LOGGER.exception('MFR: access journal write failed')

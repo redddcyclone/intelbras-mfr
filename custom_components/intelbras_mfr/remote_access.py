@@ -21,14 +21,16 @@ def _pending(ctx, now):
     return entries
 
 
-def remember(ctx, ticket, account_id, sent_at):
+def remember(ctx, ticket, account_id, sent_at, *, operation_id=None):
     """No account identity is sent to the broker or written to a pending store."""
     if not valid_token(account_id):
         return None
     entries = _pending(ctx, sent_at)
     if len(entries) >= MAX_PENDING:
         return None
-    token = uuid4().hex
+    token = uuid4().hex if operation_id is None else operation_id
+    if not valid_token(token) or token in entries:
+        return None
     entries[token] = dict(ticket=dict(ticket), account_id=account_id, sent_at=sent_at, claim=None)
     return token
 

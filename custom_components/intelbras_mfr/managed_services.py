@@ -62,6 +62,13 @@ def register_managed_services(hass, runtime):
             lambda u,d: runtime.history_snapshot(u,d.get("before_id")))
         add("dashboard_history_clear", {vol.Required("kind"): vol.In(["access"])},
             lambda u,d: runtime.history_clear(u))
+        from types import SimpleNamespace
+        context = lambda uid: SimpleNamespace(user_id=uid)
+        add("account_link_accounts", {}, lambda u,d: runtime.account_form.accounts(context(u)))
+        target = {vol.Required("profile_id"): ID, vol.Required("generation"): vol.All(int,vol.Range(min=0))}
+        add("account_link_read", target, lambda u,d: runtime.account_form.read(context(u), **d))
+        add("account_link_save", {**target, vol.Required("binding"): vol.Match(r"^[a-f0-9]{64}$"),
+            vol.Required("account_id"): vol.Any("", ID)}, lambda u,d: runtime.account_form.save(context(u), **d))
         add("managed_user_create", {vol.Required("group_id"): vol.All(int, vol.Range(min=1,max=998)),
             vol.Required("label"): LABEL},
             lambda u,d: metadata(u,"create_group",d["group_id"],d["label"]))
