@@ -1,0 +1,257 @@
+"""LC0001 HA runtime composition and serialized credential MQTT I/O.
+
+Internal entry runtime, not a public service or a second integration.
+MQTT ACLs must restrict administrative writers and evidence publishers.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+
+from .credential_bridge import commit_evidence, mailbox_request, reserved_request
+from .operation_contract import mqtt_payload
+from .reset_bridge import commit_reset_evidence, require_reconciled
+
+_LOGGER = logging.getLogger(__name__)
+_RESERVATIONS = frozenset({
+    "reserve_enroll", "reserve_delete", "reserve_group_delete",
+    "reserve_temporal_create", "reserve_temporal_edit", "reserve_temporal_delete",
+})
+_EVIDENCE = "credential_evidence_v1"
+_RESET_EVIDENCE = "registry_reset_evidence_v1"
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+class ManagedCredentialRuntime:
+    """Bind one verified registry to a live MQTT route.
+
+    All methods are called on the HA event loop. No startup publish, no RF
+    retry, no user-provided evidence or arbitrary v1 command service.
+    """
+    def __init__(self, hass, persistence, router, *, subscribe, publish,
+                 allow_transmit, now_ms=None):
+        if (persistence.model_id != "LC0001" or router.model_id != "LC0001"
+                or router.bound_ieee != persistence.ieee_addr or persistence.fault
+                or persistence.committed is None):
+            raise ValueError("Managed runtime binding mismatch")
+        self.hass = hass
+        self.persistence = persistence
+        self.router = router
+        self._subscribe = subscribe
+        self._publish = publish
+        self._allow_transmit = allow_transmit
+        self._now = now_ms or (lambda: time.time_ns() // 1_000_000)
+        self._lock = asyncio.Lock()
+        self._unsubs = []
+        self._started = False
+        self._closed = False
+
+    def topic(self, channel):
+        return f"{self.router.base_topic}/intelbras_mfr/{channel}"
+
+    async def start(self):
+        if self._closed or self._started or self._unsubs:
+            raise ValueError("Runtime already started or closed")
+        try:
+            for channel, handler in (
+                (self.router.bridge_devices_topic, self._inventory),
+                (self.router.bridge_state_topic, self._bridge_state),
+                (self.topic(_EVIDENCE), self._credential_evidence),
+                (self.topic(_RESET_EVIDENCE), self._reset_evidence),
+            ):
+                self._unsubs.append(await self._subscribe(channel, handler, qos=1))
+            self._started = True
+        except BaseException:
+            await self.close()
+            raise
+
+    async def close(self):
+        self._closed = True
+        self._started = False
+        for unsubscribe in self._unsubs:
+            unsubscribe()
+        self._unsubs.clear()
+        # Drain any mutation already in progress before the entry can reload.
+        async with self._lock:
+            pass
+
+    async def _inventory(self, msg):
+        if not self._closed and msg.topic == self.router.bridge_devices_topic:
+            self.router.update(msg.payload)
+
+    async def _bridge_state(self, msg):
+        if not self._closed and msg.topic == self.router.bridge_state_topic:
+            self.router.update_bridge_state(msg.payload)
+
+    def broker_state(self, connected):
+        if not self._closed:
+            self.router.update_broker_state(connected)
+
+    def _ticket(self, *, transmit):
+        if (not self._started or self._closed or self.persistence.fault
+                or self.router.model_id != "LC0001"
+                or self.router.broker_connected is not True):
+            raise ValueError("Managed runtime unavailable")
+        ticket = self.router.require_ticket()
+        if ticket["ieee"] != self.persistence.ieee_addr:
+            raise ValueError("Managed runtime target changed")
+        if transmit and (not self.hass.is_running or self._allow_transmit() is not True):
+            raise ValueError("Transmission disabled")
+        return ticket
+
+    async def _admin(self, user_id):
+        user = await self.hass.auth.async_get_user(user_id) if user_id else None
+        if user is None or not user.is_active or not user.is_admin:
+            raise ValueError("Identified active administrator required")
+
+    async def _send(self, request, ticket):
+        if self._ticket(transmit=True) != ticket:
+            raise ValueError("MQTT route changed")
+        if request["expires_at"] <= self._now():
+            raise ValueError("Request expired before publish")
+        if request["target"] != {"ieee_addr": ticket["ieee"], "model_id": "LC0001"}:
+            raise ValueError("Request target mismatch")
+        await asyncio.wait_for(self._publish(
+            ticket["topic"], json.dumps(mqtt_payload(request), separators=(",", ":")),
+            qos=1, retain=False), timeout=3)
+
+    async def reserve_and_send(self, user_id, method, *args, owner_confirmed=False, **kwargs):
+        """Only a new durable reservation can originate a radio operation.
+
+        Mark uncertain BEFORE publishing, including if HA dies before publish.
+        Existing reservations can only be inspected/reviewed, never dispatched.
+        """
+        if method not in _RESERVATIONS or owner_confirmed is not True:
+            raise ValueError("Explicit administrative operation required")
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            require_reconciled(self.persistence.committed, self._now())
+            op = await self.persistence.mutate_group(method, *args, **kwargs)
+            request = reserved_request(self.persistence, op["operation_id"], now_ms=self._now())
+            await self.persistence.mutate_group("mark_uncertain", op["operation_id"])
+            await self._admin(user_id)
+            await self._send(request, ticket)
+            return op["operation_id"]
+
+    async def replay_evidence(self, user_id, operation_id):
+        """Explicit local Z2M evidence replay, never a credential retransmission."""
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            request = mailbox_request(self.persistence, operation_id, now_ms=self._now(),
+                                      action="credential.result")
+            await self._send(request, ticket)
+
+    def _decode(self, msg, channel):
+        if (getattr(msg, "topic", None) != self.topic(channel)
+                or getattr(msg, "retain", None) is not False):
+            raise ValueError("Not a live evidence message")
+        raw = getattr(msg, "payload", None)
+        if not isinstance(raw, str) or len(raw) > 8192:
+            raise ValueError("Invalid evidence payload")
+        parsed = json.loads(raw, object_pairs_hook=_unique_object)
+        if type(parsed) is not dict:
+            raise ValueError("Invalid evidence object")
+        return parsed
+
+    async def _credential_evidence(self, msg):
+        async with self._lock:
+            try:
+                ticket = self._ticket(transmit=False)
+                parsed = self._decode(msg, _EVIDENCE)
+                require_reconciled(self.persistence.committed, self._now())
+                ack = await commit_evidence(self.persistence, parsed,
+                    trusted_live_message=True, now_ms=self._now())
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return
+            except Exception:
+                _LOGGER.error("MFR: managed credential evidence persistence failed")
+                return
+            # MQTT publication is not proof that Z2M persisted the ACK. If it
+            # fails, explicit replay of this evidence can reattempt the ACK.
+            try:
+                await self._send(ack, ticket)
+            except Exception:
+                _LOGGER.warning("MFR: managed credential acknowledgement unavailable")
+
+    async def _reset_evidence(self, msg):
+        async with self._lock:
+            try:
+                self._ticket(transmit=False)
+                parsed = self._decode(msg, _RESET_EVIDENCE)
+                await commit_reset_evidence(self.persistence, parsed,
+                    trusted_live_message=True, now_ms=self._now())
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return
+            except Exception:
+                _LOGGER.error("MFR: reset reconciliation evidence persistence failed")
+
+
+async def async_setup_managed_entry(hass, entry, cfg):
+    """HA composition root for the managed model (admission remains gated).
+
+    Only the credential runtime is wired in this slice. Native entities,
+    services, reset initiation and private PIN WebSocket are subsequent work.
+    """
+    from homeassistant.components import mqtt
+    from homeassistant.components.mqtt.const import MQTT_CONNECTION_STATE
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
+    from homeassistant.helpers.storage import Store
+    from .const import DOMAIN, STORAGE_KEY, STORAGE_VERSION
+    from .persistence import RegistryPersistence
+    from .router import MFRDeviceRouter, initial_broker_state, mqtt_base, normalize_ieee
+
+    if DOMAIN in hass.data or cfg.get("model_id") != "LC0001":
+        return False
+    runtime = None
+    remove_broker = None
+    try:
+        ieee = normalize_ieee(cfg.get("ieee_addr"))
+        router = MFRDeviceRouter(mqtt_base(cfg.get("base_topic"), cfg.get("mqtt_topic")),
+                                 ieee, "LC0001", managed_model=True)
+        store = Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True, atomic_writes=True)
+        persistence = RegistryPersistence(hass, store, model_id="LC0001", ieee_addr=ieee)
+        # A fresh entry must start without permission to transmit.
+        from .fresh_install import fresh_disk
+        fresh = await hass.async_add_executor_job(fresh_disk, hass.config.path())
+        if (fresh and cfg.get("allow_transmit") is True
+                or not fresh and not await hass.async_add_executor_job(persistence.path.exists)):
+            raise ValueError("Managed registry startup refused")
+        await persistence.load()
+        ctx = {"entry_id": entry.entry_id, "router": router, "persistence": persistence}
+        runtime = ManagedCredentialRuntime(hass, persistence, router,
+            subscribe=lambda *a, **kw: mqtt.async_subscribe(hass, *a, **kw),
+            publish=lambda *a, **kw: mqtt.async_publish(hass, *a, **kw),
+            allow_transmit=lambda: hass.data.get(DOMAIN) is ctx and cfg.get("allow_transmit") is True)
+        ctx["managed_runtime"] = runtime
+        remove_broker = async_dispatcher_connect(hass, MQTT_CONNECTION_STATE, runtime.broker_state)
+        runtime.broker_state(initial_broker_state(hass))
+        await runtime.start()
+        hass.data[DOMAIN] = ctx
+        entry.async_on_unload(remove_broker)
+        async def reload_entry(hass, entry):
+            await hass.config_entries.async_reload(entry.entry_id)
+        entry.async_on_unload(entry.add_update_listener(reload_entry))
+        return True
+    except BaseException as ex:
+        if remove_broker is not None:
+            remove_broker()
+        if runtime is not None:
+            await runtime.close()
+        if runtime is not None and hass.data.get(DOMAIN, {}).get("managed_runtime") is runtime:
+            hass.data.pop(DOMAIN, None)
+        if not isinstance(ex, Exception):
+            raise
+        _LOGGER.error("MFR: managed runtime setup refused (%s)", type(ex).__name__)
+        return False

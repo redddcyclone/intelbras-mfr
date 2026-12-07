@@ -465,5 +465,106 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await commit_reset_evidence(q,evidence,trusted_live_message=True,now_ms=now+15000)
         self.assertEqual(q.committed["operations"][0]["reconciled_at"],now)
 
+    async def managed_runtime(self, p, *, enabled=True):
+        from intelbras_mfr.managed_runtime import ManagedCredentialRuntime
+        from intelbras_mfr.router import MFRDeviceRouter
+        router = MFRDeviceRouter("lab/z2m", IEEE, "LC0001", managed_model=True)
+        callbacks, sent = {}, []
+        async def subscribe(topic, handler, *, qos):
+            self.assertEqual(qos, 1)
+            callbacks[topic] = handler
+            return lambda: callbacks.pop(topic, None)
+        async def publish(topic, raw, *, qos, retain):
+            self.assertEqual(qos, 1)
+            self.assertIs(retain, False)
+            req = json.loads(json.loads(raw)["mfr_operation_v1"])
+            sent.append((topic, req))
+        async def user(user_id):
+            return SimpleNamespace(is_active=True, is_admin=user_id == "admin")
+        self.hass.auth = SimpleNamespace(async_get_user=user)
+        self.hass.is_running = True
+        runtime = ManagedCredentialRuntime(self.hass, p, router, subscribe=subscribe,
+                   publish=publish, allow_transmit=lambda: enabled, now_ms=lambda: 1796640000000)
+        await runtime.start()
+        self.addAsyncCleanup(runtime.close)
+        runtime.broker_state(True)
+        async def receive(topic, payload, retain=False):
+            await callbacks[topic](SimpleNamespace(topic=topic, payload=payload, retain=retain))
+        await receive(router.bridge_devices_topic, json.dumps([
+            dict(model_id="LC0001", ieee_address=IEEE, friendly_name="lock")]), True)
+        await receive(router.bridge_state_topic, "online", True)
+        self.assertEqual(sent, [])
+        return runtime, callbacks, sent, receive
+
+    async def test_managed_runtime_dispatch_and_live_evidence(self):
+        p,g = await self.setup_group()
+        runtime, callbacks, sent, receive = await self.managed_runtime(p)
+        with self.assertRaises(ValueError):
+            await runtime.reserve_and_send("viewer","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        self.assertEqual(p.committed["operations"], [])
+        oid = await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        op = p.committed["operations"][0]
+        self.assertEqual(op["state"], "uncertain")
+        self.assertEqual(sent[0][0], "lab/z2m/lock/set")
+        self.assertEqual(sent[0][1]["operation_id"], oid)
+        self.assertEqual(json.loads(self.path.read_bytes())["data"]["operations"][0]["state"],"uncertain")
+        topic = runtime.topic("credential_evidence_v1")
+        proof = self.proof(op) | {"version":1}
+        await receive(topic,json.dumps(proof),True)
+        await receive(topic,json.dumps(proof | {"ieee_addr":"0x0011223344556678"}))
+        await receive(topic,json.dumps(proof)[:-1]+',"version":1}')
+        self.assertEqual(len(sent),1)
+        self.assertEqual(p.committed["operations"][0]["state"],"uncertain")
+        await receive(topic,json.dumps(proof))
+        self.assertEqual(p.committed["operations"][0]["state"],"confirmed")
+        self.assertEqual(sent[-1][1]["operation"],"credential.ack")
+        await receive(topic,json.dumps(proof))
+        self.assertEqual(len(p.committed["registry"]["credentials"]),1)
+        self.assertEqual(sent[-1][1]["operation"],"credential.ack")
+        await runtime.close()
+        self.assertEqual(callbacks,{})
+
+    async def test_managed_runtime_restart_never_resends(self):
+        p,g = await self.setup_group()
+        runtime, _, sent, _ = await self.managed_runtime(p)
+        oid = await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"bio","Digital",owner_confirmed=True)
+        await runtime.close()
+        q = self.persistence()
+        await q.load()
+        restarted, _, again, receive = await self.managed_runtime(q)
+        self.assertEqual(again, [])
+        with self.assertRaises(ValueError):
+            await restarted.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        await restarted.replay_evidence("admin",oid)
+        self.assertEqual([req["operation"] for _,req in again],["credential.result"])
+        await receive(restarted.topic("credential_evidence_v1"),json.dumps(self.proof(q.committed["operations"][0]) | {"version":1}))
+        self.assertEqual(q.committed["operations"][0]["state"],"confirmed")
+        self.assertEqual([req["operation"] for _,req in again],["credential.result","credential.ack"])
+
+    async def test_managed_runtime_failed_storage_or_route_never_publishes(self):
+        p,g = await self.setup_group()
+        runtime, _, sent, receive = await self.managed_runtime(p)
+        await receive(runtime.router.bridge_devices_topic,json.dumps([
+            dict(model_id="4UYLTLTE",ieee_address=IEEE,friendly_name="lock")]),True)
+        with self.assertRaises(ValueError):
+            await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        await receive(runtime.router.bridge_devices_topic,json.dumps([
+            dict(model_id="LC0001",ieee_address=IEEE,friendly_name="lock")]),True)
+        self.store.fail = True
+        with self.assertRaises(OSError):
+            await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        self.assertEqual(sent,[])
+
+    async def test_managed_runtime_publish_failure_preserves_uncertainty(self):
+        p,g = await self.setup_group()
+        runtime, _, sent, _ = await self.managed_runtime(p)
+        async def fail(*args, **kwargs):
+            raise OSError("MQTT offline")
+        runtime._publish = fail
+        with self.assertRaises(OSError):
+            await runtime.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        self.assertEqual(p.committed["operations"][0]["state"],"uncertain")
+        self.assertEqual(sent,[])
+
 if __name__ == "__main__":
     unittest.main()

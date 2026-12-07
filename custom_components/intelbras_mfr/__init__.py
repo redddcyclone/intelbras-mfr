@@ -1487,6 +1487,14 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
         return False
     cfg = dict(entry.data)
     cfg.update(entry.options)
+    if cfg.get("model_id") == "LC0001":
+        from .model_catalog import model_profile
+        # Do not accidentally run CBC services on a managed registry.
+        if not model_profile("LC0001")["ha_admitted"]:
+            _LOGGER.error("MFR: managed HA runtime not yet admitted")
+            return False
+        from .managed_runtime import async_setup_managed_entry
+        return await async_setup_managed_entry(hass, entry, cfg)
     if not await _async_start_runtime(hass, cfg, origin="entry"):
         return False
     from .access_permissions import OPTION, operator_ids
@@ -1657,6 +1665,10 @@ async def _async_stop_runtime(hass: HomeAssistant) -> None:
 async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     ctx = hass.data.get(DOMAIN)
     if ctx is None:
+        return True
+    if ctx.get("managed_runtime") is not None:
+        await ctx["managed_runtime"].close()
+        hass.data.pop(DOMAIN, None)
         return True
     if not await hass.config_entries.async_unload_platforms(entry, ["lock", "sensor", "switch", "number", "event"]):
         return False

@@ -12,18 +12,18 @@ BASE_RE = re.compile(r"^[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*$")
 MAX_INVENTORY_BYTES = 8_000_000
 KNOWN_MODEL_IDS = frozenset(SUPPORTED_MODELS)
 
-def inventory_model_id(entry):
+def inventory_model_id(entry, models=SUPPORTED_MODELS):
     if not isinstance(entry, dict):
         return None
     model_id = entry.get("model_id")
-    if isinstance(model_id, str) and model_id in KNOWN_MODEL_IDS:
+    if isinstance(model_id, str) and model_id in models:
         return model_id
     definition = entry.get("definition") or {}
     label = definition.get("model") if isinstance(definition, dict) else None
     if isinstance(label, str):
         # Retain the accepted commercial-name aliases without trusting the
         # user-editable MQTT friendly name or arbitrary display strings.
-        for key, canonical in SUPPORTED_MODELS.items():
+        for key, canonical in models.items():
             compact = canonical.replace(" ", "")
             if label in (canonical, compact, canonical.rsplit(" ", 1)[0] + canonical.rsplit(" ", 1)[1]):
                 return key
@@ -61,13 +61,21 @@ def mqtt_base(base_topic=None, legacy_topic=None):
 
 
 class MFRDeviceRouter:
-    def __init__(self, base_topic="zigbee2mqtt", preferred_ieee=None, configured_model_id=None):
+    def __init__(self, base_topic="zigbee2mqtt", preferred_ieee=None, configured_model_id=None, *, managed_model=False):
         if not BASE_RE.fullmatch(base_topic):
             raise ValueError("base_topic MQTT invalido")
         self.base_topic = base_topic
         self.preferred_ieee = normalize_ieee(preferred_ieee) if preferred_ieee else None
         self.bound_ieee = self.preferred_ieee
-        self.model_id = configured_model_id if isinstance(configured_model_id, str) and configured_model_id in SUPPORTED_MODELS else DEFAULT_MODEL_ID
+        self._models = SUPPORTED_MODELS
+        self._required_model = None
+        if managed_model:
+            from .model_catalog import MODEL_PROFILES
+            if configured_model_id != "LC0001" or not self.preferred_ieee:
+                raise ValueError("Managed runtime requires explicit LC0001 and IEEE")
+            self._models = {p["id"]: p["name"] for p in MODEL_PROFILES}
+            self._required_model = configured_model_id
+        self.model_id = configured_model_id if isinstance(configured_model_id, str) and configured_model_id in self._models else DEFAULT_MODEL_ID
         self._status = "awaiting_inventory"
         self._name = None
         self._ieee = None
@@ -144,7 +152,7 @@ class MFRDeviceRouter:
     def snapshot(self):
         return {
             "status": self._status,
-            "model": SUPPORTED_MODELS[self.model_id],
+            "model": self._models[self.model_id],
             "bridge_state": self.bridge_state,
             "broker_connected": self.broker_connected,
             "available": self.available,
@@ -216,7 +224,7 @@ class MFRDeviceRouter:
             valid_ieee = isinstance(ieee, str) and IEEE_RE.fullmatch(ieee.lower())
             # Count compatible hardware even if its topic is malformed. Do not
             # silently discard a second lock that the raw extension will see.
-            model_id = inventory_model_id(d)
+            model_id = inventory_model_id(d, self._models)
             if model_id is not None:
                 compatible.append((ieee.lower() if valid_ieee else None, name))
                 if valid_ieee:
@@ -251,6 +259,9 @@ class MFRDeviceRouter:
             return False
         if self.bound_ieee and ieee != self.bound_ieee:
             self._status = "configured_ieee_not_found"
+            return False
+        if self._required_model is not None and model_ids[ieee] != self._required_model:
+            self._status = "configured_model_mismatch"
             return False
         self.bound_ieee = ieee
         self.model_id = model_ids[ieee]
