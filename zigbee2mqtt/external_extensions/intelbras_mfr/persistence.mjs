@@ -234,3 +234,53 @@ class AccessOutbox {
 }
 
 export {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh};
+
+ // Isolated, opt-in LC0001 owner-approved persistence trial. One record only.
+ // A pending record is written before TX; never infer successful provisioning after a crash.
+const AUTH_TRIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_authorization_trial.json',import.meta.url));
+function validAuthorizationTrialRecord(row) {
+    return !!row && typeof row==='object' && Object.keys(row).length===7 &&
+        row.version===1 && row.model==='LC0001' && typeof row.ieeeAddr==='string' &&
+        normalizedIeee(row.ieeeAddr)===row.ieeeAddr &&
+        typeof row.code==='string' && /^[0-9]{8}$/.test(row.code) &&
+        Number.isInteger(row.start) && Number.isInteger(row.end) &&
+        row.start>=1577836800 && row.end<=4102444800 && row.end-row.start===1800 &&
+        ['pending','confirmed'].includes(row.status);
+}
+class AuthorizationTrialStore {
+    constructor(path=AUTH_TRIAL_FILE) {this.path=path;}
+    read() {
+        let fd;
+        try {
+            fd=fs.openSync(this.path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+            const st=fs.fstatSync(fd);
+            if(!st.isFile()||st.size>2048||(st.mode&0o077)!==0)throw Error();
+            const row=JSON.parse(fs.readFileSync(fd,'utf8'));
+            if(!validAuthorizationTrialRecord(row))throw Error();
+            return row;
+        } catch(error) {
+            if(error?.code==='ENOENT')return null;
+            throw Error('authorization trial storage invalid or inaccessible; no transmission');
+        } finally {if(fd!==undefined)fs.closeSync(fd);}
+    }
+    write(row) {
+        if(!validAuthorizationTrialRecord(row))throw Error('invalid authorization trial storage record');
+        const temp=this.path+'.'+randomBytes(8).toString('hex')+'.tmp';
+        let fd;
+        try {
+            fd=fs.openSync(temp,'wx',0o600);
+            fs.writeFileSync(fd,JSON.stringify(row),'utf8');
+            fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;
+            fs.renameSync(temp,this.path);
+            if(process.platform!=='win32'){
+                const dir=fs.openSync(dirname(this.path),'r');
+                try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}
+            }
+        } catch (_) {throw Error('authorization trial storage write failed');}
+        finally {
+            if(fd!==undefined)try{fs.closeSync(fd);}catch(_){}
+            try{fs.unlinkSync(temp);}catch(_){}
+        }
+    }
+}
+export {AuthorizationTrialStore, AUTH_TRIAL_FILE};

@@ -294,7 +294,7 @@ function decodeMfr7000(data) {
         }
         if(type===0x31&&aux===0&&n===3){
             result.events.push({event:'remote_reply_observation',opcode:type,status:v[0],detail_bytes:[v[1],v[2]],
-                known_success_shape:v.equals(Buffer.from([0,0,1])), known_refusal_shape:v.equals(Buffer.from([3,0,1]))});return ok();
+                known_success_shape:v.equals(Buffer.from([0,0,1])), known_refusal_shape:v.equals(Buffer.from([3,0,1]))||v.equals(Buffer.from([2,0,1]))});return ok();
         }
         return reject('mfr7000_unverified_type');
     }

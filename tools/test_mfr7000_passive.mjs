@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {codec,encodeMfr7000Volume,encodeMfr7000RemoteTrial,encodeMfr7000ClockTrial,encodeMfr7000AuthorizationTrial,encodeMfr7000AuthorizedControl} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
@@ -144,6 +144,7 @@ async function fixture(t){
         {get:()=>({mqtt:{base_topic:'trial'}})},{debug(){},info(){},warn(){}});
     ext.confirmationOutbox.path=join(dir,'confirmations.json');
     ext.accessOutbox.path=join(dir,'access.json');
+    ext.mfr7000AuthorizationStore.path=join(dir,'authorization.json');
     t.after(async()=>{await ext.nativePublishTail;await ext.stop();await rm(dir,{recursive:true,force:true})});
     await ext.start();
     const frame={profileId:0,clusterId:0xfa0,sourceEndpoint:0,destinationEndpoint:0,options:0};
@@ -905,4 +906,56 @@ test('authorization trial isolates two generated records, requires registration 
     const logs=JSON.stringify(f.pub);
     assert.ok(!logs.includes(a)&&!logs.includes(b));
     assert.equal(f.adapter.frames.length,5);
+});
+
+test('persistent authorization trial recovers only a confirmed owner-approved record after restart; renewal keeps code',async t=>{
+    const f=await fixture(t);
+    f.entity.options.mfr7000_persistence_trial=true;
+    const args={ieeeAddr,networkAddress};
+    const send=(fixture,action)=>fixture.packet('mfr7000AuthorizationTrial',{...args,action});
+    const confirm=(fixture,seq)=>{
+        const [type,destination,frame,tag]=fixture.adapter.frames.at(-1);
+        fixture.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+        fixture.rx(seq+'05000730000003000001');
+    };
+    await send(f,'REGISTER_P');
+    const path=f.ext.mfr7000AuthorizationStore.path;
+    assert.equal((await stat(path)).mode&0o777,0o600);
+    assert.equal(f.ext.mfr7000AuthorizationStore.read().status,'pending');
+    confirm(f,'63');
+    const first=f.ext.mfr7000AuthorizationStore.read();
+    assert.equal(first.status,'confirmed');
+    assert.ok(f.pub.some(x=>x.data.event==='persistent_registration_saved'));
+    const g=await fixture(t);
+    g.ext.mfr7000AuthorizationStore.path=path;
+    g.entity.options.mfr7000_persistence_trial=true;
+    assert.equal(g.adapter.frames.length,0);
+    await send(g,'UNLOCK_P');
+    assert.equal(g.adapter.frames.at(-1)[4].subarray(11,19).toString('ascii'),first.code);
+    g.ext.mfr7000AuthorizationAttempt.at-=46000;
+    // Simulate elapsed real time by moving the stored original interval back together.
+    g.ext.mfr7000AuthorizationStore.write({...first,start:first.start-60,end:first.end-60});
+    await send(g,'RENEW_P');
+    assert.equal(g.ext.mfr7000AuthorizationStore.read().status,'pending');
+    confirm(g,'64');
+    const renewed=g.ext.mfr7000AuthorizationStore.read();
+    assert.equal(renewed.code,first.code);
+    assert.ok(renewed.end>first.end-60);
+    assert.equal(renewed.status,'confirmed');
+    g.ext.mfr7000AuthorizationAttempt.at-=46000;
+    await send(g,'LOCK_P');
+    assert.equal(g.adapter.frames.at(-1)[4].subarray(11,19).toString('ascii'),first.code);
+    assert.ok(!JSON.stringify([...f.pub,...g.pub]).includes(first.code));
+    assert.equal(decode('6505000731000003020001').decoded.events[0].known_refusal_shape,true);
+});
+test('pending persistent authorization cannot actuate or silently register again after restart',async t=>{
+    const f=await fixture(t);
+    f.entity.options.mfr7000_persistence_trial=true;
+    await f.packet('mfr7000AuthorizationTrial',{ieeeAddr,networkAddress,action:'REGISTER_P'});
+    const g=await fixture(t);
+    g.ext.mfr7000AuthorizationStore.path=f.ext.mfr7000AuthorizationStore.path;
+    g.entity.options.mfr7000_persistence_trial=true;
+    for(const action of ['REGISTER_P','RENEW_P','UNLOCK_P','LOCK_P'])
+        await assert.rejects(g.packet('mfr7000AuthorizationTrial',{ieeeAddr,networkAddress,action}),/outcome uncertain/);
+    assert.equal(g.adapter.frames.length,0);
 });
