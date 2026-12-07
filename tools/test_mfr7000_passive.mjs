@@ -146,7 +146,7 @@ async function fixture(t){
     client.on('message',mqtt.onMessage);
     const ext=new MFR({zhController:controller,resolveEntity:()=>entity},mqtt,null,(_e,p)=>native.push(p),null,null,null,null,
         {get:()=>({mqtt:{base_topic:'trial'}})},{debug(){},info(){},warn(){}});
-    ext.confirmationOutbox.path=join(dir,'confirmations.json');
+    ext.mfr3000v.confirmationOutbox.path=join(dir,'confirmations.json');
     ext.accessOutbox.path=join(dir,'access.json');
     ext.lc0001.authorizationStore.path=join(dir,'authorization.json');
     ext.lc0001.credentialStore.path=join(dir,'credentials.json');
@@ -186,7 +186,7 @@ test('real extension + Ember callback: 78 frames, heartbeat, dedup, no radio TX 
     assert.ok(f.native.filter(x=>x.mfr_lock_state).every(x=>x.lock_state===x.mfr_lock_state && x.state===(x.mfr_lock_state==='locked'?'LOCK':'UNLOCK')));
     assert.ok(!f.pub.some(x=>/security_alert|battery_reported|clock_observation|registry_confirmed/.test(x.topic)));
     assert.equal(f.ext.accessOutbox.rows.size,0);
-    assert.equal(f.ext.defaultRspStats.scheduled,0);
+    assert.equal(f.ext.mfr3000v.defaultRspStats.scheduled,0);
     assert.equal(f.adapter.frames.length,0);
 });
 test('even stale enabled native option and explicit arm/direct transport cannot transmit',async t=>{
@@ -196,8 +196,8 @@ test('even stale enabled native option and explicit arm/direct transport cannot 
     await assert.rejects(f.ext.bridge.setVolume({ieeeAddr,networkAddress,volume:3}),/receive-only/);
     await assert.rejects(f.ext.transport.sendFrame({destination:networkAddress,sourceEndpoint:0,transactionId:1,data:Buffer.alloc(17)}),/receive-only/);
     await assert.rejects(f.ext.bridge.mfr7000VolumeTrial({ieeeAddr,networkAddress,volume:3,mode:'plaintext'}),/requires enabled option/);
-    f.ext.scheduleMcaDefaultResponse(networkAddress,1);
-    assert.equal(f.ext.defaultRspStats.scheduled,0);
+    f.ext.mfr3000v.scheduleMcaDefaultResponse(networkAddress,1);
+    assert.equal(f.ext.mfr3000v.defaultRspStats.scheduled,0);
     assert.equal(f.adapter.frames.length,0);
 });
 
@@ -1289,4 +1289,21 @@ test('LC0001 operation service resets volatile state on target change without to
     assert.deepEqual(ops.dynamicStore.read(),record);
     assert.equal(f.adapter.frames.length,1);
     assert.equal(ops.onConfirm({sourceEndpoint:0,transactionId:12345,outcome:'confirmed',detail:'unrelated'}),false);
+});
+
+test('model operations are explicit and CBC state does not bleed into LC0001',async t=>{
+    const f=await fixture(t);
+    const cbc=f.ext.mfr3000v,plain=f.ext.lc0001;
+    assert.equal(modelProfile('4UYLTLTE').operations,'mfr3000v');
+    assert.equal(modelProfile('LC0001').operations,'lc0001');
+    assert.equal(f.ext.activeOperations(),plain);
+    assert.equal(modelProfile('gfj5esbz').validation,'unverified');
+    cbc.armedUntil=Date.now()+30000;
+    cbc.lastTx={operation:'unlockRemote'};
+    cbc.reset();
+    assert.equal(cbc.armedUntil,0);
+    assert.equal(cbc.lastTx,null);
+    assert.equal(plain.clockAttempt,null);
+    assert.equal(f.adapter.frames.length,0);
+    assert.equal(f.ext.lastTx,undefined);
 });

@@ -27,7 +27,8 @@ Reverse traffic follows the inverse boundary. Local transport acceptance, APS de
 | codec-lc0001.mjs | LC0001 plaintext writers, receive grammar and outbound shape validation. |
 | codec.mjs | Stable application-facing codec API and model dispatch. |
 | transport.mjs / zstack.mjs / ember.mjs | Adapter selection, queue, APS submission, callback correlation. No interpretation of credential business outcomes. |
-| main.mjs | Extension lifecycle, model selection, transport routing, CBC application coordinator and shared event publication. |
+| main.mjs | Extension lifecycle, model selection, transport routing, MQTT ingress guard and shared event publication. |
+| operations-mfr3000v.mjs | MFR 3000 V administrative operations, authorization, CBC reply correlation, access attribution, clock follow-up and confirmation outbox. Other CBC models retain the existing unverified compatibility route. |
 | operations-lc0001.mjs | LC0001 operation state, experimental authorization and credential workflows, reply correlation, request-driven clock handling. Receives explicit runtime ports from the extension. |
 | persistence.mjs | Existing operation and recovery storage; trial storage remains isolated until migration. |
 
@@ -60,3 +61,9 @@ Actual remote authorization expiry and the exact meanings of refusal statuses 02
 The LC0001 workflows now belong to a composed service (LC0001Operations), not the extension class. The service owns its volatile state and trial stores. The extension supplies only runtime ports for active target, model, transport, MQTT packet context, logging and event publication. It delegates LC0001 RX, delivery callbacks, periodic polling, target change and stop. There is no inheritance, proxy forwarding, or hidden access to CBC transaction state.
 
 The old experimental bridge keys and diagnostics are deliberately preserved, and the service's internal state is no longer attached directly to the extension. The regression fixtures now inspect the service rather than the extension's fields. Reset clears volatile correlations and preserves disk evidence. This is a structural migration, not a new operation contract; the existing trial gate, delays, storage layout and limitations remain. Next: replace per-operation attempts and duplicated checks with a single bounded transaction coordinator before enabling the model in HA.
+
+## Third migration: symmetric model services
+
+Both validated models now have composed operational services. Model profiles explicitly select an operation service independently of wire family. Main owns lifecycle, target selection, MQTT ingress guard, access publication and RX deduplication. It routes RX/delivery/poll through the active service, and delegates model-specific access attribution via explicit observation hooks. No generic model is privileged as the default. The existing MQTT bridge names remain compatibility adapters for now; they still route legacy CBC commands to the CBC service, which checks active target and model before writing. Unknown model IDs have no operation service. MFR 1001 and MFR 4000 retain their prior unverified CBC route, not a new support claim.
+
+The 3000 V service owns one-shot arm, command correlation, default responses, RX18/D6 clock follow-up and temporary confirmation recovery. The local confirmation outbox path and MQTT evidence schemas are unchanged. Reset marks old pending default response jobs complete so queued jobs cannot be sent after a target switch. Shared access recovery stays in the extension pending a unified evidence service. New transmission behavior is not enabled. The next migration will define the common transaction lifecycle and operation contract; directory relocation is deferred to avoid overlay upgrade leaving orphaned modules.

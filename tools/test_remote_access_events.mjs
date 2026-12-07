@@ -12,12 +12,13 @@ function fixture({operation='unlockRemote',accepted=true,replySeen=true,at=Date.
     // Exercise the real publishing method; stub only external IO and identity.
     const ext=new MFR(null,null,null,null,null,null,null,null,null,{debug(){}});
     Object.defineProperty(ext,'targetIeee',{value:ieee});
+    ext.selectedLockModelId='4UYLTLTE';
     ext.haReadModel.lock_state='locked';
     const events=[];
     ext.publishAccess=event=>events.push(event);
-    ext.remoteAttempt={at,finished:false,localRevision:0,token:requestToken};
-    ext.lastTx={at,operation,controlReplySeen:replySeen,controlReplyAccepted:accepted,
-        remoteOpenAttributed:false,localAccessRevisionAtSend:0,remoteAttempt:ext.remoteAttempt};
+    ext.mfr3000v.remoteAttempt={at,finished:false,localRevision:0,token:requestToken};
+    ext.mfr3000v.lastTx={at,operation,controlReplySeen:replySeen,controlReplyAccepted:accepted,
+        remoteOpenAttributed:false,localAccessRevisionAtSend:0,remoteAttempt:ext.mfr3000v.remoteAttempt};
     const emit=event=>ext.publishHaEvents({events:[event]},new Date().toISOString());
     return {ext,events,emit};
 }
@@ -31,7 +32,7 @@ test('RX31 then DP29 then DP08: explicit access carries token once',()=>{
     emit(open);
     assert.equal(ext.haReadModel.lock_state,'unlocked');
     assert.equal(events.length,1);
-    assert.equal(ext.remoteAttempt.token,null);
+    assert.equal(ext.mfr3000v.remoteAttempt.token,null);
 });
 
 test('RX31 then DP08 then DP29: inferred access carries token once',()=>{
@@ -66,13 +67,13 @@ test('intervening local access prevents remote attribution',()=>{
 });
 test('competing transmission prevents attribution',()=>{
     const {ext,events,emit}=fixture();
-    ext.explicitTxInFlight=1;
+    ext.mfr3000v.explicitTxInFlight=1;
     emit(remote);
     assert.equal(events[0].remote_operation_id,undefined);
 });
 test('superseded attempt cannot attribute a remote access',()=>{
     const {ext,events,emit}=fixture();
-    ext.remoteAttempt={...ext.remoteAttempt,token:'b'.repeat(32)};
+    ext.mfr3000v.remoteAttempt={...ext.mfr3000v.remoteAttempt,token:'b'.repeat(32)};
     emit(remote);
     assert.equal(events[0].remote_operation_id,undefined);
 });

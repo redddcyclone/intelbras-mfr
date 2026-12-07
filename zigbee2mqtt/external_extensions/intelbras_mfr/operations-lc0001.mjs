@@ -43,6 +43,9 @@ export class LC0001Operations {
         void this.pumpClockRequest();
     }
 
+    acceptsRx(source,responseSequence){return source==='EMBER_ZDO_RAW'&&responseSequence!==null;}
+    beforeRx(_sourceNwk,_responseSequence){/* No ZCL default response on LC0001. */}
+
     onConfirm({sourceEndpoint,transactionId,outcome,detail}){
         const trial=this.volumeAttempt;
         if(sourceEndpoint===0 && trial?.transactionId===transactionId && this.ports.targetIeee()===trial.ieeeAddr &&

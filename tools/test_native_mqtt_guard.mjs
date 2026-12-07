@@ -63,7 +63,7 @@ async function fixture(t) {
     client.on('message',mqtt.onMessage);
     ext=new MFR(zigbee,mqtt,null,null,null,null,null,null,
         {get:()=>({mqtt:{base_topic:'test'}})},{debug(){},info(){},warn(){}});
-    ext.confirmationOutbox.path=join(dir,'confirmations.json');
+    ext.mfr3000v.confirmationOutbox.path=join(dir,'confirmations.json');
     ext.accessOutbox.path=join(dir,'access.json');
     t.after(async()=>{adapter.resume();await adapter.tail;await ext.stop();await rm(dir,{recursive:true,force:true});});
     await ext.start();
@@ -88,9 +88,9 @@ function assertNoTx(f){assert.equal(f.adapter.frames.length,0);}
 function assertAccepted(result){assert.deepEqual(result,{transportAccepted:true,applicationConfirmed:false});}
 function assertOneTx(f,op){
     assert.equal(f.adapter.frames.length,1);
-    assert.equal(f.ext.lastTx.operation,op);
-    assert.equal(f.ext.explicitTxInFlight,0);
-    assert.equal(f.ext.basicInFlight,false);
+    assert.equal(f.ext.mfr3000v.lastTx.operation,op);
+    assert.equal(f.ext.mfr3000v.explicitTxInFlight,0);
+    assert.equal(f.ext.mfr3000v.basicInFlight,false);
 }
 
 test('ordinary MQTT publish reaches actual transport once, never claims physical confirmation',async t=>{
@@ -127,7 +127,7 @@ test('blocked packet context does not leak into a subsequent frontend request',a
     // The real frontend calls onMessage directly without packet metadata.
     assertAccepted(await f.frontend(volume(2)));
     assertOneTx(f,'setVolume');
-    assert.equal(f.ext.lastTx.volume,2);
+    assert.equal(f.ext.mfr3000v.lastTx.volume,2);
 });
 test('blocked and valid MQTT requests concurrently retain their own packet context',async t=>{
     const f=await fixture(t);
@@ -162,8 +162,8 @@ test('two overlapping native commands: only first reaches adapter',async t=>{
     f.adapter.pause();
     const first=f.native(state('LOCK'));
     await Promise.resolve();
-    assert.equal(f.ext.basicInFlight,true);
-    assert.equal(f.ext.explicitTxInFlight,1);
+    assert.equal(f.ext.mfr3000v.basicInFlight,true);
+    assert.equal(f.ext.mfr3000v.explicitTxInFlight,1);
     await assert.rejects(f.native(state('UNLOCK')),/another explicit operation/);
     assertNoTx(f);
     f.adapter.resume();
@@ -181,7 +181,7 @@ test('native command in progress blocks HA arm and explicit command',async t=>{
     f.adapter.resume();
     assertAccepted(await first);
     assertOneTx(f,'lockRemote');
-    assert.equal(f.ext.armedUntil,0);
+    assert.equal(f.ext.mfr3000v.armedUntil,0);
 });
 test('HA arm and overlapping HA lock each prevent native command',async t=>{
     const f=await fixture(t);
@@ -191,7 +191,7 @@ test('HA arm and overlapping HA lock each prevent native command',async t=>{
     f.adapter.pause();
     const first=f.packet('remoteLock',remote());
     await Promise.resolve();
-    assert.equal(f.ext.explicitTxInFlight,1);
+    assert.equal(f.ext.mfr3000v.explicitTxInFlight,1);
     await assert.rejects(f.native(state('UNLOCK')),/another explicit operation/);
     assertNoTx(f);
     f.adapter.resume();
@@ -205,7 +205,7 @@ test('native volume blocked during administrative transmission and its protectio
     const first=f.packet('deleteUser',{...remote(),userId:8});
     // sendCoded awaits codec before entering sendRaw.
     await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(f.ext.explicitTxInFlight,1);
+    assert.equal(f.ext.mfr3000v.explicitTxInFlight,1);
     await assert.rejects(f.native(volume(2)),/another explicit operation/);
     assertNoTx(f);
     f.adapter.resume();
@@ -213,12 +213,12 @@ test('native volume blocked during administrative transmission and its protectio
     assertOneTx(f,'deleteUser');
     await assert.rejects(f.native(volume(2)),/recent administrative operation/);
     assert.equal(f.adapter.frames.length,1);
-    assert.equal(f.ext.lastTx.operation,'deleteUser');
+    assert.equal(f.ext.mfr3000v.lastTx.operation,'deleteUser');
     // Model passage of the 120-second protection window without real delays.
-    f.ext.lastTx.at=Date.now()-120001;
+    f.ext.mfr3000v.lastTx.at=Date.now()-120001;
     assertAccepted(await f.native(volume(2)));
     assert.equal(f.adapter.frames.length,2);
-    assert.equal(f.ext.lastTx.operation,'setVolume');
+    assert.equal(f.ext.mfr3000v.lastTx.operation,'setVolume');
 });
 test('disabled native controls do not disable authorized HA controls',async t=>{
     const f=await fixture(t);
@@ -240,13 +240,13 @@ for(const [name,change,reason] of [
         f.adapter.pause();
         const pending=f.native(volume(2));
         await Promise.resolve();
-        assert.equal(f.ext.basicInFlight,true);
+        assert.equal(f.ext.mfr3000v.basicInFlight,true);
         change(f);
         f.adapter.resume();
         await assert.rejects(pending,reason);
         assertNoTx(f);
-        assert.equal(f.ext.explicitTxInFlight,0);
-        assert.equal(f.ext.basicInFlight,false);
+        assert.equal(f.ext.mfr3000v.explicitTxInFlight,0);
+        assert.equal(f.ext.mfr3000v.basicInFlight,false);
     });
 }
 test('native authorization expires while waiting in transport queue',async t=>{
@@ -256,10 +256,10 @@ test('native authorization expires while waiting in transport queue',async t=>{
     f.adapter.pause();
     const pending=f.native(volume(2));
     await Promise.resolve();
-    assert.equal(f.ext.basicInFlight,true);
+    assert.equal(f.ext.mfr3000v.basicInFlight,true);
     clock.mock.mockImplementation(()=>now+30001);
     f.adapter.resume();
     await assert.rejects(pending,/authorization expired while awaiting transport/);
     assertNoTx(f);
-    assert.equal(f.ext.basicInFlight,false);
+    assert.equal(f.ext.mfr3000v.basicInFlight,false);
 });
