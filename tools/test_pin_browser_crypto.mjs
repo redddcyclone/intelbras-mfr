@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {webcrypto,createPublicKey,publicEncrypt,constants} from 'node:crypto';
 const code=readFileSync(new URL('../custom_components/intelbras_mfr/pin-browser-crypto.js',import.meta.url),'utf8');
 function browser(random=true){
-  const context=vm.createContext({isSecureContext:false,crypto:random?{getRandomValues:a=>webcrypto.getRandomValues(a)}:undefined,
+  const context=vm.createContext({isSecureContext:false,navigator:{appName:'Netscape',userAgent:'MFR test browser'},crypto:random?{getRandomValues:a=>webcrypto.getRandomValues(a)}:undefined,
     setTimeout,clearTimeout,Uint8Array,Uint32Array,ArrayBuffer,TextEncoder,TextDecoder});
   context.window=context;context.self=context;
   vm.runInContext(code,context);
