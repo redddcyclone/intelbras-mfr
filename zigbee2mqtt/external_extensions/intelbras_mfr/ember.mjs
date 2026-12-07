@@ -1,5 +1,5 @@
 import {CLUSTER, MAX_PAYLOAD, fail} from './common.mjs';
-import {encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
+import {encodeMfr7000TemporaryTrial, validMfr7000TemporaryProfile, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
 
 const DIRECT = 0;
 const PROFILE_ZDO = 0x0000;
@@ -147,6 +147,12 @@ export class EmberTransport {
         return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'credential'});
     }
 
+    async sendMfr7000TemporaryTrial({destination,transactionId,ieeeAddr,action,profile,group}) {
+        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 temporary trial requires selected LC0001');
+        const data=encodeMfr7000TemporaryTrial({ieeeAddr,action,profile,group});
+        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'temporary'});
+    }
+
     async #submit({destination,sourceEndpoint,transactionId,data,requestAck,trial}) {
         if (!this.running || !this.isLive() || !validNwk(destination) || !this.acceptsSource(destination) ||
             !Number.isSafeInteger(transactionId) ||
@@ -165,6 +171,18 @@ export class EmberTransport {
                         [0,0xfe].includes(data[9]) && data.readUInt16BE(13)===999) :
                         (data.subarray(1,8).equals(Buffer.from('04000c37000008','hex')) &&
                         data[9]===0 && data.readUInt16BE(13)>0 && data.readUInt16BE(13)<999 && data[15]===1))) :
+                    trial==='temporary' ? (
+                        (data.length===16&&data.subarray(1,11).equals(Buffer.from('04000c37000008000001','hex'))&&
+                            data.readUInt16BE(11)>0&&data.readUInt16BE(11)<999&&data.subarray(13).equals(Buffer.from('03e700','hex')))||
+                        (data.length===14&&data.subarray(1,8).equals(Buffer.from('04000a19000006','hex'))&&
+                            [0,0x20].includes(data[8])&&data[9]>0&&data.readUInt16BE(10)===1&&data.readUInt16BE(12)>0&&data.readUInt16BE(12)<999)||
+                        (data.length===35&&data[1]===4&&data.readUInt16BE(2)===31&&[0x18,0x1a].includes(data[4])&&
+                            data[5]===0&&data.readUInt16BE(6)===27&&data.readUInt16BE(10)===1&&
+                            (data[4]===0x18?data.readUInt16BE(12)===0:data[8]===0x20&&data.readUInt16BE(12)>0&&data.readUInt16BE(12)<999)&&
+                            data[22]===(data[8]===0?0:2)&&data[28]===(data[8]===0?1:0)&&
+                            data[24]<=23&&data[25]<=59&&data[26]<=23&&data[27]<=59&&
+                            validMfr7000TemporaryProfile({category:data[8],reference:data[9],start:data.readUInt32BE(14),end:data.readUInt32BE(18),
+                                days:data[23],from:data[24]*60+data[25],to:data[26]*60+data[27],pin:data.subarray(29).toString('ascii')}))) :
                     trial==='clock' ? (data.length===12 && data.subarray(1,4).equals(Buffer.from('240008','hex')) &&
                     Math.abs(data.readUInt32BE(4)-data.readUInt32BE(8))<=14*3600) :
                     (trial===true && data.length===9 && data.subarray(1,8).equals(Buffer.from('04000513040001','hex')) && data[8]<=3))) :

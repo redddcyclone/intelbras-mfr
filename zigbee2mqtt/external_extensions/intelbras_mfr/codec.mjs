@@ -221,6 +221,37 @@ function encodeMfr7000CredentialTrial({ieeeAddr,action,kind,group,slot}) {
     } else fail('invalid credential trial action');
     return Buffer.concat([Buffer.from([seq=(seq+1)&127]),clear]);
 }
+// LC0001 temporary credentials use a category byte, unlike legacy models.
+function validMfr7000TemporaryProfile(p) {
+    return !!p&&[0,0x20].includes(p.category)&&Number.isInteger(p.reference)&&p.reference>=1&&p.reference<=255&&
+        typeof p.pin==='string'&&/^[0-9]{6}$/.test(p.pin)&&
+        Number.isInteger(p.start)&&Number.isInteger(p.end)&&p.start>=1577836800&&p.end<=4102444800&&
+        (p.category===0 ? p.end-p.start===86400&&p.days===0&&p.from===0&&p.to===0 :
+            p.end-p.start>=600&&p.end-p.start<=86400&&Number.isInteger(p.days)&&p.days>=1&&p.days<=127&&
+            Number.isInteger(p.from)&&Number.isInteger(p.to)&&p.from>=0&&p.to<=1439&&p.from<p.to);
+}
+function encodeMfr7000TemporaryTrial({ieeeAddr,action,profile,group}) {
+    if(!normalizedIeee(ieeeAddr))fail('invalid temporary trial target');
+    let clear;
+    if(action==='DELETE_EMPTY_GROUP'){
+        if(!Number.isInteger(group)||group<1||group>=999)fail('invalid test group');
+        const b=Buffer.from([0,0,1,0,0,3,0xe7,0]);b.writeUInt16BE(group,3);clear=frame(0x37,0,b);
+    } else {
+        if(!validMfr7000TemporaryProfile(profile))fail('invalid temporary trial profile');
+        const {category,reference,pin,start,end,days,from,to,slot}=profile;
+        if(action==='DELETE'){
+            if(!Number.isInteger(slot)||slot<1||slot>=999)fail('invalid temporary test slot');
+            const b=Buffer.from([category,reference,0,1,0,0]);b.writeUInt16BE(slot,4);clear=frame(0x19,0,b);
+        }else if(action==='CREATE'||action==='EDIT'){
+            if(action==='EDIT'&&(category!==0x20||!Number.isInteger(slot)||slot<1||slot>=999))fail('invalid scheduled test edit');
+            const b=Buffer.alloc(27);b.set([category,reference,0,1]);
+            b.writeUInt16BE(action==='EDIT'?slot:0,4);b.writeUInt32BE(start,6);b.writeUInt32BE(end,10);
+            b.set([category===0?0:2,days,Math.floor(from/60),from%60,Math.floor(to/60),to%60,category===0?1:0],14);
+            b.write(pin,21,6,'ascii');clear=frame(action==='CREATE'?0x18:0x1a,0,b);
+        }else fail('invalid temporary trial action');
+    }
+    return Buffer.concat([Buffer.from([seq=(seq+1)&127]),clear]);
+}
 function volumeClear(v) {
     if (!Number.isInteger(v) || v < 0 || v > 5) throw new RangeError('volume 0..5');
     return frame(0xd3,4,Buffer.from([v]));
@@ -497,4 +528,4 @@ const codec = {
     remoteControl: ({value,ieeeAddr,modelId}) => encrypt({ieeeAddr,modelId,clear:controlClear(value)}),
 };
 
-export {codec, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};
+export {codec, validMfr7000TemporaryProfile, encodeMfr7000TemporaryTrial, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};

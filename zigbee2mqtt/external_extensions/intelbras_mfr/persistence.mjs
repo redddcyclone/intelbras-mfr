@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import {validMfr7000TemporaryProfile} from './codec.mjs';
 import {fileURLToPath} from 'node:url';
 import {dirname} from 'node:path';
 import {randomBytes} from 'node:crypto';
@@ -327,3 +328,38 @@ class CredentialTrialStore {
     }
 }
 export {CredentialTrialStore,CREDENTIAL_TRIAL_FILE};
+
+const TEMP_TRIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_temporary_trial.json',import.meta.url));
+function validTemporaryTrialRow(row){
+    return row&&Object.keys(row).sort().join(',')==='category,days,end,from,ieeeAddr,pin,reference,slot,start,status,to'&&
+        typeof row.ieeeAddr==='string'&&normalizedIeee(row.ieeeAddr)===row.ieeeAddr&&validMfr7000TemporaryProfile(row)&&
+        ['pending_create','pending_edit','pending_delete','confirmed'].includes(row.status)&&
+        (row.status==='pending_create'?row.slot===0:Number.isInteger(row.slot)&&row.slot>=1&&row.slot<999);
+}
+class TemporaryTrialStore {
+    constructor(path=TEMP_TRIAL_FILE){this.path=path;}
+    read(){
+        let fd;
+        try{
+            fd=fs.openSync(this.path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+            const st=fs.fstatSync(fd);
+            if(!st.isFile()||st.size>2048||(st.mode&0o077)!==0)throw Error();
+            const row=JSON.parse(fs.readFileSync(fd,'utf8'));
+            if(row!==null&&!validTemporaryTrialRow(row))throw Error();
+            return row;
+        }catch(e){if(e?.code==='ENOENT')return null;throw Error('temporary trial storage invalid or inaccessible');}
+        finally{if(fd!==undefined)fs.closeSync(fd);}
+    }
+    write(row){
+        if(row!==null&&!validTemporaryTrialRow(row))throw Error('invalid temporary trial record');
+        const temp=this.path+'.'+randomBytes(8).toString('hex')+'.tmp';
+        let fd;
+        try{
+            fd=fs.openSync(temp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(row),'utf8');fs.fsyncSync(fd);
+            fs.closeSync(fd);fd=undefined;fs.renameSync(temp,this.path);
+            if(process.platform!=='win32'){const d=fs.openSync(dirname(this.path),'r');try{fs.fsyncSync(d);}finally{fs.closeSync(d);}}
+        }catch(_){throw Error('temporary trial storage write failed');}
+        finally{if(fd!==undefined)try{fs.closeSync(fd);}catch(_){}try{fs.unlinkSync(temp);}catch(_){}}
+    }
+}
+export {TemporaryTrialStore,TEMP_TRIAL_FILE};

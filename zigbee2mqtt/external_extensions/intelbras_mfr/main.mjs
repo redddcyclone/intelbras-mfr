@@ -4,7 +4,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {MFR_MODELS, deviceModelId, normalizedIeee, isMfrDevice, CLUSTER, MAX_PAYLOAD, fail, userId, hexByte, TEMPORARY_TX_LIMIT} from './common.mjs';
 import {codec, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
 import {resolveTransport} from './transport.mjs';
-import {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh, AuthorizationTrialStore, CredentialTrialStore} from './persistence.mjs';
+import {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh, AuthorizationTrialStore, CredentialTrialStore, TemporaryTrialStore} from './persistence.mjs';
 const AUTO_ZCL_DEFAULT_RESPONSE = true;
 // Bound the number of outstanding default responses.
 const MAX_INFLIGHT_DEFAULT_RESPONSES = 1;
@@ -112,6 +112,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000CredentialAttempt=null;
         this.mfr7000TrialCredentials=new Map();
         this.mfr7000CredentialStore=new CredentialTrialStore();
+        this.mfr7000TemporaryStore=new TemporaryTrialStore();this.mfr7000TemporaryAttempt=null;
         this.warnedAmbiguous = false;
     }
 
@@ -145,7 +146,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000AutoClockZone=null;this.mfr7000ClockRequest=null;this.mfr7000LastClockRequestAt=null;
             this.mfr7000AuthorizationAttempt=null;
             this.mfr7000AuthorizationRecords.clear();
-            this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();
+            this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();this.mfr7000TemporaryAttempt=null;
             this.clockTimeZone = null;
             this.clockLastSentAt = null;
             this.lastTx = null;
@@ -216,6 +217,7 @@ export default class IntelbrasMFRAPS {
             mfr7000ClockTrial: async request => this.mfr7000ClockTrial(request),
             mfr7000AuthorizationTrial: async request => this.mfr7000AuthorizationTrial(request),
             mfr7000CredentialTrial: async request => this.mfr7000CredentialTrial(request),
+            mfr7000TemporaryTrial: async request => this.mfr7000TemporaryTrial(request),
             createUser: async ({ieeeAddr, networkAddress, userId: id, operationId=null, profile=null}) => this.sendCoded('createUser', ieeeAddr, networkAddress, id, operationId, profile),
             editUserPolicy: async ({ieeeAddr, networkAddress, userId, profile, operationId}) =>
                 this.sendUserPolicy(ieeeAddr,networkAddress,userId,profile,operationId),
@@ -249,6 +251,7 @@ export default class IntelbrasMFRAPS {
             this.recoverConfirmations();
             this.recoverAccesses();
             this.checkMfr7000CredentialReply();
+            this.checkMfr7000TemporaryReply();
             void this.pumpMfr7000ClockRequest();
         }, RECOVERY_POLL_MS);
 
@@ -264,7 +267,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000AutoClockZone=null;this.mfr7000ClockRequest=null;this.mfr7000LastClockRequestAt=null;
         this.mfr7000AuthorizationAttempt=null;
         this.mfr7000AuthorizationRecords.clear();
-        this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();
+        this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();this.mfr7000TemporaryAttempt=null;
         clearInterval(this.recoveryTimer);
         this.recoveryTimer = null;
         this.clearTemporaryConfirmations();
@@ -699,7 +702,7 @@ export default class IntelbrasMFRAPS {
         const now=Date.now();
         return this.mfr7000VolumeInFlight || !!this.mfr7000CredentialSession ||
             !!(this.mfr7000ClockRequest&&now>=this.mfr7000ClockRequest.at&&now-this.mfr7000ClockRequest.at<15000) ||
-            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000ClockAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000CredentialAttempt]
+            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000ClockAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000CredentialAttempt,this.mfr7000TemporaryAttempt]
             .some(job=>job && (now<job.at || now-job.at<(job.automatic?5000:45000)));
     }
 
@@ -1104,6 +1107,126 @@ export default class IntelbrasMFRAPS {
                 }
             }
         }
+    }
+
+    mfr7000TemporaryTarget(ieeeAddr,networkAddress) {
+        if(!this.live||this.targetIeee!==normalizedIeee(ieeeAddr)||this.selectedLockModelId!=='LC0001'||
+            this.transport?.name!=='Ember (experimental)'||!this.acceptsSource(networkAddress)||
+            this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_temporary_trial!==true||
+            !this.basicMqttGuardReady()||this.basicMqttContext.getStore()?.blocked!==false)
+            fail('MFR 7000 temporary trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+    }
+    mfr7000TemporaryReport(job,event,extra={}) {
+        const payload={model_id:'LC0001',ieee_addr:job.ieeeAddr,observed_at:new Date().toISOString(),transaction_id:job.transactionId,
+            action:job.action,reference:job.reference,group_ref:job.group,event,application_confirmed:false,...extra};
+        this.logger.info?.('[MFR7000-TEMP] '+JSON.stringify(payload));
+        this.mqtt?.publish?.('intelbras_mfr/mfr7000_temporary_trial',JSON.stringify(payload),{clientOptions:{retain:false}});
+    }
+    async mfr7000TemporaryTrial({ieeeAddr,networkAddress,action,category,reference,group,confirm,startDelay,duration,days,from,to}={}) {
+        this.mfr7000TemporaryTarget(ieeeAddr,networkAddress);
+        if(!['CREATE','EDIT','DELETE','FORGET_INACTIVE','DELETE_EMPTY_GROUP'].includes(action))fail('invalid temporary trial action');
+        if(this.mfr7000TrialBusy())fail('MFR 7000 trial: wait 45 seconds between individual probes');
+        const deadline=Date.now()+15000;
+        this.mfr7000VolumeInFlight=true;
+        try{
+            return await this.transport.execute(async()=>{
+                this.mfr7000TemporaryTarget(ieeeAddr,networkAddress);
+                if(Date.now()>=deadline)fail('temporary trial expired while queued');
+                const old=this.mfr7000TemporaryStore.read(),now=Math.floor(Date.now()/1000);
+                if(old&&old.ieeeAddr!==ieeeAddr)fail('temporary trial store belongs to another lock');
+                let profile=null;
+                if(action==='DELETE_EMPTY_GROUP'){
+                    if(confirm!=='OWNER_VERIFIED_EMPTY_TEST_GROUP'||!Number.isInteger(group)||group<1||group>=999||
+                        this.mfr7000CredentialStore.read().some(r=>r.ieeeAddr===ieeeAddr&&r.group===group))
+                        fail('group deletion requires explicitly verified empty test group');
+                }else if(action==='CREATE'){
+                    if(old||confirm!=='OWNER_VERIFIED_UNUSED_REFERENCE'||![0,32].includes(category)||
+                        !Number.isInteger(reference)||reference<1||reference>255||!this.mfr7000AutoClockZone)
+                        fail('create requires empty trial store, unused reference confirmation and manual clock initialization');
+                    if(category===0){
+                        if([startDelay,duration,days,from,to].some(v=>v!==undefined))fail('one-time PIN uses captured fixed validity');
+                        profile={ieeeAddr,category,reference,pin:String(randomInt(100000,1000000)),start:now,end:now+86400,
+                            days:0,from:0,to:0,slot:0,status:'pending_create'};
+                    }else{
+                        if(!Number.isInteger(startDelay)||startDelay<60||startDelay>600||
+                            !Number.isInteger(duration)||duration<600||duration>86400||
+                            !Number.isInteger(days)||days<1||days>127||!Number.isInteger(from)||!Number.isInteger(to)||from<0||to>1439||from>=to)
+                            fail('invalid scheduled trial window');
+                        profile={ieeeAddr,category,reference,pin:String(randomInt(100000,1000000)),start:now+startDelay,
+                            end:now+startDelay+duration,days,from,to,slot:0,status:'pending_create'};
+                    }
+                }else{
+                    if(!old||old.reference!==reference||old.category!==category)fail('matching test record required');
+                    if(action==='FORGET_INACTIVE'){
+                        if(confirm!=='OWNER_VERIFIED_INACTIVE_TEST_PIN')fail('physical inactivity confirmation required');
+                        this.mfr7000TemporaryStore.write(null);
+                        this.mfr7000TemporaryReport({ieeeAddr,action,reference:category*256+reference,transactionId:null},'owner_verified_inactive_no_tx');
+                        return {transportAccepted:true,applicationConfirmed:false};
+                    }
+                    if(old.status!=='confirmed'&&!(action==='DELETE'&&old.slot>0&&confirm==='OWNER_VERIFIED_TEST_PIN_STILL_ACTIVE'))
+                        fail('pending outcome requires owner review; no automatic retry');
+                    if(action==='EDIT'){
+                        if(category!==32||!this.mfr7000AutoClockZone||old.end<=now||
+                            !Number.isInteger(duration)||duration<600||duration>86400||old.start+duration<=now||
+                            !Number.isInteger(days)||days<1||days>127||!Number.isInteger(from)||!Number.isInteger(to)||from<0||to>1439||from>=to)
+                            fail('invalid scheduled trial edit');
+                        profile={...old,end:old.start+duration,days,from,to,status:'pending_edit'};
+                    }else{
+                        profile={...old,status:'pending_delete'};
+                    }
+                }
+                const job={ieeeAddr,networkAddress,action,group,reference:profile?profile.category*256+profile.reference:undefined,
+                    slot:profile?.slot,at:Date.now(),transactionId:this.transport.nextTransactionId(),accepted:false};
+                if(profile)this.mfr7000TemporaryStore.write(profile);
+                this.mfr7000TemporaryAttempt=job;
+                this.mfr7000TemporaryReport(job,'submitting',profile?{start:profile.start,end:profile.end,slot_ref:profile.slot}:{});
+                let receipt;
+                try{receipt=await this.transport.sendMfr7000TemporaryTrial({destination:networkAddress,
+                    transactionId:job.transactionId,ieeeAddr,action,profile,group});}
+                catch(_){this.mfr7000TemporaryReport(job,'submit_error',{detail:'outcome unknown; no retry'});fail('temporary trial submission uncertain');}
+                job.accepted=receipt.accepted;
+                this.mfr7000TemporaryReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
+                if(!receipt.accepted)fail('temporary trial transport rejected; owner review required');
+                this.finishMfr7000TemporaryTrial(job);
+                return {transportAccepted:true,applicationConfirmed:false};
+            });
+        }finally{this.mfr7000VolumeInFlight=false;}
+    }
+    checkMfr7000TemporaryReply(){
+        const job=this.mfr7000TemporaryAttempt,now=Date.now();
+        if(!this.live||!job||job.ieeeAddr!==this.targetIeee||!this.acceptsSource(job.networkAddress)||
+            job.reply||job.timeoutReported||now<job.at||now-job.at<10000)return;
+        job.timeoutReported=true;
+        this.mfr7000TemporaryReport(job,'application_reply_timeout',{detail:'outcome unknown; no retry'});
+    }
+    observeMfr7000TemporaryTrial(decoded,sourceNwk){
+        const job=this.mfr7000TemporaryAttempt,now=Date.now();
+        if(!job||job.ieeeAddr!==this.targetIeee||job.networkAddress!==sourceNwk||now<job.at||now-job.at>=45000)return;
+        for(const ev of decoded.events){
+            if(job.action==='DELETE_EMPTY_GROUP'){
+                if(ev.event!=='deletion_observation'||ev.kind!==0||ev.group_ref!==job.group||ev.slot_ref!==999)continue;
+            }else if(ev.event!=='temporary_pin_observation'||ev.opcode!==({CREATE:0x18,EDIT:0x1a,DELETE:0x19}[job.action])||
+                ev.reference!==job.reference||(job.action!=='CREATE'&&ev.slot_ref!==job.slot))continue;
+            if(job.reply)continue;
+            job.reply={status:ev.status,slot_ref:ev.slot_ref};
+            this.mfr7000TemporaryReport(job,'application_reply_observed',job.reply);
+            this.finishMfr7000TemporaryTrial(job);
+        }
+    }
+    finishMfr7000TemporaryTrial(job){
+        if(job.done||!job.accepted||job.deliveryOk!==true||!job.reply||
+            this.mfr7000TemporaryAttempt!==job||this.targetIeee!==job.ieeeAddr)return;
+        job.done=true;
+        const success=job.action==='DELETE_EMPTY_GROUP'?job.reply.status===255:job.reply.status===1&&job.reply.slot_ref>=1&&job.reply.slot_ref<999;
+        if(!success){this.mfr7000TemporaryReport(job,'application_success_not_observed',{status:job.reply.status});return;}
+        if(job.action==='DELETE_EMPTY_GROUP'){this.mfr7000TemporaryReport(job,'group_deletion_observed');return;}
+        try{
+            const row=this.mfr7000TemporaryStore.read();
+            if(!row||row.ieeeAddr!==job.ieeeAddr||row.category*256+row.reference!==job.reference||
+                row.status!==({CREATE:'pending_create',EDIT:'pending_edit',DELETE:'pending_delete'}[job.action]))fail('temporary trial storage mismatch');
+            this.mfr7000TemporaryStore.write(job.action==='DELETE'?null:{...row,slot:job.reply.slot_ref,status:'confirmed'});
+            this.mfr7000TemporaryReport(job,job.action==='DELETE'?'test_pin_deleted':'test_pin_saved',{slot_ref:job.reply.slot_ref});
+        }catch(_){this.mfr7000TemporaryReport(job,'temporary_storage_error',{detail:'owner review required'});}
     }
 
     basicControlsEnabled(ieeeAddr) {
@@ -1555,6 +1678,14 @@ export default class IntelbrasMFRAPS {
             this.finishPersistentAuthorization(authorization);
             return;
         }
+        const temporary=this.mfr7000TemporaryAttempt;
+        if(sourceEndpoint===0&&temporary?.transactionId===transactionId&&this.targetIeee===temporary.ieeeAddr&&
+            this.selectedLockModelId==='LC0001'&&this.acceptsSource(temporary.networkAddress)){
+            temporary.deliveryOk=outcome==='confirmed';
+            this.mfr7000TemporaryReport(temporary,'delivery_callback',{outcome,detail,aps_ack_requested:true});
+            this.finishMfr7000TemporaryTrial(temporary);
+            return;
+        }
         const credential=this.mfr7000CredentialAttempt;
         if(sourceEndpoint===0&&credential?.transactionId===transactionId&&this.targetIeee===credential.ieeeAddr&&
             this.selectedLockModelId==='LC0001'&&this.acceptsSource(credential.networkAddress)){
@@ -1757,6 +1888,7 @@ export default class IntelbrasMFRAPS {
         this.logger.debug?.('[MFR7000-DIAG] RX seq='+aps[0]+' bytes='+aps.length+' '+(decoded?'format='+hexByte(decoded.format)+' events='+decoded.events.map(e=>e.event).join(','):'rejected '+reason));
         if(!decoded)return;
         this.observeMfr7000CredentialTrial(decoded,sourceNwk);
+        this.observeMfr7000TemporaryTrial(decoded,sourceNwk);
         if(decoded.events.some(e=>e.event==='heartbeat'))this.observeMfr7000ClockRequest(sourceNwk);
         for(const event of decoded.events){
             if(event.event==='access'||event.event==='lock_state')continue;
