@@ -154,6 +154,10 @@ class ManagedControls:
                 return
             self.status, self.status_ticket, self.status_until = row, ticket, now+120000
             job["state"], job["terminal"] = event, True
+            # A matched read-only status is terminal: no RF was submitted.
+            # Missing/invalid replies retain the original bounded quiet window.
+            if op == "authorization.inspect":
+                self.quiet_until = now
         elif (op in ("remote.lock","remote.unlock") and event == "remote_application_accepted"
               and set(payload) == _COMMON | {"physical_confirmed"} and payload["physical_confirmed"] is False):
             job["state"], job["terminal"] = event, True

@@ -642,7 +642,7 @@ class ManagedCredentialRuntime:
             return
         async with self._lock:
             now = self._now()
-            if now < self._inspect_after or self._native_pending is not None or self._pin_job is not None:
+            if self._native_pending is not None or self._pin_job is not None:
                 return
             try:
                 ticket = self._ticket(transmit=True)
@@ -653,7 +653,10 @@ class ManagedCredentialRuntime:
                 return
             row = self.controls.current_status(ticket, now)
             if row is None:
-                # Read-only inspection of Z2M storage. Rate-limit even on failure.
+                # Only inspection is rate-limited; a fresh correlated status
+                # must be usable immediately for the renewal decision.
+                if now < self._inspect_after:
+                    return
                 self._inspect_after = now + 30000
                 request = build_request(model_id="LC0001", ieee_addr=ticket["ieee"],
                     operation="authorization.inspect", parameters={}, now_ms=now)
@@ -661,11 +664,18 @@ class ManagedCredentialRuntime:
                 await self._send(request, ticket)
                 return
             if row["state"] != "registered":
+                self._inspect_after = max(self._inspect_after, now + 300000)
                 return
             remaining = row["expires_at"] * 1000 - now
             # Match the hub's observed annual validity. Existing short
             # experimental records can be upgraded at the next opted-in cycle.
-            if not 60000 < remaining <= 7 * 86400000:
+            if remaining > 7 * 86400000:
+                # Far from expiry, avoid refreshing solely for maintenance.
+                # Native commands obtain their own fresh status on demand.
+                self._inspect_after = max(self._inspect_after, min(now + 6 * 3600000,
+                    row["expires_at"] * 1000 - 7 * 86400000))
+                return
+            if remaining <= 60000:
                 return
             registration = row["registration_operation_id"]
             attempt = self.persistence.committed.get("authorization_renewal_attempt")
@@ -720,6 +730,54 @@ class ManagedCredentialRuntime:
             return {"operation_id":request["operation_id"],"state":"submitted_unconfirmed",
                     "physical_confirmed":False}
 
+    async def _ensure_native_authorization(self, ticket, authorize):
+        """Read local Z2M status on demand, never infer or retry RF."""
+        if self.controls.current_status(ticket, self._now()) is not None:
+            return
+        # Only an already authorized native caller may initiate this read.
+        # The eventual RF command rechecks authorization under its own lock.
+        async with self._lock:
+            await authorize()
+            if self._ticket(transmit=True) != ticket:
+                raise ValueError("MQTT route changed")
+            now = self._now()
+            if self.controls.current_status(ticket, now) is not None:
+                return
+            self._require_idle_mailbox()
+            request = build_request(model_id="LC0001", ieee_addr=ticket["ieee"],
+                operation="authorization.inspect", parameters={}, now_ms=now)
+            self.controls.start(request, ticket, now)
+            reply = asyncio.get_running_loop().create_future()
+            def observe_status():
+                if reply.done():
+                    return
+                try:
+                    if self._ticket(transmit=True) != ticket:
+                        raise ValueError()
+                    job = self.controls.job
+                    if not job or job["request"]["operation_id"] != request["operation_id"]:
+                        raise ValueError()
+                    if job["terminal"]:
+                        row = self.controls.current_status(ticket, self._now())
+                        reply.set_result(bool(row and row["state"] == "registered"))
+                except ValueError:
+                    reply.set_result(False)
+            self.native.data["listeners"].add(observe_status)
+            try:
+                await self._send(request, ticket)
+            except BaseException:
+                self.native.data["listeners"].discard(observe_status)
+                reply.cancel()
+                raise
+        try:
+            observe_status()
+            if not await asyncio.wait_for(reply, 5):
+                raise ValueError("Remote authorization requires review")
+        finally:
+            self.native.data["listeners"].discard(observe_status)
+            if not reply.done():
+                reply.cancel()
+
     async def native_position_request(self, user_id, expected):
         """The shared LockEntity waits for application AND fresh position evidence."""
         if expected not in ("locked", "unlocked") or self._native_pending is not None:
@@ -756,6 +814,7 @@ class ManagedCredentialRuntime:
         self.native.data["listeners"].add(observe)
         try:
             authorize = (lambda: self._native_authorize(user_id)) if self._native_authorize is not None else (lambda: self._admin(user_id))
+            await self._ensure_native_authorization(ticket, authorize)
             result = await self._control_request(operation, {}, authorize, expected_ticket=ticket,
                 account_id=getattr(user_id, "user_id", user_id if isinstance(user_id, str) else None))
             request_id = result["operation_id"]

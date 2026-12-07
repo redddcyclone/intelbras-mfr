@@ -814,6 +814,61 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[-1][1]["operation"],"authorization.renew")
         self.assertEqual(len(sent),3)
 
+    async def test_native_on_demand_inspect_releases_only_on_correlated_status(self):
+        import asyncio
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000]
+        rt._now=lambda:now[0]
+        with self.assertRaises(ValueError):
+            await rt.native_position_request("viewer","unlocked")
+        self.assertEqual(sent,[])
+        task=asyncio.create_task(rt.native_position_request("admin","unlocked"))
+        try:
+            for _ in range(40):
+                if sent:
+                    break
+                await asyncio.sleep(0)
+            req=sent[-1][1]
+            self.assertEqual(req["operation"],"authorization.inspect")
+            self.assertFalse(rt.controls.idle(now[0]))
+            row=self.auth_message(req,now[0],"status",state="registered",
+                expires_at=now[0]//1000+365*86400,registration_operation_id="a"*32,control_operation_id=None)
+            await receive(rt.topic("remote_authorization_status"),json.dumps(row),True)
+            await receive(rt.topic("remote_authorization_status"),json.dumps(row | {"operation_id":"f"*32}))
+            self.assertFalse(rt.controls.idle(now[0]))
+            self.assertEqual(len(sent),1)
+            await receive(rt.topic("remote_authorization_status"),json.dumps(row))
+            for _ in range(40):
+                if len(sent)==2:
+                    break
+                await asyncio.sleep(0)
+            self.assertEqual(sent[-1][1]["operation"],"remote.unlock")
+            self.assertEqual(rt.controls.quiet_until,now[0]+60000)
+            self.assertEqual(len(sent),2)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+    async def test_native_on_demand_inspect_refuses_unregistered(self):
+        import asyncio
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        task=asyncio.create_task(rt.native_position_request("admin","locked"))
+        for _ in range(40):
+            if sent:
+                break
+            await asyncio.sleep(0)
+        req=sent[-1][1]
+        self.assertEqual(req["operation"],"authorization.inspect")
+        await receive(rt.topic("remote_authorization_status"),json.dumps(
+            self.auth_message(req,rt._now(),"status",state="unregistered",expires_at=None,
+                registration_operation_id=None,control_operation_id=None)))
+        with self.assertRaises(ValueError):
+            await asyncio.wait_for(task,1)
+        self.assertEqual(len(sent),1)
+
     async def test_automatic_renewal_never_registers_or_interrupts_pending(self):
         p,g=await self.setup_group()
         rt,_,sent,receive=await self.managed_runtime(p)
