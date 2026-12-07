@@ -127,6 +127,7 @@ class ManagedCredentialRuntime:
                 (self.topic(_PIN_SEALED), self._pin_response),
                 (self.topic(_AUTH_STATUS), self._authorization_status),
                 (self.topic("events"), self._native_event),
+                (self.topic("access_recovery"), self._recover_access),
                 (self.topic("volume_reported"), self._native_volume),
                 (self.topic("mfr7000_clock_trial"), self._native_clock),
                 (self.topic("mfr7000_observation"), self._native_failure),
@@ -273,6 +274,43 @@ class ManagedCredentialRuntime:
                         await audit.managed_access(self.router.ieee, method, payload["observed_at"])
         except (ValueError, TypeError, KeyError, RecursionError):
             return
+
+    async def _recover_access(self, msg):
+        """Recover history only. No live notifications or registry mutations."""
+        from datetime import datetime, timezone
+        from .access_classifier import managed_access_projection
+        if not self.native_available() or not self.hass.is_running:
+            return
+        try:
+            envelope = self._decode(msg, "access_recovery")
+            if set(envelope) != {"model_id", "event"} or envelope["model_id"] != "LC0001":
+                return
+            raw = envelope["event"]
+            ieee = self.router.ieee
+            generation = self.router.transport_generation
+            key, event = managed_access_projection(raw, ieee,
+                now=datetime.fromtimestamp(self._now()/1000, timezone.utc), recovery=True)
+            async with self._alert_lock:
+                def current():
+                    return (self.native_available() and self.hass.is_running
+                            and self.router.ieee == ieee
+                            and self.router.transport_generation == generation)
+                history = self.native.data.get("access_history")
+                if not current() or history is None:
+                    return
+                # A duplicate is also durable evidence. None is a storage
+                # failure or unavailable journal, never an ACK.
+                inserted = await history.append_once(event, key)
+                if inserted is None or not current():
+                    return
+                # Read-only acknowledgement, not a device /set command.
+                # Intentionally independent of the radio transmission opt-in.
+                await asyncio.wait_for(self._publish(self.topic("access_ack"),
+                    json.dumps(envelope, separators=(",", ":")), qos=1, retain=False), timeout=3)
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return
+        except Exception:
+            _LOGGER.warning("MFR: managed access recovery or receipt unavailable")
 
     async def _native_volume(self, msg):
         if not self._started or self._closed:

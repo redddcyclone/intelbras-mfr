@@ -1386,5 +1386,62 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["person"],"")
         self.assertEqual(sent,[])
 
+    async def test_managed_recovery_history_only_and_ack_after_commit(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        from copy import deepcopy
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p,enabled=False)
+        now=[rt._now()+5000];rt._now=lambda:now[0]
+        ctx=rt.native.data;self.hass.data={DOMAIN:ctx}
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+        path=Path(self.tmp.name)/"history.sqlite3"
+        history=AccessHistory(self.hass,ctx,path)
+        await history.load();ctx["access_history"]=history
+        live=[];acks=[];ctx["access_event_listeners"].add(live.append)
+        async def publish(topic,raw,*,qos,retain):
+            self.assertEqual(topic,rt.topic("access_ack"))
+            self.assertEqual(qos,1);self.assertFalse(retain)
+            self.assertGreater((await rt.history_snapshot("admin"))["total"],0)
+            acks.append(json.loads(raw))
+        rt._publish=publish
+        op=await p.mutate_group("reserve_enroll",g["profile_id"],"pin","Pessoal")
+        await p.mutate_group("confirm",self.proof(op,slot=1))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        before=deepcopy(p.committed)
+        stamp=lambda delta:datetime.fromtimestamp((now[0]+delta)/1000,timezone.utc).isoformat()
+        raw=dict(ieee_addr=IEEE,event="access",method="pin",access_ref_be32=1,observed_at=stamp(-60000))
+        env=dict(model_id="LC0001",event=raw)
+        topic=rt.topic("access_recovery")
+        for bad in (env | {"model_id":"4UYLTLTE"}, env | {"event":raw | {"pin":"123456"}},
+                    env | {"event":raw | {"observed_at":stamp(-86401000)}},
+                    env | {"event":raw | {"ieee_addr":"0x0011223344556678"}}):
+            await receive(topic,json.dumps(bad))
+        await receive(topic,json.dumps(env),True)
+        self.assertEqual(acks,[])
+        await receive(topic,json.dumps(env))
+        await receive(topic,json.dumps(env))
+        self.assertEqual(acks,[env,env])
+        page=await rt.history_snapshot("admin")
+        self.assertEqual(page["total"],1)
+        self.assertEqual(page["rows"][0]["person"],"")
+        self.assertEqual(page["rows"][0]["identification"],"unmatched")
+        self.assertEqual(live,[])
+        self.assertEqual(p.committed,before)
+        # A live event followed by replay must retain the original row.
+        now[0]+=3000
+        fresh=raw | {"observed_at":stamp(0)}
+        await receive(rt.topic("events"),json.dumps(fresh))
+        await receive(topic,json.dumps(env | {"event":fresh}))
+        self.assertEqual(live,["pin"])
+        self.assertEqual((await rt.history_snapshot("admin"))["total"],2)
+        self.assertEqual(len(acks),3)
+        path.unlink()
+        await receive(topic,json.dumps(env | {"event":raw | {"access_ref_be32":2}}))
+        self.assertEqual(len(acks),3)
+        self.assertTrue(history.fault)
+        self.assertEqual(sent,[])
+
 if __name__ == "__main__":
     unittest.main()

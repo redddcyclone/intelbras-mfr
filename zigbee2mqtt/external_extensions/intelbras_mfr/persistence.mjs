@@ -120,10 +120,12 @@ const ACCESS_MAX_AGE = 24 * 60 * 60 * 1000;
 const ACCESS_LIMIT = 1024;
 const ACCESS_METHODS = new Set(['inside','fingerprint','pin','temporary_pin','administrator_pin','remote']);
 const ACCESS_FIELDS = ['ieee_addr','observed_at','event','method','access_ref_be32','credential_id','remote_operation_id'];
-function accessEvidence(event) {
+function accessEvidence(event,model) {
     if (!event || typeof event !== 'object' || Array.isArray(event) ||
         Object.keys(event).some(k => !ACCESS_FIELDS.includes(k)) ||
-        event.event !== 'access' || !ACCESS_METHODS.has(event.method) ||
+        event.event !== 'access' || !(model==='LC0001'?
+            ['inside','fingerprint','pin','rfid','temporary_pin','dynamic_pin','remote'].includes(event.method):
+            ACCESS_METHODS.has(event.method)) ||
         !event.ieee_addr || normalizedIeee(event.ieee_addr) !== event.ieee_addr ||
         typeof event.observed_at !== 'string' ||
         !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(event.observed_at) ||
@@ -133,9 +135,24 @@ function accessEvidence(event) {
     for (const [k,max] of [['credential_id',65535],['access_ref_be32',0xffffffff]]) {
         if (k in event && (!Number.isInteger(event[k]) || event[k]<0 || event[k]>max)) return null;
     }
+    if(model==='LC0001'){
+        const fields=['ieee_addr','observed_at','event','method'];
+        if(event.method==='remote'){
+            if(!Object.hasOwn(event,'remote_operation_id'))return null;
+            fields.push('remote_operation_id');
+        }else if(event.method!=='inside'){
+            if(!Object.hasOwn(event,'access_ref_be32')||
+                (['temporary_pin','dynamic_pin'].includes(event.method)&&event.access_ref_be32!==1))return null;
+            fields.push('access_ref_be32');
+        }
+        if(Object.keys(event).length!==fields.length||fields.some(k=>!Object.hasOwn(event,k)))return null;
+    }
     return Object.fromEntries(ACCESS_FIELDS.filter(k => k in event).map(k => [k,event[k]]));
 }
-function accessKey(event) {
+function accessKey(event,model) {
+    if(model==='LC0001')return JSON.stringify(event.method==='remote'?
+        [model,event.ieee_addr,'remote',event.remote_operation_id]:
+        [model,event.ieee_addr,event.observed_at,event.method,event.access_ref_be32??null]);
     return JSON.stringify([event.ieee_addr,event.observed_at,event.method,event.credential_id||0]);
 }
 function accessFresh(event, now=Date.now()) {
@@ -163,10 +180,10 @@ class AccessOutbox {
             const data=JSON.parse(fs.readFileSync(this.path,'utf8'));
             if (!Array.isArray(data) || data.length>ACCESS_LIMIT) throw new Error('invalid access outbox');
             for (const row of data) {
-                const event=accessEvidence(row?.event);
+                const event=accessEvidence(row?.event,row?.model);
                 if (!event || Object.keys(row).length!==3 || !MFR_MODELS.has(row.model) || !accessBase(row.base))
                     throw new Error('invalid access outbox row');
-                const key=accessKey(event);
+                const key=accessKey(event,row.model);
                 if (this.rows.has(key)) throw new Error('duplicate access outbox row');
                 this.rows.set(key,{event,model:row.model,base:row.base});
             }
@@ -212,10 +229,10 @@ class AccessOutbox {
         if (this.rows.size<ACCESS_LIMIT) this.fullWarned=false;
     }
     add(raw,model,base) {
-        const event=accessEvidence(raw);
+        const event=accessEvidence(raw,model);
         if (!this.usable || !event || !MFR_MODELS.has(model) || !accessBase(base) || !accessFresh(event)) return false;
         this.prune();
-        const key=accessKey(event);
+        const key=accessKey(event,model);
         if (this.rows.has(key)) return true;
         if (this.rows.size>=ACCESS_LIMIT) {
             if (!this.fullWarned) this.logger.warn?.('[MFR] Access recovery queue full; live delivery continues');
@@ -225,9 +242,9 @@ class AccessOutbox {
         return this.save();
     }
     acknowledge(envelope,base,ieee,model) {
-        const event=accessEvidence(envelope?.event);
+        const event=accessEvidence(envelope?.event,model);
         if (!this.usable || !event || envelope.model_id!==model || Object.keys(envelope).length!==2) return false;
-        const key=accessKey(event), row=this.rows.get(key);
+        const key=accessKey(event,model), row=this.rows.get(key);
         if (!row || row.base!==base || row.model!==model || event.ieee_addr!==ieee ||
             JSON.stringify(event)!==JSON.stringify(row.event)) return false;
         this.rows.delete(key);

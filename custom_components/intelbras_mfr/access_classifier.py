@@ -114,7 +114,7 @@ MANAGED_METHODS = {"fingerprint": "Digital", "pin": "PIN",
                    "remote": "Abertura remota"}
 
 
-def managed_access_projection(payload, ieee, *, now, inventory=None):
+def managed_access_projection(payload, ieee, *, now, inventory=None, recovery=False):
     """LC0001 live access projection, using captured method/slot correlation.
 
     The caller must supply a stable, verified current inventory or None.
@@ -143,7 +143,7 @@ def managed_access_projection(payload, ieee, *, now, inventory=None):
             raise ValueError("Invalid managed access reference")
     at = parse_time(payload.get("observed_at"))
     if (set(payload) != fields or at is None or now.tzinfo is None
-            or not -2 <= (now-at).total_seconds() <= 30):
+            or not -2 <= (now-at).total_seconds() <= (86400 if recovery else 30)):
         raise ValueError("Invalid managed access time or fields")
     observed = at.astimezone(timezone.utc).isoformat(timespec="microseconds")
     key = (f"LC0001|{ieee}|remote|{ref}" if method == "remote"
@@ -158,7 +158,7 @@ def managed_access_projection(payload, ieee, *, now, inventory=None):
     # DP03 and DP04 value 1 does not distinguish creation identity, even
     # when exactly one managed temporal credential happens to be active.
     # This path never consumes, expires, reveals or deletes a PIN.
-    if method in ("inside", "remote", "temporary_pin", "dynamic_pin") or inventory is None or not 1 <= ref <= 998:
+    if recovery or method in ("inside", "remote", "temporary_pin", "dynamic_pin") or inventory is None or not 1 <= ref <= 998:
         return key, event
     if (inventory.get("model_id") != "LC0001" or inventory.get("ieee_addr") != ieee
             or inventory.get("reset_preparation") is not None):

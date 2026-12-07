@@ -188,7 +188,7 @@ test('real extension + Ember callback: 78 frames, heartbeat, dedup, no radio TX 
     assert.ok(f.native.every(x=>!('battery' in x)));
     assert.ok(f.native.filter(x=>x.mfr_lock_state).every(x=>x.lock_state===x.mfr_lock_state && x.state===(x.mfr_lock_state==='locked'?'LOCK':'UNLOCK')));
     assert.ok(!f.pub.some(x=>/security_alert|battery_reported|clock_observation|registry_confirmed/.test(x.topic)));
-    assert.equal(f.ext.accessOutbox.rows.size,0);
+    assert.equal(f.ext.accessOutbox.rows.size,9);
     assert.equal(f.ext.mfr3000v.defaultRspStats.scheduled,0);
     assert.equal(f.adapter.frames.length,0);
 });
@@ -1942,4 +1942,44 @@ test('managed remote access requires accepted unlock, DP29 and DP08, never lock'
         }
         assert.equal(f.adapter.frames.length,1);
     }
+});
+
+
+test('LC0001 shared outbox preserves offline access across restart and exact ACK',async t=>{
+    const f=await fixture(t),stamp=new Date(Date.now()-15000).toISOString();
+    const base={ieee_addr:ieeeAddr,event:'access',observed_at:stamp};
+    const rows=[
+        {...base,method:'pin',access_ref_be32:1},
+        {...base,method:'pin',access_ref_be32:2},
+        {...base,method:'rfid',access_ref_be32:1},
+        {...base,method:'temporary_pin',access_ref_be32:1},
+        {...base,method:'dynamic_pin',access_ref_be32:1},
+        {...base,method:'inside'},
+        {...base,method:'remote',remote_operation_id:'a'.repeat(32)},
+    ];
+    // Force discovery before the direct test of the shared publisher.
+    assert.equal(f.ext.targetIeee,ieeeAddr);
+    for(const row of rows)f.ext.publishAccess(row);
+    assert.equal(f.ext.accessOutbox.rows.size,rows.length);
+    assert.equal(f.ext.accessOutbox.add({...rows[0],pin:'123456'},modelId,'trial'),false);
+    assert.equal(f.ext.accessOutbox.add({...rows[4],access_ref_be32:2},modelId,'trial'),false);
+    assert.equal(f.ext.accessOutbox.add({...rows[6],observed_at:new Date().toISOString()},modelId,'trial'),true);
+    assert.equal(f.ext.accessOutbox.rows.size,rows.length);
+    const g=await fixture(t);
+    g.ext.accessOutbox.path=f.ext.accessOutbox.path;
+    g.ext.accessOutbox.load();
+    g.ext.recoverAccesses();
+    const recovered=g.pub.filter(x=>x.topic==='intelbras_mfr/access_recovery');
+    assert.equal(recovered.length,rows.length);
+    assert.ok(recovered.every(x=>x.data.model_id===modelId&&x.options.clientOptions.qos===1&&x.options.clientOptions.retain===false));
+    const ack=data=>({topic:'trial/intelbras_mfr/access_ack',message:JSON.stringify(data)});
+    g.ext.onAccessAck(ack(recovered[0].data)); // no fresh packet context
+    assert.equal(g.ext.accessOutbox.rows.size,rows.length);
+    const send=data=>g.ext.basicMqttContext.run({blocked:false},()=>g.ext.onAccessAck(ack(data)));
+    send({...recovered[0].data,model_id:'4UYLTLTE'});
+    send({...recovered[0].data,event:{...recovered[0].data.event,access_ref_be32:99}});
+    assert.equal(g.ext.accessOutbox.rows.size,rows.length);
+    for(const x of recovered)send(x.data);
+    assert.equal(g.ext.accessOutbox.rows.size,0);
+    assert.equal(f.adapter.frames.length+g.adapter.frames.length,0);
 });

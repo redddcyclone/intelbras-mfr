@@ -190,7 +190,12 @@ export default class IntelbrasMFRAPS {
             typeof data.message!=='string' || data.message.length>1024) return;
         try {
             const envelope=JSON.parse(data.message);
-            this.accessOutbox.acknowledge(envelope,base,this.targetIeee,this.selectedLockModelId);
+            const ieee=this.targetIeee,model=this.selectedLockModelId;
+            // For LC0001 a retained or unclassified packet must not erase
+            // queued evidence. Fresh retries are safe and expected.
+            if(model==='LC0001'&&(!this.basicMqttGuardReady()||
+                this.basicMqttContext.getStore()?.blocked!==false))return;
+            this.accessOutbox.acknowledge(envelope,base,ieee,model);
         } catch (_) { /* Ignore invalid acknowledgements. */ }
     }
 
@@ -198,7 +203,7 @@ export default class IntelbrasMFRAPS {
         if (!this.live || !this.accessOutbox.usable) return;
         this.accessOutbox.prune();
         const base=this.confirmationBase(), ieee=this.targetIeee, model=this.selectedLockModelId;
-        if (!base || !ieee || model==='LC0001' || !this.mqtt?.isConnected?.()) return;
+        if (!base || !ieee || !this.mqtt?.isConnected?.()) return;
         const rows=[...this.accessOutbox.rows.entries()].sort((a,b) =>
             Date.parse(a[1].event.observed_at)-Date.parse(b[1].event.observed_at));
         let count=0;
@@ -219,8 +224,8 @@ export default class IntelbrasMFRAPS {
     }
 
     publishAccess(event) {
-        // Experimental passive events have no HA Registry/recovery consumer yet.
-        if (this.selectedLockModelId !== 'LC0001') this.accessOutbox.add(event,this.selectedLockModelId,this.confirmationBase());
+        // Same durable outbox, with model-specific event validation and keys.
+        this.accessOutbox.add(event,this.selectedLockModelId,this.confirmationBase());
         // Keep the existing live event contract, even when local storage fails.
         try {
             Promise.resolve(this.mqtt?.publish?.('intelbras_mfr/events', JSON.stringify(event),
