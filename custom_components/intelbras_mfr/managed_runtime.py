@@ -1543,7 +1543,8 @@ async def async_setup_managed_entry(hass, entry, cfg):
     from .persistence import RegistryPersistence
     from .router import MFRDeviceRouter, initial_broker_state, mqtt_base, normalize_ieee
 
-    if DOMAIN in hass.data or cfg.get("model_id") != "LC0001":
+    from .model_catalog import entry_model_allowed
+    if DOMAIN in hass.data or cfg.get("model_id") != "LC0001" or not entry_model_allowed(cfg):
         return False
     runtime = None
     remove_broker = None

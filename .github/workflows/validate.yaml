@@ -16,6 +16,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Block experimental admission on main
+        if: github.ref == 'refs/heads/main'
+        run: grep -Fx 'EXPERIMENTAL_LC0001_BUILD = False' custom_components/intelbras_mfr/model_catalog.py
       - run: python tools/test_temporary_retry.py
       - run: python tools/test_remote_access.py
       - run: python tools/test_operation_contract.py

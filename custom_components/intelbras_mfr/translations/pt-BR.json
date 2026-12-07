@@ -6,7 +6,13 @@
         "title": "Configurar a fechadura Intelbras",
         "description": "Informe o prefixo MQTT do Zigbee2MQTT para localizar a fechadura.",
         "data": {
-          "base_topic": "Prefixo MQTT do Zigbee2MQTT"
+          "base_topic": "Prefixo MQTT do Zigbee2MQTT",
+          "experimental_mfr7000": "Habilitar MFR 7000 experimental (somente homologação)",
+          "experimental_ieee": "IEEE da MFR 7000 experimental"
+        },
+        "data_description": {
+          "experimental_mfr7000": "Use somente em ambiente de testes, com acesso físico alternativo. Nenhum comando de controle será habilitado na instalação.",
+          "experimental_ieee": "Preencha somente para a MFR 7000 experimental."
         }
       },
       "confirm": {
@@ -29,7 +35,8 @@
       "configured_ieee_not_found": "A fechadura vinculada não foi encontrada.",
       "awaiting_inventory": "Inventário não recebido.",
       "identity_change": "Não é permitido associar os cadastros existentes a outra fechadura.",
-      "identity_unbound": "Confirme primeiro o IEEE da fechadura no prefixo atual."
+      "identity_unbound": "Confirme primeiro o IEEE da fechadura no prefixo atual.",
+      "configured_model_mismatch": "O modelo encontrado não corresponde ao modelo configurado."
     }
   },
   "options": {
@@ -68,7 +75,8 @@
       "identity_unbound": "Confirme primeiro o IEEE da fechadura no prefixo atual.",
       "cleanup_route_changed": "Salve a mudança de conexão antes de desativar as entidades duplicadas.",
       "cleanup_changed": "A lista de entidades mudou ou a fechadura está indisponível. Confira e tente novamente.",
-      "cleanup_interrupted": "Não foi possível concluir. Algumas entidades podem ter sido desativadas. Confira a lista de entidades antes de tentar novamente."
+      "cleanup_interrupted": "Não foi possível concluir. Algumas entidades podem ter sido desativadas. Confira a lista de entidades antes de tentar novamente.",
+      "configured_model_mismatch": "O modelo encontrado não corresponde ao modelo configurado."
     }
   },
   "entity": {

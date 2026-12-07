@@ -133,6 +133,34 @@ def build(manifest, groups):
 
 def release_check(manifest, review_path):
     missing = []
+    model_source = (ROOT / HA / 'model_catalog.py').read_text(encoding='utf-8')
+    if not re.search(r'^EXPERIMENTAL_LC0001_BUILD = False: missing.append('real codeowners')
+    if not manifest.get('issue_tracker'): missing.append('issue_tracker URL')
+    if 'github.com/' not in manifest.get('documentation', ''): missing.append('project documentation URL (review this check if hosted elsewhere)')
+    review = json.loads(Path(review_path).read_text(encoding='utf-8'))
+    if review.get('selected_license') != 'Apache-2.0': missing.append('license selection review')
+    if review.get('public_version') != manifest['version'] or review.get('planned_tag') != 'v' + manifest['version']:
+        missing.append('public version/tag mismatch')
+    flags = review.get('gates', {})
+    if set(flags) != set(RELEASE_GATES): missing.append('release gate schema mismatch')
+    missing.extend(key for key in RELEASE_GATES if flags.get(key) is not True)
+    if missing:
+        raise SystemExit('Publication blocked: ' + ', '.join(missing))
+    print('Basic publication metadata present; human review and official CI still required.')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--check', action='store_true')
+    action.add_argument('--build', '--draft', dest='build', action='store_true')
+    action.add_argument('--release-check', metavar='REVIEW_JSON', type=Path)
+    args = parser.parse_args()
+    manifest, ha, z2m = inspect()
+    if args.build: build(manifest, (ha, z2m))
+    if args.release_check: release_check(manifest, args.release_check)
+, model_source, re.M):
+        missing.append('experimental HA admission disabled')
     if not manifest.get('codeowners'): missing.append('real codeowners')
     if not manifest.get('issue_tracker'): missing.append('issue_tracker URL')
     if 'github.com/' not in manifest.get('documentation', ''): missing.append('project documentation URL (review this check if hosted elsewhere)')

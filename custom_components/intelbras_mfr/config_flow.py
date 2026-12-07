@@ -12,6 +12,7 @@ from .access_permissions import OPTION, operator_ids
 
 from .const import DOMAIN
 from .device_identity import device_name
+from .model_catalog import EXPERIMENTAL_LC0001_BUILD, EXPERIMENTAL_OPTION
 from .router import MFRDeviceRouter, mqtt_base, normalize_ieee
 from .redundant_entities import candidates, disable_selected
 
@@ -23,8 +24,11 @@ UNIQUE_INSTANCE_ID = "intelbras_mfr_local"
 DISCOVERY_TIMEOUT = 8
 
 
-def _inventory_router(info, base, ieee=None):
-    router = MFRDeviceRouter(base, ieee)
+def _inventory_router(info, base, ieee=None, *, experimental=False):
+    if experimental and not EXPERIMENTAL_LC0001_BUILD:
+        raise ValueError("Experimental build required")
+    router = MFRDeviceRouter(base, ieee, "LC0001" if experimental else None,
+                             managed_model=experimental)
     if getattr(info, "topic", None) != router.bridge_devices_topic:
         return router
     payload = getattr(info, "payload", None)
@@ -55,7 +59,7 @@ def _validate(raw: dict) -> dict:
             "allow_transmit": raw.get("allow_transmit") is True}
 
 
-async def _read_inventory(hass, base, ieee=None):
+async def _read_inventory(hass, base, ieee=None, *, experimental=False):
     """Exact topic only; no MQTT publish, no device scan, bounded subscription."""
     future = asyncio.get_running_loop().create_future()
     unsubscribe = None
@@ -64,7 +68,7 @@ async def _read_inventory(hass, base, ieee=None):
     @callback
     def received(msg):
         if not future.done() and getattr(msg, "topic", None) == topic:
-            future.set_result(_inventory_router(msg, base, ieee))
+            future.set_result(_inventory_router(msg, base, ieee, experimental=experimental))
 
     try:
         async with asyncio.timeout(DISCOVERY_TIMEOUT):
@@ -108,12 +112,14 @@ class IntelbrasMFRConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                           "base": self._discovered_data["base_topic"]})
         # Discovery notification can be old. Revalidate before creating entry.
         data = self._discovered_data
-        router, error = await _read_inventory(self.hass, data["base_topic"], data["ieee_addr"])
+        experimental = data.get(EXPERIMENTAL_OPTION) is True
+        router, error = await _read_inventory(self.hass, data["base_topic"], data["ieee_addr"], experimental=experimental)
         if error:
             return self.async_show_form(step_id="confirm", data_schema=vol.Schema({}),
                 errors={"base": error}, description_placeholders={"ieee": data["ieee_addr"], "base": data["base_topic"]})
         self._abort_if_unique_id_configured()
-        return self.async_create_entry(title=device_name(router), data={**data, "model_id": router.model_id})
+        return self.async_create_entry(title=device_name(router), data={**data, "model_id": router.model_id,
+            "allow_transmit": False})
 
     async def async_step_user(self, user_input=None):
         if self._async_current_entries():
@@ -121,10 +127,20 @@ class IntelbrasMFRConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self.async_show_form(step_id="user", data_schema=self._user_schema())
         try:
-            selected = _validate({"base_topic": user_input.get("base_topic", AUTO_BASE)})
+            experimental = user_input.get(EXPERIMENTAL_OPTION) is True
+            ieee = user_input.get("experimental_ieee", "")
+            if experimental and (not EXPERIMENTAL_LC0001_BUILD or not ieee):
+                raise ValueError("Explicit experimental IEEE required")
+            if not experimental and ieee:
+                raise ValueError("Experimental option required")
+            selected = _validate({"base_topic": user_input.get("base_topic", AUTO_BASE),
+                                  "ieee_addr": ieee if experimental else ""})
+            if experimental:
+                selected[EXPERIMENTAL_OPTION] = True
         except (ValueError, AttributeError, TypeError):
             return self.async_show_form(step_id="user", data_schema=self._user_schema(), errors={"base": "invalid_input"})
-        router, error = await _read_inventory(self.hass, selected["base_topic"])
+        router, error = await _read_inventory(self.hass, selected["base_topic"],
+            selected["ieee_addr"] or None, experimental=experimental)
         if error:
             return self.async_show_form(step_id="user", data_schema=self._user_schema(selected), errors={"base": error})
         selected["ieee_addr"] = router.ieee
@@ -135,7 +151,12 @@ class IntelbrasMFRConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     def _user_schema(current=None):
-        return vol.Schema({vol.Required("base_topic", default=(current or {}).get("base_topic", AUTO_BASE)): str})
+        current = current or {}
+        fields = {vol.Required("base_topic", default=current.get("base_topic", AUTO_BASE)): str}
+        if EXPERIMENTAL_LC0001_BUILD:
+            fields[vol.Optional(EXPERIMENTAL_OPTION, default=current.get(EXPERIMENTAL_OPTION) is True)] = bool
+            fields[vol.Optional("experimental_ieee", default=current.get("ieee_addr", ""))] = str
+        return vol.Schema(fields)
 
     @staticmethod
     @callback
@@ -180,9 +201,12 @@ class IntelbrasMFROptionsFlow(config_entries.OptionsFlow):
             if selected["base_topic"] != prior["base_topic"] and not bound:
                 return show({"base": "identity_unbound"})
             if selected["base_topic"] != prior["base_topic"] or (not bound and selected["ieee_addr"]):
-                found, error = await _read_inventory(self.hass, selected["base_topic"], selected["ieee_addr"] or None)
+                found, error = await _read_inventory(self.hass, selected["base_topic"], selected["ieee_addr"] or None,
+                    experimental=current.get("model_id") == "LC0001" and current.get(EXPERIMENTAL_OPTION) is True)
                 if error:
                     return show({"base": error})
+                if found.model_id != current.get("model_id", "4UYLTLTE"):
+                    return show({"base": "configured_model_mismatch"})
                 selected["ieee_addr"] = found.ieee
             if user_input.get(CLEANUP) is True:
                 # Consent is one-shot, scoped to the route shown in the form.

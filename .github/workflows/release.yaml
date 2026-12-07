@@ -48,6 +48,7 @@ jobs:
           run=$(jq -r .validation_run .github/release-request.json)
           tag=$(jq -r .tag .github/release-request.json)
           git merge-base --is-ancestor "$target" HEAD
+          git show "$target:custom_components/intelbras_mfr/model_catalog.py" | grep -Fx 'EXPERIMENTAL_LC0001_BUILD = False'
           git show "$target:custom_components/intelbras_mfr/manifest.json" | jq -e --arg v "$tag" '.version == ($v | ltrimstr("v"))'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/validation.json"
           jq -e --arg sha "$target" '.head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/validate.yaml" and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/validation.json"

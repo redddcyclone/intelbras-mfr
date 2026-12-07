@@ -90,6 +90,37 @@ class GroupTests(unittest.TestCase):
         self.assertNotEqual(new["profile_id"],self.g["profile_id"])
         self.assertEqual(len(self.r.data["groups"]),2)
 
+class AdmissionTests(unittest.TestCase):
+    def test_experimental_entry_gate(self):
+        from intelbras_mfr import model_catalog as catalog
+        from unittest.mock import patch
+        self.assertEqual(catalog.admitted_models(), {"4UYLTLTE":"MFR 3000 V"})
+        self.assertTrue(catalog.entry_model_allowed({}))
+        self.assertTrue(catalog.entry_model_allowed({"model_id":"4UYLTLTE"}))
+        for model in ("gfj5esbz","w1ulysrx","unknown","4UYLTLTE"):
+            self.assertFalse(catalog.entry_model_allowed({"model_id":model,catalog.EXPERIMENTAL_OPTION:True}))
+        for flag in (None,False,1,"true"):
+            self.assertFalse(catalog.entry_model_allowed({"model_id":"LC0001",catalog.EXPERIMENTAL_OPTION:flag}))
+        config={"model_id":"LC0001",catalog.EXPERIMENTAL_OPTION:True}
+        with patch.object(catalog,"EXPERIMENTAL_LC0001_BUILD",True):
+            self.assertTrue(catalog.entry_model_allowed(config))
+        with patch.object(catalog,"EXPERIMENTAL_LC0001_BUILD",False):
+            self.assertFalse(catalog.entry_model_allowed(config))
+
+    def test_managed_discovery_is_explicit_and_single_lock(self):
+        from intelbras_mfr.router import MFRDeviceRouter
+        row={"model_id":"LC0001","ieee_address":IEEE,"friendly_name":"lock"}
+        default=MFRDeviceRouter()
+        self.assertFalse(default.update([row]))
+        with self.assertRaises(ValueError):
+            MFRDeviceRouter(configured_model_id="LC0001",managed_model=True)
+        managed=MFRDeviceRouter("zigbee2mqtt",IEEE,"LC0001",managed_model=True)
+        self.assertTrue(managed.update([row]))
+        self.assertEqual(managed.model_id,"LC0001")
+        self.assertFalse(managed.update([row,{"model_id":"4UYLTLTE",
+            "ieee_address":"0x0011223344556678","friendly_name":"other"}]))
+        self.assertFalse(managed.update([row | {"model_id":"4UYLTLTE"}]))
+
 class DashboardCapabilityTests(unittest.TestCase):
     def test_shared_dashboard_model_gates(self):
         from intelbras_mfr.presentation import TEMPLATES, adapt_dashboard, dashboard_capabilities
