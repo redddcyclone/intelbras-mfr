@@ -21,7 +21,7 @@
   function readyTree(node,admin){
     const tag=node.localName,root=node.shadowRoot;
     if(tag?.startsWith(PREFIX)&&tag!==TAG){
-      if(synchronous.has(tag)){if(!root?.childElementCount)return false;}
+      if(synchronous.has(tag)){if(!root?.childElementCount&&!(tag===PREFIX+'quick-navigation-card'&&node.hidden&&node._initialReady===true))return false;}
       else if(admin||tag===PREFIX+'alert-preferences-card'||tag===PREFIX+'temporary-card'){
         if(node._initialReady!==true)return false;
       }else if(!root?.childElementCount&&node.style.display!=='none'&&!node.hidden){
@@ -129,9 +129,17 @@
   const generationPattern=/^(0|[1-9][0-9]*)$/;
   const recordPattern=/^[a-f0-9]{32}$/;
   function navigateSafe(path){history.replaceState({from:HOME},'',path);window.dispatchEvent(new CustomEvent('location-changed',{detail:{replace:true}}));}
-  async function guardRoute(kind,h,search){
+  async function guardRoute(kind,h,search,routeModel){
     const deny=(message='Abra esta página pela lista de pessoas.',back=PEOPLE)=>({allowed:false,message,back});
-    if(!kind)return {allowed:true};
+    if(!kind)return routeModel?deny('Você não tem acesso a esta fechadura.',HOME):{allowed:true};
+    if(routeModel){
+      if(routeModel!=='LC0001'||!h?.connected||!h.user?.id||typeof h.callWS!=='function')return deny('Conecte-se para acessar a fechadura.',HOME);
+      const r=await readTimeout(h.callWS({type:'call_service',domain:'intelbras_mfr',service:'dashboard_access',service_data:{},return_response:true}));
+      const d=r?.response??r?.service_response??r;
+      if(d?.capabilities?.model_id!==routeModel||d.capabilities.version!==1||d.role!==(h.user.is_admin?'admin':'operator'))return deny('Você não tem acesso a esta fechadura.',HOME);
+      if(kind==='home')return {allowed:true,role:d.role};
+      if(!h.user.is_admin||['policy','temporary','recovery'].includes(kind))return deny('Esta página está disponível para administradores conectados.',HOME);
+    }
     if(['home','temporary'].includes(kind)){
       if(!h?.connected||!h.user?.id||typeof h.callWS!=='function')return deny('Conecte-se para acessar a fechadura.',HOME);
       if(h.user.is_admin)return {allowed:true,role:'admin'};
@@ -152,6 +160,8 @@
     const read=async(service,data={})=>{const r=await readTimeout(h.callWS({type:'call_service',domain:'intelbras_mfr',service,service_data:data,return_response:true}));return r?.response??r?.service_response??r;};
     const d=await read('registry_projection_snapshot'),v=d?.values;
     if(d?.available!==true||d.state!=='native'||d.transmitted!==false||v?.registry_storage?.status!=='verified'||!Number.isSafeInteger(v.generation)||v.generation<0||!Array.isArray(v.users))throw Error('registry unavailable');
+    if(routeModel&&v.model_id!==routeModel)return deny('Você não tem acesso a esta fechadura.',HOME);
+    if(v.model_id==='LC0001'&&['policy','recovery'].includes(kind))return deny();
     const flags=['enrollment_profile_pending','enrollment_credential_pending','enrollment_review_required'];
     const pending=flags.some(k=>v[k]==='on');
     if(kind==='recovery'){
@@ -225,19 +235,19 @@
       const fail=()=>{if(current()){console.warn('[Intelbras MFR] Page loading failed:',phase);this._status('Não foi possível carregar a página. Confira a conexão e tente novamente.',true);}};
       this._deadline=setTimeout(fail,TIMEOUT);
       try{
-        const access=await guardRoute(this._config.route_guard,this._hass,this._routeSearch);
+        const access=await guardRoute(this._config.route_guard,this._hass,this._routeSearch,this._config.route_model);
         if(!current())return;
         if(!access.allowed){this._denied(access);return;}
         if(!this._hass.user?.is_admin&&['home','temporary'].includes(this._config.route_guard)){
           // HA reserves arbitrary event subscriptions for administrators. Only
           // query our own authenticated capability endpoint while this view is open.
           let checking=false;
-          this._permissionTimer=setInterval(async()=>{if(!current()||checking)return;checking=true;try{const a=await guardRoute(this._config.route_guard,this._hass,this._routeSearch);if(current()&&!a.allowed)this._denied(a);}catch(_){/* backend still checks every command */}finally{checking=false;}},5000);
+          this._permissionTimer=setInterval(async()=>{if(!current()||checking)return;checking=true;try{const a=await guardRoute(this._config.route_guard,this._hass,this._routeSearch,this._config.route_model);if(current()&&!a.allowed)this._denied(a);}catch(_){/* backend still checks every command */}finally{checking=false;}},5000);
         }
         // An enrollment belongs to the person in the URL, even if a second
         // session starts a different enrollment after this page was opened.
         if(this._config.route_guard==='enrollment'&&new URLSearchParams(this._routeSearch).has('user')){
-          let seq=0;const check=async()=>{const n=++seq;try{const a=await guardRoute('enrollment',this._hass,this._routeSearch);if(current()&&n===seq&&!a.allowed)this._denied(a);}catch(_){/* Existing backend checks remain authoritative during a transient read failure. */}};
+          let seq=0;const check=async()=>{const n=++seq;try{const a=await guardRoute('enrollment',this._hass,this._routeSearch,this._config.route_model);if(current()&&n===seq&&!a.allowed)this._denied(a);}catch(_){/* Existing backend checks remain authoritative during a transient read failure. */}};
           const u=await this._hass.connection.subscribeEvents(check,'intelbras_mfr_projection_changed');
           if(!current()){u();return;}this._routeUnsub=u;
         }

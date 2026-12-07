@@ -1222,7 +1222,7 @@
       this.shadowRoot.replaceChildren(style,card);
     }
     async _set(id,enabled){
-      if(this._busy||this._h?.user?.is_admin!==true||!this._find(id)||typeof enabled!=='boolean')return;
+      if(this._managed||this._busy||this._h?.user?.is_admin!==true||!this._find(id)||typeof enabled!=='boolean')return;
       this._busy=true;this._message='';this._render();
       try{await this._h.callService('intelbras_mfr','credential_emergency_set_v5021',{record_id:id,enabled});}
       catch(e){this._message=this._t('Não foi possível salvar. Confira a conexão e tente novamente.')}

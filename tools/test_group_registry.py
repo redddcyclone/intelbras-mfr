@@ -123,6 +123,13 @@ class DashboardCapabilityTests(unittest.TestCase):
         self.assertIn("intelbras-mfr-alert-preferences-card",rendered)
         self.assertIn('preference_keys: ["repeated_failures", "low_battery", "battery_threshold", "each_access"]',rendered)
         self.assertEqual(rendered.count("model_id: LC0001"),13)
+        self.assertEqual(rendered.count("route_model: LC0001"),len(managed["ready_views"]))
+        self.assertNotIn("route_model:",template)
+        with self.assertRaises(ValueError):
+            adapt_dashboard(template.replace("custom:intelbras-mfr-people-card",
+                "custom:intelbras-mfr-unreviewed-card",1),"LC0001")
+        with self.assertRaises(ValueError):
+            adapt_dashboard(template.replace("  path: permissoes","  path: new-admin-view"),"LC0001")
         self.assertNotIn("show_entity_picture: true",rendered)
         for bad in ("gfj5esbz","w1ulysrx","unknown"):
             with self.assertRaises(ValueError):

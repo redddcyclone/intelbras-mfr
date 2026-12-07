@@ -95,6 +95,19 @@ def adapt_dashboard(template, model_id):
     cap = dashboard_capabilities(model_id)
     if cap["legacy_coordinators"]:
         return template
+    # Explicit per-view allowlist: a future legacy card is not implicitly
+    # approved on LC0001 merely because its name is not on a denylist.
+    allowed = {
+        "pagina-principal": {"overview-header-card", "tile", "position-card",
+                             "quick-navigation-card", "access-history-card"},
+        "pessoas": {"people-card"},
+        "pessoa": {"people-card"},
+        "credencial": {"credential-card", "people-card"},
+        "adicionar-pessoa": {"new-profile-policy-card"},
+        "historico": {"access-history-card"},
+        "ajustes": {"alert-preferences-card", "volume-form-card", "tile", "markdown"},
+        "senhas-temporarias": {"temporary-card"},
+    }
     sections = re.split(r"(?=^- title: )", template, flags=re.M)
     out = [sections[0]]
     seen = set()
@@ -105,11 +118,16 @@ def adapt_dashboard(template, model_id):
         path = path[0]
         seen.add(path)
         if path not in cap["ready_views"]:
+            if path != "permissoes":
+                raise ValueError("Unreviewed managed dashboard view")
             continue
         parts = re.split(r"(?=^      - type: )", view, flags=re.M)
         if len(parts) < 2 or parts[0].count("custom:intelbras-mfr-page-card") != 1:
             raise ValueError("Unexpected dashboard card structure")
-        cards = [parts[0]]
+        cards = [parts[0].replace("      route_guard: ",
+                                  "      route_model: LC0001\n      route_guard: ", 1)]
+        if "      route_model: LC0001\n" not in cards[0]:
+            raise ValueError("Missing managed route guard")
         if path == "senhas-temporarias":
             cards[0] = cards[0].replace("route_guard: temporary", "route_guard: admin")
         if path == "operacoes-pendentes":
@@ -132,6 +150,8 @@ def adapt_dashboard(template, model_id):
             if kind in ("custom:intelbras-mfr-result-summary-card",
                         "custom:intelbras-mfr-registry-gate-card"):
                 continue
+            if kind.removeprefix("custom:intelbras-mfr-") not in allowed[path]:
+                raise ValueError("Unreviewed managed dashboard card")
             if kind in ("custom:intelbras-mfr-quick-navigation-card",
                         "custom:intelbras-mfr-people-card",
                         "custom:intelbras-mfr-credential-card",

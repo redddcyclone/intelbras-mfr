@@ -106,3 +106,25 @@ test('managed credential metadata targets the exact permanent identity',async()=
     const target=Card.prototype._credentialTarget.call({},u,c);
     assert.equal(JSON.stringify(target),JSON.stringify({record_id:c.record_id,profile_id:u.profile_id,generation:2,kind:'rfid',slot:1,expected_label:'Tag'}));
 });
+
+test('intentionally hidden managed navigation is ready for operators',()=>{
+    assert.equal(ready(node('intelbras-mfr-quick-navigation-card',{hidden:true,initial:true}),false),true);
+    assert.equal(ready(node('intelbras-mfr-quick-navigation-card',{hidden:true,initial:false}),false),false);
+});
+test('managed pages require matching server model and role even for administrators',async()=>{
+    const anchor='  window.IntelbrasMFRPageUI=';
+    const context={window:{},HTMLElement:class {},customElements:{get(){},define(){}},URLSearchParams,setTimeout,clearTimeout};
+    vm.runInNewContext(source.replace(anchor,'  window.guardRoute=guardRoute;\n'+anchor),context);
+    const d={role:'admin',capabilities:{version:1,model_id:'LC0001'}};
+    const h={connected:true,user:{id:'admin',is_admin:true},callWS:async()=>({response:d})};
+    const guard=(kind)=>context.window.guardRoute(kind,h,'','LC0001');
+    assert.equal((await guard('admin')).allowed,true);
+    assert.equal((await guard('policy')).allowed,false);
+    d.capabilities.model_id='4UYLTLTE';
+    assert.equal((await guard('admin')).allowed,false);
+    d.capabilities.model_id='LC0001';h.user.is_admin=false;d.role='operator';
+    assert.equal((await guard('home')).allowed,true);
+    assert.equal((await guard('admin')).allowed,false);
+    d.role='viewer';
+    assert.equal((await guard('home')).allowed,false);
+});
