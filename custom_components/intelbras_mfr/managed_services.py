@@ -62,6 +62,8 @@ def register_managed_services(hass, runtime):
         from .presentation import dashboard_capabilities
         async def dashboard_access(call):
             ctx = runtime.native.data
+            if hass.data.get(DOMAIN, {}).get("managed_runtime") is not runtime:
+                return {"role": "denied"}
             caller_role = await role(hass, ctx, call.context)
             result = {"role": caller_role}
             if caller_role in ("admin", "operator"):

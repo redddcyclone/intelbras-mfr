@@ -27,6 +27,12 @@ RELEASE_GATES = (
 def inspect():
     paths = json.loads((ROOT / 'tools/source_inventory.json').read_text())
     assert len(paths) == len(set(paths)), 'duplicate inventory path'
+    # HACS installs the tracked HA tree, while the manual archive uses this
+    # inventory. Both distributions must contain exactly the same sources.
+    tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z']).decode().split('\0')
+    assert set(paths) == {p for p in tracked if p.startswith((HA, Z2M_ROOT))}, 'Tracked source inventory mismatch'
+    assert not any(re.search(r'\.(pcapng?|sqlite3?|db|pem|key|log)$|(^|/)\.storage(/|$)', p, re.I)
+                   for p in tracked), 'Unexpected private/runtime file in tracked source'
     for name in paths:
         rel = PurePosixPath(name)
         assert not rel.is_absolute() and '..' not in rel.parts and '\\' not in name, name

@@ -21,13 +21,16 @@ jobs:
       - run: python tools/test_operation_contract.py
       - run: python tools/test_group_registry.py
       - run: python tools/test_group_registry_persistence.py
-      - run: python -m pip install cryptography
+      - run: python -m pip install cryptography voluptuous
+      - run: python tools/test_managed_service_boundary.py
       - run: python tools/test_pin_reveal.py
       - run: node --test tools/test_pin_browser_crypto.mjs tools/test_remote_access_events.mjs tools/test_page_readiness.mjs tools/test_native_mqtt_guard.mjs tools/test_mfr7000_passive.mjs tools/test_transaction_coordinator.mjs tools/test_operation_contract.mjs
       - run: python tools/package.py --build
       - name: Generate checksums
         working-directory: dist
         run: sha256sum intelbras_mfr-*.zip > SHA256SUMS
+      - name: Verify candidate archives against checkout
+        run: python tools/verify_release_archives.py . dist "$(python -c 'import json; print(json.load(open("custom_components/intelbras_mfr/manifest.json"))["version"])')"
       - uses: actions/upload-artifact@v4
         with:
           name: intelbras-mfr-candidate-${{ github.sha }}
