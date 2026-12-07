@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 from .alert_presentation import RESOURCES
 from .const import DOMAIN
 from .device_identity import device_name
-from .presentation import resolve_entities, render, TEMPLATES
+from .presentation import resolve_entities, render, TEMPLATES, adapt_dashboard
+from .model_catalog import LEGACY_HA_MODEL_ID
 
 _LOGGER = logging.getLogger(__name__)
 SLUG = 'dashboard-intelbras-mfr'
@@ -29,10 +30,10 @@ _SETTINGS_EN = {'name: Intensidade do sinal\n': 'name: Signal strength\n', 'name
 _ENROLLMENT_EN = {'Criando pessoa… Aguarde.': 'Creating person… Please wait.', 'Não foi possível acompanhar o cadastro. Confira a fechadura.': 'Could not monitor enrollment. Check the lock.', 'Controle de cadastro indisponível': 'Enrollment control unavailable', 'Confira a conexão e a fechadura antes de tentar novamente.': 'Check the connection and lock before retrying.', 'Cadastro concluído!': 'Enrollment complete!', "{{ 'Digital' if kind == 'bio' else 'PIN' }} adicionada a **{{ ns.nome | e }}** com sucesso.": "{{ 'Fingerprint' if kind == 'bio' else 'PIN' }} successfully added to **{{ ns.nome | e }}**.", 'A credencial já está disponível em Pessoas.': 'The credential is now available in People.', 'Confira o cadastro': 'Check enrollment', 'Confira se o acesso funciona antes de tentar cadastrá-lo novamente.': 'Check whether the credential works before enrolling it again.', 'Cadastro não concluído': 'Enrollment incomplete', 'Não foi possível concluir o cadastro. Confira a fechadura.': 'Could not complete enrollment. Check the lock.', 'Tempo de cadastro encerrado': 'Enrollment timed out', 'Confira se o acesso foi cadastrado antes de tentar novamente.': 'Check whether the credential was enrolled before retrying.', 'Verifique o cadastro': 'Verify enrollment', 'Confira se o acesso foi cadastrado antes de continuar.': 'Check whether the credential was enrolled before continuing.', 'Acompanhamento indisponível': 'Enrollment monitoring unavailable', 'Confira a fechadura.': 'Check the lock.', 'Selecione o tipo de acesso e inicie o cadastro.': 'Select the credential type and start enrollment.', 'Tipo de acesso indisponível': 'Credential type unavailable', 'Confira o acompanhamento antes de continuar.': 'Check enrollment monitoring before continuing.', 'Aguardando primeira leitura': 'Waiting for first scan', 'Cinco leituras recebidas': 'Five scans received', 'Digital: {{ n }} de 5 leituras': 'Fingerprint: {{ n }} of 5 scans', 'Coloque o dedo no leitor. Próxima leitura: **{{ n + 1 }} de 5**.': 'Place your finger on the reader. Next scan: **{{ n + 1 }} of 5**.', 'Finalizando cadastro…': 'Finishing enrollment…', 'Digite o PIN': 'Enter the PIN', 'Confirme o PIN': 'Confirm the PIN', 'Digite sua senha no teclado da fechadura e confirme.': 'Enter your PIN on the lock keypad and confirm.', 'Digite **novamente a mesma senha** para confirmar.': 'Enter **the same PIN again** to confirm.', 'Confira pessoalmente se o acesso foi cadastrado antes de iniciar outro.': 'Check in person whether the credential was enrolled before starting another.'}
 _PENDING_EN = {'Remoção de acesso pendente.': 'Credential removal pending.', 'Confira a fechadura antes de repetir.': 'Check the lock before retrying.', 'Finalizar remoção confirmada': 'Finalize confirmed removal', 'Exclusão de pessoa pendente.': 'Person deletion pending.', 'Finalizar exclusão confirmada': 'Finalize confirmed deletion', 'Alteração de permissões pendente.': 'Permission change pending.', 'name: Revisar cadastro\n': 'name: Review enrollment\n'}
 
-def _generate(mapping, title="Intelbras MFR", admins=None, language=None):
+def _generate(mapping, title="Intelbras MFR", admins=None, language=None, model_id=LEGACY_HA_MODEL_ID):
     """Private runtime copy; no persistent config file or user file is written."""
     import json
-    content = render((TEMPLATES / FILENAME).read_text(encoding='utf-8'), mapping)
+    content = render(adapt_dashboard((TEMPLATES / FILENAME).read_text(encoding='utf-8'), model_id), mapping)
     content = content.replace("title: Intelbras MFR\n", "title: " + json.dumps(title, ensure_ascii=False) + "\n", 1)
     if admins is not None:
         # Visibility is presentation only; the page and all write handlers
@@ -85,8 +86,9 @@ def _generate(mapping, title="Intelbras MFR", admins=None, language=None):
 
 
 class DashboardPresentation:
-    def __init__(self, hass, entry_id):
+    def __init__(self, hass, entry_id, model_id=LEGACY_HA_MODEL_ID):
         self.hass = hass
+        self.model_id = model_id
         self.entry_id = entry_id
         self.lock = asyncio.Lock()
         self.closed = False
@@ -149,6 +151,10 @@ class DashboardPresentation:
                       isinstance(existing.config, dict) and
                       existing.config.get('filename') == FILENAME and
                       existing.config.get('mode') == 'yaml')
+            if self.model_id != LEGACY_HA_MODEL_ID and legacy:
+                # A CBC user-owned YAML dashboard is not a managed migration target.
+                self._set('slug_conflict')
+                return
             if (existing is not None or panel is not None) and not legacy:
                 self._set('slug_conflict')
                 return
@@ -158,7 +164,7 @@ class DashboardPresentation:
             language = None if legacy else getattr(self.hass.config, "language", None)
             sidebar_title = "Lock" if _english(language) else "Fechadura"
             folder, path = await self.hass.async_add_executor_job(
-                _generate, mapping, device_name(self.hass.data.get(DOMAIN, {}).get("router")), admins, language)
+                _generate, mapping, device_name(self.hass.data.get(DOMAIN, {}).get("router")), admins, language, self.model_id)
             meta = {'mode': 'yaml', 'filename': path, 'title': sidebar_title,
                     'icon': 'mdi:lock-smart', 'show_in_sidebar': True,
                     'require_admin': False}

@@ -53,3 +53,82 @@ def render(template: str, mapping: dict[str, str]) -> str:
         if not isinstance(value, str) or not re.fullmatch(rf"{domain}\.[a-z0-9_]+", value):
             raise ValueError("Identificador de entidade inválido")
     return _PATTERN.sub(lambda match: mapping[match.group(0)], template)
+
+
+def dashboard_capabilities(model_id):
+    """Presentation contract; supported hardware does not imply UI readiness."""
+    from .model_catalog import model_profile
+    profile = model_profile(model_id)
+    if profile is None or profile["capabilities"] is None:
+        raise ValueError("Unsupported dashboard model")
+    cap = profile["capabilities"]
+    managed = cap["credential_identity"] == "group_kind_slot"
+    alerts = ["repeated_failures", "low_battery", "battery_threshold", "each_access"]
+    if not managed:
+        alerts = ["jammed", "tamper", *alerts]
+    # Only mount views with a complete runtime adapter. Extend these gates
+    # as shared cards gain managed adapters, not by enabling legacy writes.
+    views = (["pagina-principal", "historico", "ajustes"] if managed else
+             ["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa",
+              "permissoes", "historico", "cadastro-acesso", "ajustes",
+              "operacoes-pendentes", "senhas-temporarias"])
+    return {"version": 1, "model_id": model_id, "name": profile["name"],
+            "credential_identity": cap["credential_identity"],
+            "credential_kinds": list(cap["credential_kinds"]),
+            "volume_levels": list(cap["volume_levels"]),
+            "user_policy": bool(cap["user_policy_modes"]),
+            "dynamic_pin": "dynamic" in cap["credential_kinds"],
+            "remote_authorization": cap["remote_authorization"],
+            "alert_keys": alerts, "ready_views": views,
+            "volume_form_ready": not managed,
+            "legacy_coordinators": not managed,
+            "ha_admitted": profile["ha_admitted"]}
+
+
+def adapt_dashboard(template, model_id):
+    """Filter the one existing YAML template without rewriting the CBC layout.
+
+    The shipped template uses one top-level view block and one page-card
+    wrapper per view. Reject unexpected structure instead of mounting legacy
+    administrative cards on a managed entry.
+    """
+    cap = dashboard_capabilities(model_id)
+    if cap["legacy_coordinators"]:
+        return template
+    sections = re.split(r"(?=^- title: )", template, flags=re.M)
+    out = [sections[0]]
+    seen = set()
+    for view in sections[1:]:
+        path = re.findall(r"^  path: ([a-z-]+)$", view, flags=re.M)
+        if len(path) != 1 or path[0] in seen:
+            raise ValueError("Unexpected dashboard view structure")
+        path = path[0]
+        seen.add(path)
+        if path not in cap["ready_views"]:
+            continue
+        parts = re.split(r"(?=^      - type: )", view, flags=re.M)
+        if len(parts) < 2 or parts[0].count("custom:intelbras-mfr-page-card") != 1:
+            raise ValueError("Unexpected dashboard card structure")
+        cards = [parts[0]]
+        for card in parts[1:]:
+            kind = card.splitlines()[0].strip().removeprefix("- type: ")
+            if kind in ("custom:intelbras-mfr-result-summary-card",
+                        "custom:intelbras-mfr-quick-navigation-card"):
+                continue
+            if kind == "custom:intelbras-mfr-volume-form-card" and not cap["volume_form_ready"]:
+                continue
+            if kind == "custom:intelbras-mfr-alert-preferences-card":
+                import json
+                card = card.replace("\n", "\n        preference_keys: " +
+                                    json.dumps(cap["alert_keys"]) + "\n", 1)
+            if kind == "custom:intelbras-mfr-access-history-card":
+                card = card.replace("\n", "\n        model_id: " + model_id + "\n", 1)
+            if kind == "tile":
+                card = card.replace("show_entity_picture: true", "show_entity_picture: false")
+            cards.append(card)
+        if len(cards) < 2:
+            raise ValueError("Empty managed view")
+        out.append("".join(cards))
+    if not set(cap["ready_views"]) <= seen:
+        raise ValueError("Missing dashboard view")
+    return "".join(out)

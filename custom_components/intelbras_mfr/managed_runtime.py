@@ -1040,12 +1040,26 @@ async def async_setup_managed_entry(hass, entry, cfg):
         register_pin_websocket(hass)
         platforms_started = True
         await hass.config_entries.async_forward_entry_setups(entry, ["lock", "sensor", "event", "switch", "number"])
+        from .dashboard_presentation import DashboardPresentation
+        dashboard = DashboardPresentation(hass, entry.entry_id, model_id="LC0001")
+        ctx["dashboard_presentation"] = dashboard
+        await dashboard.ensure()
+        if not hass.is_running:
+            from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+            @callback
+            def ensure_dashboard(_event):
+                hass.async_create_task(dashboard.ensure())
+            entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, ensure_dashboard))
         entry.async_on_unload(remove_broker)
         async def reload_entry(hass, entry):
             await hass.config_entries.async_reload(entry.entry_id)
         entry.async_on_unload(entry.add_update_listener(reload_entry))
         return True
     except BaseException as ex:
+        if runtime is not None:
+            dashboard = runtime.native.data.get("dashboard_presentation")
+            if dashboard is not None:
+                await dashboard.close()
         if platforms_started:
             try:
                 await hass.config_entries.async_unload_platforms(entry, ["lock", "sensor", "event", "switch", "number"])

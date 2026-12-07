@@ -37,14 +37,28 @@
   const alertsT=(h,message)=>alertsEnglish(h)?alertsEN[message]||message:message;
   if (customElements.get(TAG)) return;
   const SPECS = [ ['switch', 'jammed'], ['switch', 'tamper'], ['switch', 'repeated_failures'], ['switch', 'low_battery'], ['number', 'battery_threshold'], ['switch', 'each_access'] ];
-  function resolve(hass) {
+  const LABELS={jammed:'Lingueta bloqueada',tamper:'Possível arrombamento',
+    repeated_failures:'Falhas consecutivas de acesso',low_battery:'Bateria baixa',
+    battery_threshold:'Limite do aviso de bateria',each_access:'Aviso a cada acesso'};
+  const MANAGED_KEYS=['repeated_failures','low_battery','battery_threshold','each_access'];
+  alertsEN['Tentativa de acesso incorreta']='Incorrect access attempt';
+  function selectedSpecs(config) {
+    if(config?.preference_keys===undefined)return SPECS;
+    const keys=config.preference_keys;
+    if(!Array.isArray(keys)||JSON.stringify(keys)!==JSON.stringify(MANAGED_KEYS))return null;
+    return SPECS.filter(([,key])=>keys.includes(key));
+  }
+  function resolve(hass,config) {
     if (!hass?.entities || !hass?.states) return null;
+    const specs=selectedSpecs(config);
+    if(!specs)return null;
+    const managed=config?.preference_keys!==undefined;
     const entries = Object.entries(hass.entities);
-    const result = SPECS.map(([domain, key]) => {
+    const result = specs.map(([domain, key]) => {
       const matches = entries.filter(([id, meta]) => {
         const state = hass.states[id];
         return id.startsWith(domain + '.') && meta?.platform === 'intelbras_mfr' &&
-          meta.translation_key === 'alert_' + key && state?.attributes?.configuration_kind === 'alert_preference' &&
+          meta.translation_key === (managed&&key==='repeated_failures'?'alert_incorrect_credential':'alert_' + key) && state?.attributes?.configuration_kind === 'alert_preference' &&
           state.attributes.preference_key === key;
       });
       return matches.length === 1 ? matches[0][0] : null;
@@ -63,7 +77,7 @@
       card.append(p); this.shadowRoot.replaceChildren(card); this._card = null;
     }
     async _update() {
-      const ids = resolve(this._hass); const signature = fingerprint([ids,alertsEnglish(this._hass)]);
+      const ids = resolve(this._hass,this._config); const signature = fingerprint([ids,this._config?.preference_keys,alertsEnglish(this._hass)]);
       if (signature === this._signature) { forwardHass(this, ids || []); return; }
       this._signature = signature; const revision = ++this._revision;
       if (!ids) { this._message('Aguardando os controles de avisos. Confira se as entidades estão habilitadas na integração.'); this._initialReady=true; return; }
@@ -71,7 +85,7 @@
       try {
         const helpers = await window.loadCardHelpers();
         if (revision !== this._revision) return;
-        const card = await helpers.createCardElement({type:'entities', title:alertsT(this._hass,'Notificações'), show_header_toggle:false, entities:ids.map((entity,i) => ({entity,name:alertsT(this._hass,['Lingueta bloqueada','Possível arrombamento','Falhas consecutivas de acesso','Bateria baixa','Limite do aviso de bateria','Aviso a cada acesso'][i])}))});
+        const card = await helpers.createCardElement({type:'entities', title:alertsT(this._hass,'Notificações'), show_header_toggle:false, entities:ids.map((entity,i) => {const key=selectedSpecs(this._config)[i][1];return {entity,name:alertsT(this._hass,this._config?.preference_keys&&key==='repeated_failures'?'Tentativa de acesso incorreta':LABELS[key])};})});
         if (revision !== this._revision) return;
         this._card = card; forwardHass(this, ids); this.shadowRoot.replaceChildren(card);this._initialReady=true;
       } catch (error) {

@@ -58,6 +58,18 @@ def register_managed_services(hass, runtime):
             hass.services.async_remove(DOMAIN, name)
 
     try:
+        from .access_permissions import role
+        from .presentation import dashboard_capabilities
+        async def dashboard_access(call):
+            ctx = runtime.native.data
+            caller_role = await role(hass, ctx, call.context)
+            result = {"role": caller_role}
+            if caller_role in ("admin", "operator"):
+                result["capabilities"] = dashboard_capabilities("LC0001")
+            return result
+        hass.services.async_register(DOMAIN, "dashboard_access", dashboard_access,
+            schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
+        names.append("dashboard_access")
         add("access_history_snapshot", {vol.Optional("before_id"): vol.All(int,vol.Range(min=1,max=2**63-1))},
             lambda u,d: runtime.history_snapshot(u,d.get("before_id")))
         add("dashboard_history_clear", {vol.Required("kind"): vol.In(["access"])},

@@ -272,7 +272,7 @@ const registryPrefix=(d,fields,h)=>{
   const english=h=>!/^pt(?:[-_]|$)/i.test(language(h));
   class AccessHistoryCard extends HTMLElement {
     constructor(){super();this.attachShadow({mode:'open'});this._epoch=0;this._seq=0;this._cursor=null;}
-    setConfig(c){this._preview=c?.preview===true;this._paint();this._watch();}
+    setConfig(c){this._preview=c?.preview===true;this._modelId=c?.model_id;this._paint();this._watch();}
     getCardSize(){return 5;}
     get _allowed(){return !!(this._h?.connected&&this._h.user?.is_admin&&this._h.user.id&&typeof this._h.callWS==='function');}
     set hass(h){const old=this._h;this._h=h;if(!old||old.connection!==h.connection||old.connected!==h.connected||old.user?.id!==h.user?.id||old.user?.is_admin!==h.user?.is_admin){this._stop();this._paint();}else if(language(old)!==language(h)){this._paint();}this._watch();}
@@ -287,11 +287,11 @@ const registryPrefix=(d,fields,h)=>{
       try{const r=await this._h.callWS({type:'call_service',domain:'intelbras_mfr',service:'access_history_snapshot',service_data:cursor===null?{}:{before_id:cursor},return_response:true});const d=r?.response??r?.service_response??r;
         if(d?.available!==true||d.state!=='native'||d.transmitted!==false||!Array.isArray(d.rows)||d.rows.length>50)throw Error('unavailable');
         if(epoch===this._epoch&&seq===this._seq){this._data=d;this._error='';}
-      }catch(e){if(epoch===this._epoch&&seq===this._seq){this._data=null;this._error='Histórico dedicado indisponível. A cópia de compatibilidade pode ser consultada no Logbook do HA.';}}
+      }catch(e){if(epoch===this._epoch&&seq===this._seq){this._data=null;this._error=this._modelId==='LC0001'?'Histórico indisponível. Confira o armazenamento da integração.':'Histórico dedicado indisponível. A cópia de compatibilidade pode ser consultada no Logbook do HA.';}}
       finally{if(epoch===this._epoch&&seq===this._seq){this._paint();this._initialReady=true;}}}
     async _clear(){if(this._clearing||!this._allowed||!this._data?.total)return;this._clearing=true;this._paint();const epoch=this._epoch;try{if(!await window.IntelbrasMFRPageUI.confirm(this,this._t('Apagar todos os acessos deste histórico? O histórico do Home Assistant não será alterado.'),{title:this._t('Limpar histórico?'),confirmText:this._t('Limpar'),destructive:true}))return;if(epoch!==this._epoch||!this.isConnected||!this._allowed)return;const r=await this._h.callWS({type:'call_service',domain:'intelbras_mfr',service:'dashboard_history_clear',service_data:{kind:'access'},return_response:true});if((r?.response??r?.service_response??r)?.transmitted!==false)throw Error('failed');await this._load(null);}catch(_){if(epoch===this._epoch)this._error='Não foi possível limpar o histórico.';}finally{if(epoch===this._epoch){this._clearing=false;this._paint();}}}
     _t(message){return english(this._h)?EN[message]||message:message;}
-    _errorText(message){return this._t(message);}
+    _errorText(message){return english(this._h)&&message==='Histórico indisponível. Confira o armazenamento da integração.'?'History unavailable. Check integration storage.':this._t(message);}
     _headingDescription(r){
       const desc=typeof r.description==='string'?r.description:'';
       if(!english(this._h))return desc;
@@ -302,8 +302,8 @@ const registryPrefix=(d,fields,h)=>{
         if(desc==='Senha temporária · Não identificada')return 'Temporary password · Unidentified';
         if(desc==='Senha temporária · Não identificada (IDs coincidentes)')return 'Temporary password · Unidentified (conflicting IDs)';
       }
-      if(['fingerprint','bio','biometric','pin','personal_pin'].includes(r.method)){
-        return desc.replace(/^(Digital|PIN)( #\d+)?(?: · (Identidade ambígua \(ID compartilhado\)|Identidade não verificada))?$/,(_,method,id='',status)=> (method==='Digital'?'Fingerprint':'PIN')+id+(status?' · '+(status==='Identidade não verificada'?'Unverified identity':'Ambiguous identity (shared ID)'):''));
+      if(['fingerprint','bio','biometric','pin','personal_pin','rfid','dynamic_pin','temporary_pin'].includes(r.method)){
+        return desc.replace(/^(Digital|PIN|Tag RFID|Senha dinâmica|Senha temporária)( #\d+)?(?: · (Identidade ambígua \(ID compartilhado\)|Identidade não verificada))?$/,(_,method,id='',status)=> ({Digital:'Fingerprint',PIN:'PIN','Tag RFID':'RFID tag','Senha dinâmica':'Dynamic PIN','Senha temporária':'Temporary password'}[method])+id+(status?' · '+(status==='Identidade não verificada'?'Unverified identity':'Ambiguous identity (shared ID)'):''));
       }
       return desc;
     }
@@ -311,8 +311,8 @@ const registryPrefix=(d,fields,h)=>{
       const desc=typeof r.description==='string'?r.description:'';
       // These are historical snapshots, not a lookup in the current registry.
       // Only remove the generated prefix for a positively identified personal access.
-      if(r.identification!=='identified'||!r.person||!['fingerprint','bio','biometric','pin','personal_pin'].includes(r.method))return desc;
-      const match=desc.match(/^(Digital|PIN) #\d+ · (.+)$/s);
+      if(r.identification!=='identified'||!r.person||!['fingerprint','bio','biometric','pin','personal_pin','rfid'].includes(r.method))return desc;
+      const match=desc.match(/^(Digital|PIN|Tag RFID) #\d+ · (.+)$/s);
       if(!match)return this._headingDescription(r);
       const label=match[2];
       return /^(Digital|PIN) \d+ \(via Home Assistant\)$/.test(label)?label.replace(/ \(via Home Assistant\)$/,''):label;
@@ -322,7 +322,7 @@ const registryPrefix=(d,fields,h)=>{
     _paint(){const style=el('style');style.textContent='ha-card{padding:16px;display:grid;gap:12px}h3,p{margin:0}h3{font-size:16px}small{color:var(--secondary-text-color)}.entry{display:grid;grid-template-columns:28px minmax(0,1fr);column-gap:8px;row-gap:0;align-items:center;border-top:1px solid var(--divider-color);padding-top:10px}.entry>ha-icon{grid-column:1;grid-row:1;align-self:center;display:block;width:24px;height:24px}.entry>.entry-heading{grid-column:2;grid-row:1;min-height:24px}.entry>.entry-body{grid-column:2;grid-row:2;min-width:0}.entry p{overflow-wrap:anywhere}.entry small{display:block;margin-top:4px}.entry-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}.entry-heading strong{min-width:0;overflow-wrap:anywhere}.account-badge{display:inline-flex;align-items:center;gap:4px;flex:none;border:1px solid var(--divider-color);border-radius:18px;padding:4px 9px;font-size:12px;font-weight:600;white-space:nowrap}.account-badge ha-icon{--mdc-icon-size:16px}.actions{display:flex;gap:8px;flex-wrap:wrap}button{font:inherit;color:var(--primary-color);background:transparent;border:1px solid var(--divider-color);border-radius:8px;padding:8px;cursor:pointer}';const card=el('ha-card');card.append(el('h3',this._t('Histórico de acessos')));
       if(!this._allowed){card.append(el('p',this._t('Disponível somente para administrador conectado.')));this.shadowRoot.replaceChildren(style,card);return;}
       const data=this._data;if(!data){card.append(el('p',this._errorText(this._error)||this._t('Consultando acessos…')));}else{card.append(el('small',english(this._h)?`${data.total} ${data.total===1?'entry':'entries'}`:`${data.total} registros`));if(!data.rows.length)card.append(el('p',this._t('Nenhum acesso novo registrado.')));
-        const icons={fingerprint:'mdi:fingerprint',bio:'mdi:fingerprint',biometric:'mdi:fingerprint',pin:'mdi:dialpad',personal_pin:'mdi:dialpad',administrator_pin:'mdi:shield-key',temporary_pin:'mdi:key-variant',inside:'mdi:door-open',remote:'mdi:cellphone-key'};
+        const icons={fingerprint:'mdi:fingerprint',bio:'mdi:fingerprint',biometric:'mdi:fingerprint',pin:'mdi:dialpad',personal_pin:'mdi:dialpad',administrator_pin:'mdi:shield-key',temporary_pin:'mdi:key-variant',dynamic_pin:'mdi:timer-outline',rfid:'mdi:card-account-details-outline',inside:'mdi:door-open',remote:'mdi:cellphone-key'};
         for(const r of (this._preview?data.rows.slice(0,5):data.rows)){const entry=el('div');entry.className='entry';const icon=el('ha-icon');icon.setAttribute('icon',r.emergency?'mdi:alert':icons[r.method]||'mdi:lock-open');const body=el('div'),heading=el('div');body.className='entry-body';heading.className='entry-heading';heading.append(el('strong',r.person||this._headingDescription(r)||this._t('Acesso não identificado')));if(typeof r.ha_account_badge==='string'&&r.ha_account_badge&&typeof r.ha_account_name==='string'&&r.ha_account_name){const badge=el('span');badge.className='account-badge';badge.title=this._t('Usuário do Home Assistant: ')+r.ha_account_name;badge.setAttribute('aria-label',badge.title);const avatar=el('ha-icon');avatar.setAttribute('icon','mdi:account-circle-outline');badge.append(avatar,el('span',r.ha_account_badge));heading.append(badge);}if(r.person)body.append(el('p',this._description(r)));if(r.emergency)body.append(el('p',this._t('Credencial de emergência')));if(r.identification==='legacy_logbook')body.append(el('small',this._t('Registro importado · ')));body.append(el('small',this._stamp(r.observed_at)));entry.append(icon,heading,body);card.append(entry);}}
       const actions=el('div');actions.className='actions';const latest=el('button',this._t('Mais recentes'));latest.disabled=!!this._clearing;latest.onclick=()=>this._load(null);if(this._cursor!==null)actions.append(latest);if(Number.isSafeInteger(data?.next_before_id)&&data.next_before_id>0){const older=el('button',this._t('Mais antigos'));older.disabled=!!this._clearing;older.onclick=()=>this._load(data.next_before_id);actions.append(older);}if(this._preview){const all=el('button',this._t('Ver histórico completo'));all.onclick=()=>{window.history.pushState({from:window.location.pathname+window.location.search},'','/dashboard-intelbras-mfr/historico');window.dispatchEvent(new CustomEvent('location-changed',{detail:{replace:false}}));};card.append(all);}else{if(data?.total){const clear=el('button',this._clearing?this._t('Limpando…'):this._t('Limpar histórico'));clear.disabled=!!this._clearing;clear.onclick=()=>this._clear();actions.append(clear);}if(actions.childElementCount)card.append(actions);}if(this._error&&data)card.append(el('p',this._errorText(this._error)));this.shadowRoot.replaceChildren(style,card);}
   }

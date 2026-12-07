@@ -11,9 +11,9 @@ CARDS_URL = '/intelbras-mfr-temporary-card-app.js'
 CARDS_KEY = 'intelbras_mfr_temporary_presentation_registered'
 RESOURCES = (
     ('intelbras_mfr_page_registered', '/intelbras-mfr-page.js', 'page.js', '0.1.0-clean-install-1'),
-    (KEY, URL, 'alert-preferences-card.js', '50.175.55'),
+    (KEY, URL, 'alert-preferences-card.js', '0.1.0-model-ui-1'),
     (CARDS_KEY, CARDS_URL, 'temporary-card-app.js', '50.175.54'),
-    ('intelbras_mfr_local_forms_registered', '/intelbras-mfr-local-forms.js', 'local-forms.js', '50.175.55'),
+    ('intelbras_mfr_local_forms_registered', '/intelbras-mfr-local-forms.js', 'local-forms.js', '0.1.0-model-ui-1'),
 )
 
 

@@ -538,7 +538,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
 
     async def dashboard_access(call: ServiceCall):
-        return {"role": await role(hass, ctx, call.context)}
+        caller_role = await role(hass, ctx, call.context)
+        result = {"role": caller_role}
+        if caller_role in ("admin", "operator"):
+            from .presentation import dashboard_capabilities
+            from .model_catalog import LEGACY_HA_MODEL_ID
+            result["capabilities"] = dashboard_capabilities(LEGACY_HA_MODEL_ID)
+        return result
 
     async def temporary_access_snapshot(call: ServiceCall):
         from .registry_projection import snapshot

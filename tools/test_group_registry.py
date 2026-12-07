@@ -90,5 +90,38 @@ class GroupTests(unittest.TestCase):
         self.assertNotEqual(new["profile_id"],self.g["profile_id"])
         self.assertEqual(len(self.r.data["groups"]),2)
 
+class DashboardCapabilityTests(unittest.TestCase):
+    def test_shared_dashboard_model_gates(self):
+        from intelbras_mfr.presentation import TEMPLATES, adapt_dashboard, dashboard_capabilities
+        template = (TEMPLATES / "dashboard.yaml").read_text()
+        cbc = dashboard_capabilities("4UYLTLTE")
+        managed = dashboard_capabilities("LC0001")
+        self.assertEqual(adapt_dashboard(template,"4UYLTLTE"),template)
+        self.assertEqual(cbc["volume_levels"],list(range(6)))
+        self.assertFalse(cbc["dynamic_pin"])
+        self.assertTrue(cbc["user_policy"])
+        self.assertEqual(managed["volume_levels"],list(range(4)))
+        self.assertTrue(managed["dynamic_pin"])
+        self.assertIn("rfid",managed["credential_kinds"])
+        self.assertFalse(managed["user_policy"])
+        self.assertFalse(managed["ha_admitted"])
+        rendered=adapt_dashboard(template,"LC0001")
+        import re
+        self.assertEqual(re.findall(r"^  path: ([a-z-]+)$",rendered,re.M),managed["ready_views"])
+        self.assertNotIn("intelbras-mfr-result-summary-card",rendered)
+        self.assertNotIn("intelbras-mfr-volume-form-card",rendered)
+        self.assertNotIn("intelbras-mfr-quick-navigation-card",rendered)
+        self.assertIn("intelbras-mfr-access-history-card",rendered)
+        self.assertIn("intelbras-mfr-alert-preferences-card",rendered)
+        self.assertIn('preference_keys: ["repeated_failures", "low_battery", "battery_threshold", "each_access"]',rendered)
+        self.assertEqual(rendered.count("model_id: LC0001"),2)
+        self.assertNotIn("show_entity_picture: true",rendered)
+        for bad in ("gfj5esbz","w1ulysrx","unknown"):
+            with self.assertRaises(ValueError):
+                adapt_dashboard(template,bad)
+        with self.assertRaises(ValueError):
+            adapt_dashboard(template.replace("  path: historico","  path: pagina-principal"),"LC0001")
+
+
 if __name__ == "__main__":
     unittest.main()
