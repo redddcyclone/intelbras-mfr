@@ -751,7 +751,7 @@ test('sessions A-D: all 436 captured proprietary RX envelopes decode as observat
 test('UTC timestamps and administrative replies do not imply confirmed operations',()=>{
     const r=decode('6a23000d006b146c1f0302000400000001').decoded;
     assert.equal(new Date(r.clockUtcSeconds*1000).toISOString(),'2026-12-05T19:55:11.000Z');
-    assert.equal(r.events[0].event,'access_candidate');
+    assert.deepEqual(r.events[0],{event:'access',method:'temporary_pin',access_ref_be32:1});
     assert.equal(decode('7f05000d37000009020001000500020100').decoded.events[0].status,0);
     assert.equal(decode('7cc1000100').decoded.events[0].event,'dynamic_pin_observation');
     assert.equal(decode('440500051304000103').decoded.events[0].event,'volume_report');
@@ -1876,4 +1876,29 @@ test('missing-mailbox recovery preserves existing confirmed PIN vault and reject
     assert.equal(m.store.read().previous_operation_id,creation);
     assert.equal(f.adapter.frames.length,0);
     assert.ok(!JSON.stringify(f.pub).includes(pin));
+});
+
+
+test('physically corroborated temporal methods are live access, not credential identity',async t=>{
+    const f=await fixture(t);
+    for(const [hex,method] of [
+        ['2823000d006b1468ae0302000400000001','temporary_pin'],
+        ['6a23000d006b146c1f0302000400000001','temporary_pin'],
+        ['7d23000d006b1474890402000400000001','dynamic_pin'],
+        ['0a23000d006b1475b90402000400000001','dynamic_pin'],
+    ]){
+        const d=decode(hex).decoded;
+        assert.deepEqual(d.events,[{event:'access',method,access_ref_be32:1}]);
+        f.ext.publishHaEvents(d,new Date().toISOString());
+    }
+    const accesses=f.pub.filter(x=>x.topic==='intelbras_mfr/events'&&x.data.event==='access');
+    assert.deepEqual(accesses.map(x=>x.data.method),['temporary_pin','temporary_pin','dynamic_pin','dynamic_pin']);
+    assert.ok(accesses.every(x=>x.data.access_ref_be32===1&&x.options.clientOptions.retain===false&&
+        !Object.hasOwn(x.data,'credential_id')));
+    for(const dp of ['03','04','29']){
+        const d=decode('1123000d0000000000'+dp+'02000400000002').decoded;
+        assert.equal(d.events[0].event,'access_candidate');
+    }
+    assert.equal(decode('1123000d00000000002902000400000001').decoded.events[0].event,'access_candidate');
+    assert.equal(f.adapter.frames.length,0);
 });

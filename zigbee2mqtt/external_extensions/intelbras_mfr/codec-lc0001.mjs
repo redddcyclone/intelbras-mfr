@@ -134,7 +134,11 @@ function decodeMfr7000(data) {
             return ok();
         }
         if([3,4,0x29].includes(dp) && aux===2 && n===4){
-            result.events.push({event:'access_candidate',method:({3:'temporary_pin',4:'dynamic_pin',0x29:'remote'})[dp],access_ref_be32:v.readUInt32BE(0)});
+            const ref=v.readUInt32BE(0);
+            // Physical trials corroborate DP03/04 with value 1. It is a
+            // method observation, not a slot, category or creation identity.
+            const event=dp!==0x29&&ref===1?'access':'access_candidate';
+            result.events.push({event,method:({3:'temporary_pin',4:'dynamic_pin',0x29:'remote'})[dp],access_ref_be32:ref});
             return ok();
         }
         if(dp===0x16&&aux===1&&n===1&&[0,1].includes(v[0])){

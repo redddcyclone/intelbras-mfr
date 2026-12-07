@@ -366,7 +366,7 @@ export default class IntelbrasMFRAPS {
                 changed=true;
             } else if (evt.event === 'access' &&
                        (['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'].includes(evt.method) ||
-                        (this.selectedLockModelId==='LC0001' && evt.method==='rfid'))) {
+                        (this.selectedLockModelId==='LC0001' && ['rfid','dynamic_pin'].includes(evt.method)))) {
                 const attribution=this.activeOperations()?.onAccess?.(evt);
                 if(attribution?.suppress)continue;
                 if(attribution?.remoteOperationId)published.remote_operation_id=attribution.remoteOperationId;

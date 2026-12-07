@@ -30,7 +30,7 @@ def project(event, key, account_name=""):
     if observed is None or received is None or not isinstance(key, str) or not key:
         raise ValueError('Invalid accepted access')
     method = event.get('method')
-    if method not in (*METHODS, 'temporary_pin', 'rfid'):
+    if method not in (*METHODS, 'temporary_pin', 'rfid', 'dynamic_pin'):
         method = 'unknown'
     identity = event.get('credential_match_status')
     if identity not in ('identified', 'unmatched', 'ambiguous', 'not_applicable'):

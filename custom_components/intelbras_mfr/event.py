@@ -25,7 +25,7 @@ class IntelbrasMFRAccessEvent(EventEntity):
     def __init__(self, ctx, entry_id):
         self._ctx = ctx
         if ctx.get("managed_runtime") is not None:
-            self._attr_event_types = list(EVENT_TYPES) + ["rfid"]
+            self._attr_event_types = list(EVENT_TYPES) + ["rfid", "dynamic_pin"]
         self._attr_unique_id = f"intelbras_mfr_{entry_id}_access_event"
         self._attr_device_info = device_info(entry_id, ctx.get("router"))
 

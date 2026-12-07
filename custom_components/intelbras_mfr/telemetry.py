@@ -143,13 +143,14 @@ class ManagedTelemetry:
                 if set(payload) != fields | {"method"}:
                     return
                 ref = None
-            elif method in ("fingerprint", "pin", "rfid"):
+            elif method in ("fingerprint", "pin", "rfid", "temporary_pin", "dynamic_pin"):
                 ref = payload.get("access_ref_be32")
                 if (set(payload) != fields | {"method", "access_ref_be32"}
-                        or type(ref) is not int or not 0 <= ref <= 0xffffffff):
+                        or type(ref) is not int or not 0 <= ref <= 0xffffffff
+                        or method in ("temporary_pin", "dynamic_pin") and ref != 1):
                     return
             else:
-                # Candidate temporary/dynamic/remote methods are not accepted.
+                # Remote and unverified methods are not accepted.
                 return
             now = self.now_ms()
             self.seen_access = {k:v for k,v in self.seen_access.items() if now-v <= 32000}

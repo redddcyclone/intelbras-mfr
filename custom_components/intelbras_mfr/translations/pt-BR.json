@@ -226,7 +226,8 @@
               "temporary_pin": "Senha temporária",
               "administrator_pin": "Senha de administrador",
               "remote": "Abertura remota",
-              "unknown": "Método desconhecido"
+              "unknown": "Método desconhecido",
+              "dynamic_pin": "Senha dinâmica"
             }
           }
         }

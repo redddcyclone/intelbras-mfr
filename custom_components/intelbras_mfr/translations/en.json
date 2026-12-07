@@ -226,7 +226,8 @@
               "temporary_pin": "Temporary PIN",
               "administrator_pin": "Administrator PIN",
               "remote": "Remote access",
-              "unknown": "Unknown method"
+              "unknown": "Unknown method",
+              "dynamic_pin": "Dynamic PIN"
             }
           }
         }

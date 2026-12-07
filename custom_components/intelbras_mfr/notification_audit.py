@@ -156,9 +156,10 @@ class NotificationAudit:
         return True
 
     async def managed_access(self, ieee, method, observed_at):
-        """Live verified method only, pending durable LC0001 access history."""
+        """Live verified method only; no PIN or speculative temporal identity."""
         label = {"fingerprint": "Digital", "pin": "Senha pessoal",
-                 "rfid": "Tag RFID", "inside": "Porta aberta por dentro"}.get(method)
+                 "rfid": "Tag RFID", "inside": "Porta aberta por dentro",
+                 "temporary_pin": "Senha temporária", "dynamic_pin": "Senha dinâmica"}.get(method)
         if label is None:
             return
         async with self._io:

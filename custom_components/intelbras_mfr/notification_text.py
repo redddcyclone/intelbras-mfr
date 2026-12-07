@@ -5,7 +5,7 @@ _EN = {'Abertura remota': 'Remote unlock', 'Porta aberta por dentro': 'Door open
 
 _EN.update({"Tentativa de acesso incorreta": "Incorrect access attempt",
             "Tentativa de acesso incorreta por {method}.": "Incorrect access attempt by {method}.",
-            "Senha pessoal": "Personal PIN", "Tag RFID": "RFID tag"})
+            "Senha pessoal": "Personal PIN", "Tag RFID": "RFID tag", "Senha dinâmica": "Dynamic PIN"})
 
 
 def text(hass, message):

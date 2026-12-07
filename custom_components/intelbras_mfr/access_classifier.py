@@ -109,7 +109,8 @@ def classify(payload, ieee, inventory, temporary=None, *, now=None, zone=timezon
 
 
 MANAGED_METHODS = {"fingerprint": "Digital", "pin": "PIN",
-                   "rfid": "Tag RFID", "inside": "Porta aberta por dentro"}
+                   "rfid": "Tag RFID", "inside": "Porta aberta por dentro",
+                   "temporary_pin": "Senha temporária", "dynamic_pin": "Senha dinâmica"}
 
 
 def managed_access_projection(payload, ieee, *, now, inventory=None):
@@ -130,7 +131,8 @@ def managed_access_projection(payload, ieee, *, now, inventory=None):
     if method != "inside":
         fields.add("access_ref_be32")
         ref = payload.get("access_ref_be32")
-        if type(ref) is not int or not 0 <= ref <= 0xffffffff:
+        if (type(ref) is not int or not 0 <= ref <= 0xffffffff
+                or method in ("temporary_pin", "dynamic_pin") and ref != 1):
             raise ValueError("Invalid managed access reference")
     at = parse_time(payload.get("observed_at"))
     if (set(payload) != fields or at is None or now.tzinfo is None
@@ -145,7 +147,10 @@ def managed_access_projection(payload, ieee, *, now, inventory=None):
                  method=method, display_snapshot=desc,
                  credential_match_status="not_applicable" if method == "inside" else "unmatched",
                  emergency_credential=False, user_id=None, person="")
-    if method == "inside" or inventory is None or not 1 <= ref <= 998:
+    # DP03 and DP04 value 1 does not distinguish creation identity, even
+    # when exactly one managed temporal credential happens to be active.
+    # This path never consumes, expires, reveals or deletes a PIN.
+    if method in ("inside", "temporary_pin", "dynamic_pin") or inventory is None or not 1 <= ref <= 998:
         return key, event
     if (inventory.get("model_id") != "LC0001" or inventory.get("ieee_addr") != ieee
             or inventory.get("reset_preparation") is not None):

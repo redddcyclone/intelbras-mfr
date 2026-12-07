@@ -830,7 +830,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         event=dict(ieee_addr=IEEE,observed_at=datetime.fromtimestamp(rt._now()/1000,timezone.utc).isoformat(),
                    event="access",method="rfid",access_ref_be32=1234)
         await receive(topic,json.dumps(event),True)
-        await receive(topic,json.dumps(event | {"method":"dynamic_pin"}))
+        await receive(topic,json.dumps(event | {"method":"dynamic_pin","access_ref_be32":2}))
         await receive(topic,json.dumps(event | {"pin":"123456"}))
         self.assertEqual(methods,[])
         await receive(topic,json.dumps(event))
@@ -1177,7 +1177,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         at=datetime.fromtimestamp(rt._now()/1000,timezone.utc).isoformat()
         event=dict(ieee_addr=IEEE,observed_at=at,event="access",method="rfid",access_ref_be32=1)
         await receive(topic,json.dumps(event),True)
-        await receive(topic,json.dumps(event | {"method":"dynamic_pin"}))
+        await receive(topic,json.dumps(event | {"method":"dynamic_pin","access_ref_be32":2}))
         self.assertEqual((await rt.history_snapshot("admin"))["total"],0)
         await receive(topic,json.dumps(event))
         await receive(topic,json.dumps(event))
@@ -1317,6 +1317,43 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await p.mutate_group("reserve_enroll",g["profile_id"],"pin","Pendente")
         now[0]+=3000
         self.assertIsNone(rt._identity_inventory(datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat(),now[0]))
+        self.assertEqual(sent,[])
+
+    async def test_temporal_access_methods_never_infer_consumption(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        from copy import deepcopy
+        p,g=await self.setup_group()
+        profile=self.temporal(category=0,duration=86400)
+        op=await p.mutate_group("reserve_temporal_create","temporary","Visita",profile)
+        await p.mutate_group("confirm",self.temporal_proof(op))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[max((profile["start"]+5)*1000,rt._now()+5000)];rt._now=lambda:now[0]
+        ctx=rt.native.data;self.hass.data={DOMAIN:ctx}
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+        history=AccessHistory(self.hass,ctx,Path(self.tmp.name)/"history.sqlite3")
+        await history.load();ctx["access_history"]=history
+        live=[];ctx["access_event_listeners"].add(live.append)
+        before=deepcopy(p.committed)
+        stamp=datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat()
+        raw=dict(ieee_addr=IEEE,event="access",method="temporary_pin",access_ref_be32=1,observed_at=stamp)
+        topic=rt.topic("events")
+        await receive(topic,json.dumps(raw),True)
+        for bad in (raw | {"access_ref_be32":2},raw | {"event":"access_candidate"},
+                    raw | {"method":"remote"},raw | {"access_ref_be32":True},
+                    raw | {"pin":"123456"}):
+            await receive(topic,json.dumps(bad))
+        self.assertEqual(live,[])
+        await receive(topic,json.dumps(raw))
+        await receive(topic,json.dumps(raw))
+        await receive(topic,json.dumps(raw | {"method":"dynamic_pin"}))
+        self.assertEqual(live,["temporary_pin","dynamic_pin"])
+        rows=(await rt.history_snapshot("admin"))["rows"]
+        self.assertEqual([r["method"] for r in rows],["dynamic_pin","temporary_pin"])
+        self.assertTrue(all(r["identification"]=="unmatched" and r["person"]=="" for r in rows))
+        self.assertEqual(before,p.committed)
         self.assertEqual(sent,[])
 
 if __name__ == "__main__":
