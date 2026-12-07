@@ -67,6 +67,8 @@ class ManagedCredentialRuntime:
         self._enrollment = None
         self._pin_job = None
         self.controls = ManagedControls()
+        import secrets
+        self._control_form_secret = secrets.token_bytes(32)
         self.native = ManagedTelemetry(router, lambda: self._now())
         self.native.data.update(lock=self._lock, managed_runtime=self)
         from .account_link import AccountLinkForm
@@ -616,7 +618,7 @@ class ManagedCredentialRuntime:
         return await self._control_request(operation, parameters, lambda: self._admin(user_id),
                                            expected_ticket=expected_ticket, account_id=user_id)
 
-    async def _control_request(self, operation, parameters, authorize, *, expected_ticket=None, account_id=None):
+    async def _control_request(self, operation, parameters, authorize, *, expected_ticket=None, account_id=None, form_binding=None):
         if operation not in CONTROL_OPERATIONS:
             raise ValueError("Unsupported control operation")
         async with self._lock:
@@ -625,6 +627,12 @@ class ManagedCredentialRuntime:
             self._require_idle_mailbox()
             if expected_ticket is not None and expected_ticket != ticket:
                 raise ValueError("MQTT route changed")
+            if form_binding is not None:
+                import hmac
+                form = self._control_form(account_id, ticket)
+                if (not isinstance(form_binding, str) or not hmac.compare_digest(form_binding, form["binding"])
+                        or operation not in form["actions"]):
+                    raise ValueError("Control form changed")
             request = build_request(model_id="LC0001", ieee_addr=ticket["ieee"],
                 operation=operation, parameters=parameters, now_ms=self._now())
             self.controls.start(request, ticket, self._now())
@@ -687,6 +695,61 @@ class ManagedCredentialRuntime:
             if not pending.done():
                 pending.cancel()
             self._native_pending = None
+
+    def _control_form(self, user_id, ticket):
+        import hashlib
+        import hmac
+        now = self._now()
+        state = self.controls.snapshot(ticket, now)
+        ready = False
+        try:
+            ready = self._ticket(transmit=True) == ticket
+            self._require_idle_mailbox()
+        except ValueError:
+            ready = False
+        auth = state["authorization"]
+        actions = []
+        if ready:
+            actions = ["volume.set", "authorization.inspect"]
+            if auth:
+                status = auth["state"]
+                if status == "unregistered":
+                    actions += ["authorization.register", "authorization.adopt"]
+                elif status == "registered":
+                    actions += ["authorization.renew"]
+                elif status in ("expired", "pending", "control_pending", "review_required"):
+                    actions += ["authorization.recover"]
+                    if (status == "control_pending" and auth["expires_at"]*1000 > now
+                            and auth["control_operation_id"]):
+                        actions += ["authorization.resume"]
+        level = self.native.data["telemetry"].get("mfr_volume_reported")
+        if type(level) is not int or not 0 <= level <= 3:
+            level = None
+        job = self.controls.job
+        operation = state["operation"]
+        volume_confirmed = bool(operation and job and operation["operation"] == "volume.set"
+            and operation["delivery"] == "confirmed" and self.native.volume_at is not None
+            and job["sent_at"] <= self.native.volume_at < self.controls.quiet_until
+            and level == job["request"]["parameters"]["level"])
+        body = {"model_id":"LC0001","reported_volume":level,"volume_at":self.native.volume_at,
+                "volume_confirmed":volume_confirmed,"authorization":auth,"operation":operation,
+                "actions":actions,"busy":state["busy"],"transmitted":False}
+        binding = hmac.new(self._control_form_secret,
+            json.dumps([user_id,ticket,self.persistence.committed["registry"]["generation"],body],
+                       sort_keys=True,separators=(",",":")).encode(),hashlib.sha256).hexdigest()
+        return body | {"binding":binding}
+
+    async def control_form(self, user_id):
+        async with self._lock:
+            await self._admin(user_id)
+            return self._control_form(user_id,self._ticket(transmit=False))
+
+    async def apply_control_form(self, user_id, operation, parameters, binding):
+        if operation not in ("volume.set","authorization.inspect","authorization.register",
+                "authorization.adopt","authorization.renew","authorization.recover","authorization.resume"):
+            raise ValueError("Unsupported settings action")
+        return await self._control_request(operation, parameters, lambda: self._admin(user_id),
+                                           account_id=user_id, form_binding=binding)
 
     async def control_status(self, user_id):
         async with self._lock:

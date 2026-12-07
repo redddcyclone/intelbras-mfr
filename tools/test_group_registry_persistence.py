@@ -1754,5 +1754,43 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edit["profile"]["from"],480)
         self.assertEqual(len(sent),2)
 
+    async def test_managed_settings_bound_volume_and_authorization(self):
+        from datetime import datetime, timezone
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[rt._now()];rt._now=lambda:now[0]
+        form=await rt.control_form("admin")
+        self.assertEqual(form["actions"],["volume.set","authorization.inspect"])
+        self.assertFalse(form["transmitted"])
+        with self.assertRaises(ValueError):
+            await rt.apply_control_form("viewer","volume.set",{"level":2},form["binding"])
+        with self.assertRaises(ValueError):
+            await rt.apply_control_form("admin","volume.set",{"level":2},"a"*64)
+        with self.assertRaises(ValueError):
+            await rt.apply_control_form("admin","authorization.renew",{},form["binding"])
+        self.assertEqual(sent,[])
+        req=await rt.apply_control_form("admin","volume.set",{"level":2},form["binding"])
+        self.assertFalse((await rt.control_form("admin"))["volume_confirmed"])
+        result=self.local_completion(sent[-1][1]) | {"stage":"delivery","submission":"accepted","delivery":"confirmed","reason":"transport_delivery_observed"}
+        await receive(rt.topic("operation_result_v1"),json.dumps(result))
+        self.assertFalse((await rt.control_form("admin"))["volume_confirmed"])
+        now[0]+=1000
+        await receive(rt.topic("volume_reported"),json.dumps(dict(ieee_addr=IEEE,observed_at=datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat(),volume=2)))
+        self.assertTrue((await rt.control_form("admin"))["volume_confirmed"])
+        with self.assertRaises(ValueError):
+            await rt.apply_control_form("admin","volume.set",{"level":1},form["binding"])
+        now[0]+=60000
+        fresh=await rt.control_form("admin")
+        await rt.apply_control_form("admin","authorization.inspect",{},fresh["binding"])
+        req=sent[-1][1]
+        await receive(rt.topic("remote_authorization_status"),json.dumps(self.auth_message(req,now[0],"status",
+            state="unregistered",expires_at=None,registration_operation_id=None,control_operation_id=None)))
+        now[0]+=15000
+        fresh=await rt.control_form("admin")
+        self.assertIn("authorization.register",fresh["actions"])
+        self.assertIn("authorization.adopt",fresh["actions"])
+        self.assertNotIn("authorization.renew",fresh["actions"])
+        self.assertEqual(len(sent),2)
+
 if __name__ == "__main__":
     unittest.main()

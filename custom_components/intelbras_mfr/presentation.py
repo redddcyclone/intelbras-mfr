@@ -80,7 +80,7 @@ def dashboard_capabilities(model_id):
             "dynamic_pin": "dynamic" in cap["credential_kinds"],
             "remote_authorization": cap["remote_authorization"],
             "alert_keys": alerts, "ready_views": views,
-            "volume_form_ready": not managed,
+            "volume_form_ready": True,
             "legacy_coordinators": not managed,
             "ha_admitted": profile["ha_admitted"]}
 
@@ -131,7 +131,11 @@ def adapt_dashboard(template, model_id):
                         "custom:intelbras-mfr-new-profile-policy-card",
                         "custom:intelbras-mfr-temporary-card"):
                 card = card.replace("\n", "\n        model_id: " + model_id + "\n", 1)
-            if kind == "custom:intelbras-mfr-volume-form-card" and not cap["volume_form_ready"]:
+            if kind == "custom:intelbras-mfr-volume-form-card":
+                card = card.replace("\n", "\n        model_id: " + model_id + "\n", 1)
+                cards.append(card)
+                cards.append("      - type: custom:intelbras-mfr-authorization-form-card\n"
+                             "        model_id: LC0001\n        grid_options:\n          columns: 12\n")
                 continue
             if kind == "custom:intelbras-mfr-alert-preferences-card":
                 import json

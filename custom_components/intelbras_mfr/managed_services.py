@@ -150,6 +150,22 @@ def register_managed_services(hass, runtime):
             vol.Required("confirmation"): OWNER},
             lambda u,d: runtime.cancel_enrollment(u,d["operation_id"]))
         add("managed_control_status", {}, lambda u,d: runtime.control_status(u))
+        add("managed_control_form_read", {}, lambda u,d: runtime.control_form(u))
+        binding = vol.Match(r"^[a-f0-9]{64}$")
+        add("managed_volume_form_apply", {vol.Required("level"): vol.All(int,vol.Range(min=0,max=3)),
+            vol.Required("binding"): binding}, lambda u,d: runtime.apply_control_form(u,"volume.set",
+                {"level":d["level"]},d["binding"]))
+        async def apply_auth_form(u,d):
+            op = d["operation"]
+            params = {k:v for k,v in (("confirm",d.get("confirmation")),
+                ("expected_operation_id",d.get("expected_operation_id"))) if v is not None}
+            return await runtime.apply_control_form(u,op,params,d["binding"])
+        add("managed_authorization_form_apply", {vol.Required("operation"): vol.In([
+            "authorization.inspect","authorization.register","authorization.adopt",
+            "authorization.renew","authorization.recover","authorization.resume"]),
+            vol.Required("binding"): binding,vol.Optional("confirmation"): vol.In([
+            "OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION","OWNER_VERIFIED_LEGACY_AUTHORIZATION",
+            "OWNER_VERIFIED_CONTROL_IDLE"]),vol.Optional("expected_operation_id"):ID},apply_auth_form)
         add("managed_authorization_inspect", {}, lambda u,d: runtime.control_request(u,"authorization.inspect",{}))
         add("managed_authorization_register", {vol.Required("confirmation"):
             vol.In(["OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"])},

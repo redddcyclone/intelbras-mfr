@@ -55,6 +55,24 @@ const registryPrefix=(d,fields,h)=>{
 
   const el=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
   const volumeOk=v=>Number.isInteger(v)&&v>=0&&v<=5;
+  Object.assign(localEN,{'Ajustar volume (0 a 3)':'Adjust volume (0 to 3)',
+    'Autorização remota':'Remote authorization','Consultar autorização':'Inspect authorization',
+    'Registrar autorização':'Register authorization','Adotar autorização anterior':'Adopt previous authorization',
+    'Renovar autorização':'Renew authorization','Recuperar autorização':'Recover authorization',
+    'Confirmar controle encerrado':'Confirm control is idle','Autorização válida até':'Authorization valid until',
+    'Consulte a autorização antes de continuar.':'Inspect authorization before continuing.',
+    'Operação solicitada. Aguarde a confirmação.':'Operation requested. Await confirmation.',
+    'Operação em andamento ou aguardando revisão.':'Operation in progress or awaiting review.',
+    'Não foi possível confirmar. Confira o estado antes de repetir.':'Could not confirm. Check status before retrying.',
+    'Autorização não cadastrada':'Authorization not registered','Autorização expirada':'Authorization expired',
+    'Autorização válida':'Authorization valid','Revisão necessária':'Review required',
+    'A autorização experimental tem validade de 30 minutos.':'Experimental authorization is valid for 30 minutes.',
+    'A nova autorização pode substituir a autorização anterior da fechadura. Confirme que possui outra forma de acesso.':'New authorization may replace the previous lock authorization. Confirm alternate entry is available.',
+    'Confirme que a autorização anterior está válida.':'Confirm the previous authorization is valid.',
+    'Confirme que não existe controle em andamento na fechadura.':'Confirm no lock control is in progress.',
+    'Renovar a autorização atual?':'Renew the current authorization?',
+    'A entrega Zigbee não confirma por si só o ajuste.':'Zigbee delivery alone does not confirm the adjustment.'});
+  const managedFormOk=d=>d?.model_id==='LC0001'&&d.transmitted===false&&bindingOk(d.binding)&&Array.isArray(d.actions)&&d.actions.every(a=>typeof a==='string')&&typeof d.busy==='boolean'&&(d.reported_volume===null||Number.isInteger(d.reported_volume)&&d.reported_volume>=0&&d.reported_volume<=3);
   const bindingOk=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
   class LocalForm extends HTMLElement {
     constructor(){super();this.attachShadow({mode:'open'});this._epoch=0;this._busy=false;this._data=null;this._value=null;this._notice='';}
@@ -87,19 +105,89 @@ const registryPrefix=(d,fields,h)=>{
     _change(value){if(!this._busy){this._value=value;this._notice='';this._refresh();}}
   }
   class VolumeFormCard extends LocalForm {
-    get _readService(){return 'volume_form_read';}get _title(){return 'Volume';}get _action(){return 'Aplicar volume';}
-    _accept(data){if(!data||data.source!=='native_volume'||data.diagnostic_only!==true)throw Error('invalid response');this._data=data;this._value=volumeOk(data.reported_volume)?data.reported_volume:null;}
+    get _readService(){return this._managed?'managed_control_form_read':'volume_form_read';}get _title(){return 'Volume';}get _action(){return 'Aplicar volume';}
+    _accept(data){if(this._managed){if(!managedFormOk(data))throw Error('invalid response');this._data=data;this._value=data.reported_volume;return;}if(!data||data.source!=='native_volume'||data.diagnostic_only!==true)throw Error('invalid response');this._data=data;this._value=volumeOk(data.reported_volume)?data.reported_volume:null;}
     _dirty(){return !!this._data&&this._value!==this._data.reported_volume;}
-    _canSubmit(){return !!this._data&&this._dirty()&&volumeOk(this._value)&&bindingOk(this._data.binding)&&this._data.allow_transmit===true&&this._data.operations_idle===true&&this._data.busy===false&&this._data.legacy_present===false;}
-    _hint(){if(!this._data)return '';if(!this._data.allow_transmit)return 'Controle da fechadura desativado.';if(!bindingOk(this._data.binding)||!this._data.operations_idle||this._data.busy||this._data.legacy_present)return 'Ajuste indisponível no momento.';return '';}
-    setConfig(c){this._volumeEntity=c.entity;super.setConfig();}
+    _canSubmit(){if(this._managed)return managedFormOk(this._data)&&this._dirty()&&Number.isInteger(this._value)&&this._value>=0&&this._value<=3&&this._data.actions.includes('volume.set');return !!this._data&&this._dirty()&&volumeOk(this._value)&&bindingOk(this._data.binding)&&this._data.allow_transmit===true&&this._data.operations_idle===true&&this._data.busy===false&&this._data.legacy_present===false;}
+    _hint(){if(!this._data)return '';if(this._managed)return this._data.actions.includes('volume.set')?'':'Ajuste indisponível no momento.';if(!this._data.allow_transmit)return 'Controle da fechadura desativado.';if(!bindingOk(this._data.binding)||!this._data.operations_idle||this._data.busy||this._data.legacy_present)return 'Ajuste indisponível no momento.';return '';}
+    setConfig(c){this._managed=c.model_id==='LC0001';this._volumeEntity=c.entity;super.setConfig();}
+    connectedCallback(){super.connectedCallback();if(this._managed&&!this._poll)this._poll=setInterval(()=>{if(this._allowed&&!this._busy&&!this._dirty())this._load();},2000);}
+    disconnectedCallback(){clearInterval(this._poll);this._poll=null;super.disconnectedCallback();}
     set hass(h){const before=this._hass?.states?.[this._volumeEntity]?.state;super.hass=h;const now=h.states?.[this._volumeEntity]?.state;if(before!==now&&this.isConnected&&this._allowed&&!this._busy&&(!this._dirty()||!this._data?.binding))this._load();}
-    _build(card){const label=this._label('label','Ajustar volume (0 a 5)'),input=el('input'),output=el('output');input.type='range';input.min='0';input.max='5';input.step='1';input.value=String(this._value??0);const update=()=>this._change(Number(input.value));input.addEventListener('input',update);input.addEventListener('change',update);input.addEventListener('click',update);this._view.input=input;this._view.output=output;label.append(input,output);card.append(label);if(this._value===null)card.append(this._label('p','Volume desconhecido. Selecione um valor.'));}
-    async _submit(){if(this._busy||!this._canSubmit())return;const volume=this._value,binding=this._data.binding,previous=this._data.reported_volume;if(!this.isConnected||!this._allowed||this._busy||this._data?.binding!==binding||this._value!==volume)return;
+    _build(card){const label=this._label('label',this._managed?'Ajustar volume (0 a 3)':'Ajustar volume (0 a 5)'),input=el('input'),output=el('output');input.type='range';input.min='0';input.max=this._managed?'3':'5';input.step='1';input.value=String(this._value??0);const update=()=>this._change(Number(input.value));input.addEventListener('input',update);input.addEventListener('change',update);input.addEventListener('click',update);this._view.input=input;this._view.output=output;label.append(input,output);card.append(label);if(this._value===null)card.append(this._label('p','Volume desconhecido. Selecione um valor.'));}
+    async _submit(){if(this._managed)return this._submitManaged();if(this._busy||!this._canSubmit())return;const volume=this._value,binding=this._data.binding,previous=this._data.reported_volume;if(!this.isConnected||!this._allowed||this._busy||this._data?.binding!==binding||this._value!==volume)return;
       this._applying=true;try{await this._task(async current=>{let confirmed=false;try{const response=await window.IntelbrasMFRPageUI.readTimeout(this._call('volume_form_apply',{volume,binding}),8000);if(!current())return;if(response?.requested!==true||response.volume!==volume)throw Error('request');const end=Date.now()+12000;while(current()&&Date.now()<end){const fresh=await window.IntelbrasMFRPageUI.readTimeout(this._call('volume_form_read'));if(!current())return;if(fresh?.source==='native_volume'&&fresh.diagnostic_only===true&&fresh.reported_volume===volume){this._accept(fresh);this._notice='Volume atualizado.';confirmed=true;break;}await new Promise(r=>setTimeout(r,500));}if(!confirmed&&current())throw Error('timeout');}catch(e){if(current()){try{const fresh=await window.IntelbrasMFRPageUI.readTimeout(this._call('volume_form_read'));if(current()&&fresh?.source==='native_volume')this._data=fresh;}catch(_){}if(current()){this._value=previous;this._notice='Não foi possível confirmar o ajuste de volume. Confira a fechadura.';if(this._data?.reported_volume!==previous)this._value=this._data.reported_volume;}}}},'Não foi possível ajustar o volume.');}finally{this._applying=false;this._refresh();}}
+    async _submitManaged(){
+      if(this._busy||!this._canSubmit())return;
+      const level=this._value,binding=this._data.binding;
+      this._applying=true;
+      try{await this._task(async current=>{
+        let confirmed=false;
+        try{
+          const req=await window.IntelbrasMFRPageUI.readTimeout(this._call('managed_volume_form_apply',{level,binding}),8000);
+          if(!current()||!/^[a-f0-9]{32}$/.test(req?.operation_id||''))throw Error('request');
+          const end=Date.now()+15000;
+          while(current()&&Date.now()<end){
+            const fresh=await window.IntelbrasMFRPageUI.readTimeout(this._call('managed_control_form_read'));
+            if(!current())return;
+            if(!managedFormOk(fresh))throw Error('response');
+            this._data=fresh;
+            if(fresh.operation?.operation_id===req.operation_id&&fresh.volume_confirmed===true&&fresh.reported_volume===level){this._accept(fresh);this._notice='Volume atualizado.';confirmed=true;break;}
+            await new Promise(r=>setTimeout(r,500));
+          }
+        }finally{if(current()&&!confirmed){this._value=this._data?.reported_volume??null;this._data=null;this._notice='Não foi possível confirmar o ajuste de volume. Confira a fechadura.';}}
+      },'Não foi possível confirmar o ajuste de volume. Confira a fechadura.');}finally{this._applying=false;this._refresh();}
+    }
     _refresh(){super._refresh();if(this._busy&&this._view?.notice)this._view.notice.textContent=this._t(this._applying?'Aplicando volume…':'Carregando…');}
 
   }
+  class AuthorizationFormCard extends LocalForm {
+    setConfig(c){if(c?.model_id!=='LC0001')throw Error('unsupported model');super.setConfig();}
+    get _readService(){return 'managed_control_form_read';}
+    get _title(){return 'Autorização remota';}
+    get _action(){return 'Consultar autorização';}
+    _accept(d){if(!managedFormOk(d))throw Error('invalid response');this._data=d;if(!d.actions.includes(this._value))this._value=d.actions.includes('authorization.inspect')?'authorization.inspect':null;}
+    _dirty(){return false;}
+    _canSubmit(){return !!this._data?.actions.includes(this._value);}
+    _hint(){return this._data?.busy?'Operação em andamento ou aguardando revisão.':!this._data?.authorization?'Consulte a autorização antes de continuar.':'';}
+    connectedCallback(){super.connectedCallback();if(!this._poll)this._poll=setInterval(()=>{if(this._allowed&&!this._busy)this._load();},3000);}
+    disconnectedCallback(){clearInterval(this._poll);this._poll=null;super.disconnectedCallback();}
+    _build(card){
+      const d=this._data,auth=d.authorization,labels={'authorization.inspect':'Consultar autorização','authorization.register':'Registrar autorização','authorization.adopt':'Adotar autorização anterior','authorization.renew':'Renovar autorização','authorization.recover':'Recuperar autorização','authorization.resume':'Confirmar controle encerrado'};
+      const status={unregistered:'Autorização não cadastrada',registered:'Autorização válida',expired:'Autorização expirada',pending:'Revisão necessária',control_pending:'Revisão necessária',review_required:'Revisão necessária'};
+      card.append(this._label('p',status[auth?.state]||'Consulte a autorização antes de continuar.'),this._label('p','A autorização experimental tem validade de 30 minutos.'));
+      if(auth?.expires_at){const date=new Date(auth.expires_at*1000);card.append(el('p',this._t('Autorização válida até')+' '+date.toLocaleString(localEnglish(this._hass)?'en-GB':'pt-BR')));}
+      const select=el('select');select.style.cssText='font:inherit;padding:8px;background:var(--card-background-color);color:var(--primary-text-color)';
+      for(const op of d.actions.filter(op=>op.startsWith('authorization.'))){const opt=el('option',this._t(labels[op]));opt.value=op;select.append(opt);}
+      select.value=this._value||'';select.onchange=()=>{this._value=select.value;this._refresh();};this._view.input=select;card.append(select);
+      if(d.operation?.operation?.startsWith('authorization.'))card.append(el('p',this._t('Operação em andamento ou aguardando revisão.')+' · '+d.operation.state));
+    }
+    _refresh(){super._refresh();if(this._view?.submit)this._view.submit.textContent=this._t({'authorization.inspect':'Consultar autorização','authorization.register':'Registrar autorização','authorization.adopt':'Adotar autorização anterior','authorization.renew':'Renovar autorização','authorization.recover':'Recuperar autorização','authorization.resume':'Confirmar controle encerrado'}[this._value]||'Consultar autorização');}
+    async _submit(){
+      if(!this._canSubmit()||this._busy)return;
+      const op=this._value,binding=this._data.binding,auth=this._data.authorization,payload={operation:op,binding};
+      const message={'authorization.register':'A nova autorização pode substituir a autorização anterior da fechadura. Confirme que possui outra forma de acesso.',
+        'authorization.recover':'A nova autorização pode substituir a autorização anterior da fechadura. Confirme que possui outra forma de acesso.',
+        'authorization.adopt':'Confirme que a autorização anterior está válida.',
+        'authorization.resume':'Confirme que não existe controle em andamento na fechadura.',
+        'authorization.renew':'Renovar a autorização atual?'}[op];
+      if(['authorization.register','authorization.recover'].includes(op))payload.confirmation='OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION';
+      if(op==='authorization.adopt')payload.confirmation='OWNER_VERIFIED_LEGACY_AUTHORIZATION';
+      if(op==='authorization.recover')payload.expected_operation_id=auth.registration_operation_id;
+      if(op==='authorization.resume'){payload.confirmation='OWNER_VERIFIED_CONTROL_IDLE';payload.expected_operation_id=auth.control_operation_id;}
+      const epoch=this._epoch;
+      if(message&&!await window.IntelbrasMFRPageUI.confirm(this,this._t(message)))return;
+      if(epoch!==this._epoch||!this.isConnected||!this._allowed||this._busy||this._data?.binding!==binding||this._value!==op)return;
+      await this._task(async current=>{
+        const req=await window.IntelbrasMFRPageUI.readTimeout(this._call('managed_authorization_form_apply',payload),8000);
+        if(!current())return;
+        if(!/^[a-f0-9]{32}$/.test(req?.operation_id||''))throw Error('request');
+        this._accept(await this._call('managed_control_form_read'));
+        if(current())this._notice='Operação solicitada. Aguarde a confirmação.';
+      },'Não foi possível confirmar. Confira o estado antes de repetir.');
+    }
+  }
+  if(!customElements.get('intelbras-mfr-authorization-form-card'))customElements.define('intelbras-mfr-authorization-form-card',AuthorizationFormCard);
   class ConfirmationFormCard extends LocalForm {
     setConfig(config){if(!['enrollment','credential','user','policy'].includes(config.kind))throw Error('Confirmação inválida');this._kind=config.kind;this._confirmationAction=config.action;this._reviewOnly=config.review_only===true;super.setConfig();}
     get _title(){return 'Revisão presencial';}get _action(){return 'Confirmar revisão';}
