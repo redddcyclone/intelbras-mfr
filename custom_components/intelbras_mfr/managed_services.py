@@ -115,6 +115,21 @@ def register_managed_services(hass, runtime):
             vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_EMPTY_GROUP"])},
             lambda u,d: reserve(u,"reserve_group_delete",d["user_id"],owner_verified_empty=True))
         add("managed_temporal_dashboard_snapshot", {}, lambda u,d: runtime.temporal_dashboard_snapshot(u))
+        add("managed_temporal_schedule_save", {
+            vol.Required("generation"): vol.All(int,vol.Range(min=0)),
+            vol.Required("label"): LABEL,
+            vol.Required("reference"): vol.All(int,vol.Range(min=1,max=255)),
+            vol.Required("mode"): vol.In(["period","routine"]),
+            vol.Required("time_zone"): vol.All(str,vol.Length(min=1,max=64)),
+            vol.Required("start_local"): vol.Any(None,vol.Match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")),
+            vol.Required("end_local"): vol.Match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$"),
+            vol.Required("days"): vol.All(int,vol.Range(min=1,max=127)),
+            vol.Required("first"): vol.All(int,vol.Range(min=0,max=1439)),
+            vol.Required("last"): vol.All(int,vol.Range(min=0,max=1439)),
+            vol.Required("record_id"): vol.Any(None,ID),
+            vol.Required("expected_profile"): vol.Any(None,PROFILE),
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_SCHEDULE"])},
+            lambda u,d: runtime.save_scheduled_temporal(u,**d))
         add("managed_temporal_generate", {vol.Required("generation"): vol.All(int,vol.Range(min=0)),
             vol.Required("kind"): vol.In(["temporary","dynamic"]), vol.Required("label"): LABEL,
             vol.Required("reference"): vol.Any(None,vol.All(int,vol.Range(min=1,max=255))),

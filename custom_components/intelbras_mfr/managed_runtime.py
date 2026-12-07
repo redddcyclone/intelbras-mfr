@@ -483,7 +483,8 @@ class ManagedCredentialRuntime:
             if challenge is not None:
                 challenge.close()
 
-    async def reserve_and_send(self, user_id, method, *args, owner_confirmed=False, expected_owner=None, expected_generation=None, **kwargs):
+    async def reserve_and_send(self, user_id, method, *args, owner_confirmed=False, expected_owner=None, expected_generation=None,
+                               expected_schedule_zone=None, expected_temporal_profile=None, **kwargs):
         """Only a new durable reservation can originate a radio operation.
 
         Mark uncertain BEFORE publishing, including if HA dies before publish.
@@ -498,6 +499,22 @@ class ManagedCredentialRuntime:
             if expected_generation is not None and (type(expected_generation) is not int or
                     expected_generation != self.persistence.committed["registry"]["generation"]):
                 raise ValueError("Generation changed")
+            if expected_schedule_zone is not None:
+                if method not in ("reserve_temporal_create", "reserve_temporal_edit"):
+                    raise ValueError("Unexpected schedule")
+                if self._temporal_schedule_zone() != expected_schedule_zone:
+                    raise ValueError("Clock zone unavailable or changed")
+                if method == "reserve_temporal_create":
+                    start = args[2]["start"]
+                    if not 30 <= start - self._now()//1000 <= 600:
+                        raise ValueError("Schedule start outside validated window")
+            if expected_temporal_profile is not None:
+                from .group_registry_state import GroupRegistryState
+                if method != "reserve_temporal_edit" or not args:
+                    raise ValueError("Unexpected schedule edit")
+                state = GroupRegistryState(self.persistence.ieee_addr, self.persistence.committed)
+                if state._effective_profile(args[0]) != expected_temporal_profile:
+                    raise ValueError("Schedule changed")
             if expected_owner is not None:
                 if method != "reserve_enroll" or not args:
                     raise ValueError("Unexpected enrollment target")
@@ -833,6 +850,25 @@ class ManagedCredentialRuntime:
                     "name": group["label"], "can_start": can_start, "enrollment": status,
                     "transmitted": False}
 
+    def _temporal_schedule_zone(self):
+        """Require recent matching RTC evidence; not proof of current device configuration."""
+        from datetime import datetime
+        from .time_zone import require_zone
+        zone = getattr(getattr(self.hass, "config", None), "time_zone", None)
+        observation = self.native.data.get("diagnostics", {}).get("clock_observation")
+        try:
+            require_zone(zone)
+            if (not observation or observation["time_zone"] != zone
+                    or observation["reference"] != "utc"
+                    or observation["within_15_seconds"] is not True):
+                return None
+            stamp = datetime.fromisoformat(observation["observed_at"]).timestamp()
+            if not -2 <= self._now()/1000-stamp <= 900:
+                return None
+            return zone
+        except (ValueError, TypeError, KeyError, OverflowError, OSError):
+            return None
+
     async def temporal_dashboard_snapshot(self, user_id):
         """Secret-free current temporal inventory, including unresolved operations."""
         async with self._lock:
@@ -851,6 +887,7 @@ class ManagedCredentialRuntime:
                 self._require_idle_mailbox()
             except ValueError:
                 ready = False
+            zone = self._temporal_schedule_zone()
             rows = []
             for row in registry["credentials"]:
                 if row["generation"] != gen or row["kind"] not in ("temporary", "dynamic"):
@@ -861,12 +898,16 @@ class ManagedCredentialRuntime:
                     "label": row["label"], "state": row["state"], "profile": profile,
                     "can_reveal": ready and active and now < profile["end"],
                     "can_revoke": ready and active and row["kind"] == "temporary",
+                    "can_edit": ready and bool(zone) and active and row["kind"] == "temporary"
+                        and profile["category"] == 32 and now < profile["end"],
                     "can_review": ready and active and now >= profile["start"] and
                         ((row["kind"] == "temporary" and profile["category"] == 0 and now < profile["end"])
                          or now >= profile["end"] + 60)})
             rows.sort(key=lambda row: row["profile"]["start"], reverse=True)
             used = {row["profile"]["reference"] for row in rows if row["state"] == "confirmed"
                     and row["kind"] == "temporary" and row["profile"]["category"] == 0}
+            scheduled_used = {row["profile"]["reference"] for row in rows if row["state"] == "confirmed"
+                    and row["kind"] == "temporary" and row["profile"]["category"] == 32}
             op = self._latest_operation()
             operation = None
             if op and op["action"] in ("temporal_create", "temporal_edit", "temporal_delete"):
@@ -874,6 +915,8 @@ class ManagedCredentialRuntime:
                 operation["mailbox_reconciled"] = op.get("mailbox_reconciled") is True
             return {"model_id": "LC0001", "generation": gen, "now": now, "ready": ready,
                     "suggested_reference": next((n for n in range(1,256) if n not in used), None),
+                    "suggested_schedule_reference": next((n for n in range(1,256) if n not in scheduled_used), None),
+                    "schedule_time_zone": zone,
                     "dynamic_available": not any(row["kind"] == "dynamic" and row["state"] == "confirmed" for row in rows),
                     "rows": rows, "operation": operation,
                     "inactive_review": data.get("inactive_review") is not None, "transmitted": False}
@@ -894,6 +937,44 @@ class ManagedCredentialRuntime:
             raise ValueError("Unsupported generated credential")
         oid = await self.reserve_and_send(user_id, "reserve_temporal_create", kind, label, profile,
             owner_confirmed=True, expected_generation=generation)
+        return {"operation_id": oid, "state": "awaiting_application_evidence"}
+
+    async def save_scheduled_temporal(self, user_id, *, generation, label, reference, mode,
+                                      time_zone, start_local, end_local, days, first, last,
+                                      record_id=None, expected_profile=None, confirmation):
+        from .time_zone import require_zone, local_epoch
+        from .temporal_profile import validate_profile
+        if (confirmation != "OWNER_VERIFIED_SCHEDULE" or type(generation) is not int
+                or generation < 0 or self._temporal_schedule_zone() != time_zone
+                or mode not in ("period", "routine")
+                or not isinstance(end_local, str) or len(end_local) != 16):
+            raise ValueError("Explicit verified schedule required")
+        zone = require_zone(time_zone)
+        end = local_epoch(end_local, zone)
+        if record_id is None:
+            if expected_profile is not None or not isinstance(start_local, str) or len(start_local) != 16:
+                raise ValueError("Invalid schedule start")
+            start = local_epoch(start_local, zone)
+        else:
+            validate_profile("temporary", expected_profile)
+            if (expected_profile["category"] != 32 or start_local is not None
+                    or reference != expected_profile["reference"]):
+                raise ValueError("Edit must preserve start and reference")
+            start = expected_profile["start"]
+        if mode == "period":
+            if (days, first, last) != (127, 0, 1439):
+                raise ValueError("Period must cover every day")
+        profile = dict(category=32, reference=reference, start=start, end=end,
+                       days=days, **{"from": first, "to": last})
+        validate_profile("temporary", profile)
+        guards = dict(owner_confirmed=True, expected_generation=generation,
+                      expected_schedule_zone=time_zone)
+        if record_id is None:
+            oid = await self.reserve_and_send(user_id, "reserve_temporal_create",
+                                              "temporary", label, profile, **guards)
+        else:
+            oid = await self.reserve_and_send(user_id, "reserve_temporal_edit", record_id, profile,
+                at=self._now()//1000, expected_temporal_profile=expected_profile, **guards)
         return {"operation_id": oid, "state": "awaiting_application_evidence"}
 
     async def people_snapshot(self, user_id):

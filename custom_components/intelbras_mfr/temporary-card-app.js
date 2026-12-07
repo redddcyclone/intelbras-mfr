@@ -498,19 +498,36 @@
       const form=node('section','pane');form.hidden=true;card.append(form);this._managedForm=form;
       const tr=(pt,en)=>english(this._hass)?en:pt;
       const kind=node('select');kind.style.cssText='font:inherit;padding:10px;width:100%;color:var(--primary-text-color);background:var(--card-background-color)';
-      for(const [value,label] of [['temporary',this._t('Uso único')],['dynamic',tr('Senha dinâmica','Dynamic PIN')]]){const option=node('option',null,label);option.value=value;kind.append(option);}
+      for(const [value,label] of [['temporary',this._t('Uso único')],['period',tr('Com período','With period')],['routine',tr('Com rotina','With routine')],['dynamic',tr('Senha dinâmica','Dynamic PIN')]]){const option=node('option',null,label);option.value=value;kind.append(option);}
       const field=(label,input)=>{const f=node('div','field'),l=node('label',null,label);l.append(input);f.append(l);form.append(f);return f;};
       field(tr('Tipo de senha','Password type'),kind);this._managedKind=kind;
       const name=node('input');name.maxLength=80;name.autocomplete='off';field(tr('Nome','Name'),name);this._managedName=name;
       const ref=node('input');ref.type='number';ref.min='1';ref.max='255';ref.step='1';
       const rf=field(tr('Referência do cadastro','Enrollment reference'),ref);this._managedReference=ref;
+      const schedule=node('section');form.append(schedule);this._managedSchedule=schedule;
+      const start=node('input'),end=node('input');start.type=end.type='datetime-local';
+      const startField=field(this._t('Válida a partir de'),start),endField=field(this._t('Válida até'),end);
+      schedule.append(startField,endField);this._managedStart=start;this._managedEnd=end;
+      const routine=node('div');schedule.append(routine);this._managedRoutine=routine;
+      const days=node('div','days');days.setAttribute('role','group');days.setAttribute('aria-label',this._t('Dias permitidos'));routine.append(days);
+      this._managedDays=['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'].map((day,i)=>{const l=node('label','day'),input=node('input');input.type='checkbox';input.checked=true;input.dataset.bit=String(1<<i);l.append(input,node('span',null,this._t(day)));days.append(l);return input;});
+      const first=node('input'),last=node('input');first.type=last.type='time';first.value='00:00';last.value='23:59';
+      routine.append(field(this._t('Horário diário inicial'),first),field(this._t('Horário diário final'),last));this._managedFirst=first;this._managedLast=last;
+      for(const input of [start,end,first,last,...this._managedDays])input.oninput=()=>this._refreshManaged();
       const note=node('p','sub');form.append(note);
       const submit=node('button','primary',tr('Gerar senha','Generate password')),back=node('button',null,this._t('Voltar à lista'));
       const controls=node('div','controls');controls.append(back,submit);form.append(controls);this._managedSubmit=submit;
-      const sync=()=>{rf.hidden=kind.value==='dynamic';note.textContent=kind.value==='dynamic'?tr('Validade de 5 minutos. Revogação antecipada não validada.','Valid for 5 minutes. Early revocation not validated.'):this._t('Senha válida por até 24 horas, para um único acesso.');this._refreshManaged();};
-      kind.onchange=sync;name.oninput=()=>this._refreshManaged();ref.oninput=()=>this._refreshManaged();
-      add.onclick=()=>{this._hidePin();ref.value=String(this._projection?.suggested_reference??'');name.value='';form.hidden=false;sync();};
-      back.onclick=()=>{form.hidden=true;this._refreshManaged();};submit.onclick=()=>this._generateManaged();
+      const sync=()=>{
+        const scheduled=['period','routine'].includes(kind.value);
+        rf.hidden=kind.value==='dynamic';schedule.hidden=!scheduled;routine.hidden=kind.value!=='routine';
+        note.textContent=scheduled?tr('Validade de 10 minutos a 24 horas. Novo cadastro: início entre 30 segundos e 10 minutos no futuro. O PIN é gerado automaticamente.','Validity 10 minutes to 24 hours. New enrollment: start 30 seconds to 10 minutes ahead. PIN generated automatically.'):kind.value==='dynamic'?tr('Validade de 5 minutos. Revogação antecipada não validada.','Valid for 5 minutes. Early revocation not validated.'):this._t('Senha válida por até 24 horas, para um único acesso.');
+        submit.textContent=this._managedEdit?this._t('Salvar edição na fechadura'):tr('Gerar senha','Generate password');this._refreshManaged();
+      };
+      this._managedSync=sync;
+      kind.onchange=()=>{if(!this._managedEdit)ref.value=String((['period','routine'].includes(kind.value)?this._projection?.suggested_schedule_reference:this._projection?.suggested_reference)??'');sync();};name.oninput=()=>this._refreshManaged();ref.oninput=()=>this._refreshManaged();
+      add.onclick=()=>{this._hidePin();this._managedEdit=null;kind.value='temporary';ref.value=String(this._projection?.suggested_reference??'');name.value='';
+        this._managedFormZone=this._zone();start.value=inputInZone((this._projection?.now||Date.now()/1000)+180,this._managedFormZone);end.value=inputInZone((this._projection?.now||Date.now()/1000)+7380,this._managedFormZone);first.value='00:00';last.value='23:59';this._managedDays.forEach(x=>x.checked=true);form.hidden=false;sync();};
+      back.onclick=()=>{form.hidden=true;this._managedEdit=null;this._refreshManaged();};submit.onclick=()=>this._generateManaged();
       this._route=node('div','notice');card.append(this._route);
       this._status=node('div','notice');this._status.setAttribute('role','status');card.append(this._status);
       this._generated=node('div');card.append(this._generated);
@@ -538,22 +555,29 @@
       const d=this._allowed?this._projection:null,tr=(pt,en)=>english(this._hass)?en:pt;
       const secure=this._secureReveal(),ready=!!d?.ready&&!this._working;
       this._add.disabled=!ready||!secure;
-      this._managedKind.disabled=this._working;this._managedName.disabled=this._working;this._managedReference.disabled=this._working;
+      const scheduled=['period','routine'].includes(this._managedKind.value),editing=!!this._managedEdit;
+      this._managedKind.disabled=this._working;this._managedName.disabled=this._working||editing;this._managedReference.disabled=this._working||editing;
+      this._managedStart.disabled=this._working||editing;this._managedEnd.disabled=this._working;this._managedFirst.disabled=this._working;this._managedLast.disabled=this._working;this._managedDays.forEach(x=>x.disabled=this._working);
+      for(const option of this._managedKind.options)option.disabled=editing&&!['period','routine'].includes(option.value);
       const reference=this._managedReference.valueAsNumber;
-      this._managedSubmit.disabled=!ready||!secure||!this._managedName.value.trim()||(this._managedKind.value==='dynamic'?!d?.dynamic_available:!Number.isInteger(reference)||reference<1||reference>255);
-      this._route.textContent=!d?this._t('Senhas indisponíveis.'):!secure?tr('Use HTTPS para gerar ou consultar PINs. A consulta segura não está disponível em HTTP local.','Use HTTPS to generate or reveal PINs. Secure reveal is unavailable over local HTTP.'):!d.ready?tr('Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.'):'';
+      this._managedSubmit.disabled=!ready||(!secure&&!editing)||!this._managedName.value.trim()||
+        (this._managedKind.value==='dynamic'?!d?.dynamic_available:!Number.isInteger(reference)||reference<1||reference>255)||
+        (scheduled&&!this._scheduleManagedData());
+      this._route.textContent=!d?this._t('Senhas indisponíveis.'):scheduled&&!d.schedule_time_zone?tr('Sincronize o relógio no mesmo fuso do HA antes de programar.','Synchronize the lock clock in the HA time zone before scheduling.'):!secure?tr('Use HTTPS para gerar ou consultar PINs. A consulta segura não está disponível em HTTP local.','Use HTTPS to generate or reveal PINs. Secure reveal is unavailable over local HTTP.'):!d.ready?tr('Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.'):'';
       const op=d?.operation;
+      if(this._noticeOverride?.message===this._t('Aguarde a conclusão da operação…')&&op?.state==='confirmed'&&op.mailbox_reconciled)this._noticeOverride=null;
       this._status.textContent=this._noticeOverride?.message||(d?.inactive_review?this._t('Salvando revisão…'):op?tr('Última operação: ','Last operation: ')+op.label+' · '+({confirmed:tr('Confirmada','Confirmed'),uncertain:tr('Não confirmada','Unconfirmed'),reserved:tr('Reservada','Reserved'),reviewed_no_effect:tr('Revisada sem efeito','Reviewed no effect'),reviewed_inactive:tr('Inatividade verificada','Inactivity verified')}[op.state]||op.state):'');
       const key=JSON.stringify([d?.rows,d?.ready,this._working,secure,this._hass?.locale?.language]);if(key===this._managedRenderKey)return;this._managedRenderKey=key;
       this._records.replaceChildren();this._archive.replaceChildren();
       for(const row of d?.rows||[]){
         const entry=node('div','entry'),body=node('div'),controls=node('div','controls'),profile=row.profile||{};
-        const title=row.kind==='dynamic'?tr('Senha dinâmica','Dynamic PIN'):profile.category===0?this._t('Uso único'):this._t('Programada');
+        const title=row.kind==='dynamic'?tr('Senha dinâmica','Dynamic PIN'):profile.category===0?this._t('Uso único'):profile.days===127&&profile.from===0&&profile.to===1439?tr('Com período','With period'):tr('Com rotina','With routine');
         body.append(node('strong',null,row.label),node('div','meta',title+' · '+fmt(profile.start,this._zone(),this._hass)+' – '+fmt(profile.end,this._zone(),this._hass)));
         if(row.state==='confirmed'&&d.now>=profile.end)body.append(node('div','meta',tr('Validade encerrada; revisão necessária','Validity ended; review required')));
         if(row.state!=='confirmed')body.append(node('div','meta',row.state==='retired'?this._t('Revogada'):tr('Inativa','Inactive')));
         const button=(label,fn,disabled)=>{const b=node('button',null,label);b.type='button';b.disabled=disabled;b.onclick=fn;controls.append(b);};
         if(row.can_reveal)button(this._t('Exibir PIN'),()=>this._revealManaged(row),!ready||!secure);
+        if(row.can_edit)button(this._t('Editar'),()=>this._editManaged(row),!ready);
         if(row.can_revoke)button(this._t('Revogar'),()=>this._reviewManaged(row,false),!ready);
         if(row.can_review)button(this._t('Revisar'),()=>this._reviewManaged(row,true),!ready);
         entry.append(body,controls);(row.state==='confirmed'?this._records:this._archive).append(entry);
@@ -568,8 +592,40 @@
       try{await fn(current);}catch(_){if(current())this._noticeOverride={message:this._t('Não foi possível confirmar a operação. Confira a fechadura antes de tentar novamente.')};}
       finally{if(epoch===(this._projectionEpoch||0)){this._working=false;await this._readManaged();this._refreshManaged();}}
     }
+    _scheduleManagedData(){
+      const d=this._projection,edit=this._managedEdit,mode=this._managedKind.value,zone=this._managedFormZone;
+      if(!d||!['period','routine'].includes(mode)||!zone||zone!==this._zone()||d.schedule_time_zone!==zone)return null;
+      if(edit&&(edit.generation!==d.generation||!d.rows.some(r=>r.record_id===edit.record_id&&r.can_edit&&JSON.stringify(r.profile)===JSON.stringify(edit.profile))))return null;
+      const start=edit?edit.profile.start:zonedEpochMs(this._managedStart.value,zone)/1000,end=zonedEpochMs(this._managedEnd.value,zone)/1000;
+      if(!Number.isInteger(start)||!Number.isInteger(end)||end-start<600||end-start>86400||end<=d.now||(!edit&&(start-d.now<30||start-d.now>600)))return null;
+      const minute=v=>/^\d{2}:\d{2}$/.test(v)?Number(v.slice(0,2))*60+Number(v.slice(3)):NaN;
+      const days=mode==='period'?127:this._managedDays.reduce((n,x)=>n+(x.checked?Number(x.dataset.bit):0),0),first=mode==='period'?0:minute(this._managedFirst.value),last=mode==='period'?1439:minute(this._managedLast.value);
+      if(!days||!Number.isInteger(first)||!Number.isInteger(last)||first<0||last>1439||first>=last)return null;
+      return {generation:d.generation,label:this._managedName.value.trim(),reference:this._managedReference.valueAsNumber,mode,time_zone:zone,start_local:edit?null:this._managedStart.value,end_local:this._managedEnd.value,days,first,last,record_id:edit?.record_id??null,expected_profile:edit?.profile??null,confirmation:'OWNER_VERIFIED_SCHEDULE'};
+    }
+    _editManaged(row){
+      if(!this._projection?.ready||!row.can_edit||this._working)return;
+      this._hidePin();this._managedEdit={record_id:row.record_id,generation:this._projection.generation,profile:JSON.parse(JSON.stringify(row.profile))};
+      const p=row.profile,time=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+      this._managedFormZone=this._projection.schedule_time_zone;this._managedKind.value=p.days===127&&p.from===0&&p.to===1439?'period':'routine';this._managedName.value=row.label;this._managedReference.value=String(p.reference);
+      this._managedStart.value=inputInZone(p.start,this._managedFormZone);this._managedEnd.value=inputInZone(p.end,this._managedFormZone);
+      this._managedDays.forEach((x,i)=>x.checked=!!(p.days&(1<<i)));this._managedFirst.value=time(p.from);this._managedLast.value=time(p.to);this._managedForm.hidden=false;this._managedSync();
+    }
+    async _saveManagedSchedule(){
+      const payload=this._scheduleManagedData();if(!payload)return;
+      await this._managedAction(async current=>{
+        const message=english(this._hass)?'Confirm the schedule and matching lock time zone. For a new password, verify the reference is unused on the lock.':'Confirme os horários e o fuso da fechadura. Para um novo PIN, verifique se a referência está livre na fechadura.';
+        if(!await window.IntelbrasMFRPageUI.confirm(this,message+'\n'+payload.label+' · '+payload.time_zone)||!current()||(!payload.record_id&&!this._secureReveal()))return;
+        if(JSON.stringify(payload)!==JSON.stringify(this._scheduleManagedData()))return;
+        const result=await window.IntelbrasMFRPageUI.readTimeout(this._send('managed_temporal_schedule_save',payload),12000);
+        if(!current())return;
+        if(!/^[a-f0-9]{32}$/.test(result?.operation_id||''))throw Error('uncertain');
+        this._managedEdit=null;this._managedForm.hidden=true;this._managedName.value='';this._noticeOverride={message:this._t('Aguarde a conclusão da operação…')};
+      });
+    }
     async _generateManaged(){
       if(this._managedSubmit.disabled)return;
+      if(['period','routine'].includes(this._managedKind.value))return this._saveManagedSchedule();
       const kind=this._managedKind.value,label=this._managedName.value.trim(),generation=this._projection.generation,reference=kind==='dynamic'?null:this._managedReference.valueAsNumber;
       await this._managedAction(async current=>{
         const message=english(this._hass)?'Confirm the credential identity is unused on the lock and its clock is initialized.':'Confirme que a identidade está livre na fechadura e que seu relógio está sincronizado.';

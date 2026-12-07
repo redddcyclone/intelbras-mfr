@@ -1713,5 +1713,46 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("pin",form["rows"][0])
         self.assertEqual(len(sent),1)
 
+    async def test_managed_scheduled_dashboard_period_routine_and_stale_edit(self):
+        from datetime import datetime, timezone, timedelta
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        self.hass.config.time_zone="UTC"
+        now=rt._now()//1000
+        self.assertIsNone((await rt.temporal_dashboard_snapshot("admin"))["schedule_time_zone"])
+        stamp=datetime.fromtimestamp(now,timezone.utc)
+        rt.native.data["diagnostics"]["clock_observation"]={"observed_at":stamp.isoformat(),
+            "time_zone":"UTC","reference":"utc","within_15_seconds":True}
+        start=stamp+timedelta(minutes=3)
+        end=start+timedelta(hours=1)
+        local=lambda dt:dt.strftime("%Y-%m-%dT%H:%M")
+        args=dict(generation=0,label="Visita",reference=1,mode="period",time_zone="UTC",
+                  start_local=local(start),end_local=local(end),days=127,first=0,last=1439,
+                  confirmation="OWNER_VERIFIED_SCHEDULE")
+        for bad in (args|{"time_zone":"America/Sao_Paulo"}, args|{"days":31},
+                    args|{"start_local":local(stamp)}, args|{"end_local":local(start+timedelta(days=2))}):
+            with self.assertRaises(ValueError):
+                await rt.save_scheduled_temporal("admin",**bad)
+        self.assertEqual(sent,[])
+        await rt.save_scheduled_temporal("admin",**args)
+        op=p.committed["operations"][-1]
+        self.assertEqual(op["profile"]["category"],32)
+        row=await p.mutate_group("confirm",self.temporal_proof(op))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        form=await rt.temporal_dashboard_snapshot("admin")
+        self.assertEqual(form["suggested_schedule_reference"],2)
+        self.assertTrue(form["rows"][0]["can_edit"])
+        edited=args|{"mode":"routine","days":31,"first":480,"last":1080,
+                     "start_local":None,"record_id":row["record_id"],"expected_profile":op["profile"],
+                     "end_local":local(end+timedelta(minutes=30))}
+        with self.assertRaises(ValueError):
+            await rt.save_scheduled_temporal("admin",**(edited|{"expected_profile":op["profile"]|{"days":96}}))
+        await rt.save_scheduled_temporal("admin",**edited)
+        edit=p.committed["operations"][-1]
+        self.assertEqual(edit["profile"]["start"],op["profile"]["start"])
+        self.assertEqual(edit["profile"]["days"],31)
+        self.assertEqual(edit["profile"]["from"],480)
+        self.assertEqual(len(sent),2)
+
 if __name__ == "__main__":
     unittest.main()
