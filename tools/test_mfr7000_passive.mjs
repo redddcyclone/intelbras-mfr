@@ -6,6 +6,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {codec,encodeMfr7000Volume,encodeMfr7000RemoteTrial,encodeMfr7000ClockTrial,encodeMfr7000AuthorizationTrial,encodeMfr7000AuthorizedControl} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
 import MFR from '../zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs';
+import {MODEL_PROFILES,modelProfile} from '../zigbee2mqtt/external_extensions/intelbras_mfr/models.mjs';
+import {decodeCbcInbound,cbcCodec} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec-cbc.mjs';
+import {decodeMfr7000,validateMfr7000Outbound} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec-lc0001.mjs';
+import {createHash,createDecipheriv} from 'node:crypto';
 
 // Public issue #4, pedroprio: exact 78 non-heartbeat samples (no IEEE, PINs or keys).
 // Sequence and reference bytes are as published. No real hardware/broker.
@@ -1234,4 +1238,37 @@ test('dynamic missing reply retains pending record, shares clock arbitration, no
     assert.equal(f.adapter.frames.length,3);
     assert.equal(f.adapter.frames[2][4][1],0x24);
     assert.equal(f.ext.mfr7000DynamicStore.read().status,'pending');
+});
+
+test('model catalog separates wire family from validation status; codec dispatch fails closed',()=>{
+    assert.equal(MODEL_PROFILES.length,4);
+    assert.equal(modelProfile('LC0001').wire,'plaintext');
+    assert.equal(modelProfile('4UYLTLTE').wire,'cbc');
+    assert.equal(modelProfile('gfj5esbz').validation,'unverified');
+    assert.equal(modelProfile('unknown'),null);
+    assert.ok(Object.isFrozen(MODEL_PROFILES)&&Object.isFrozen(modelProfile('LC0001')));
+    const raw=Buffer.from(samples[0],'hex');
+    assert.deepEqual(codec.decodeInboundDiagnostic({ieeeAddr,modelId:'LC0001',data:raw}),decodeMfr7000(raw));
+    assert.equal(decodeCbcInbound({ieeeAddr,modelId:'LC0001',data:raw}).reason,'wrong_model');
+    assert.equal(codec.decodeInboundDiagnostic({ieeeAddr,modelId:'unknown',data:raw}).reason,'wrong_model');
+    assert.equal(codec.decodeInboundDiagnostic({ieeeAddr:'invalid',modelId:'LC0001',data:raw}).reason,'wrong_ieee');
+    assert.throws(()=>cbcCodec.setVolume({ieeeAddr,modelId:'LC0001',volume:1}),/receive-only/);
+});
+test('CBC command bodies are unchanged by the protocol split; plaintext guards reject cross-operation frames',()=>{
+    const modelId='4UYLTLTE';
+    const key=createHash('sha256').update(Buffer.from(ieeeAddr.slice(2),'hex').reverse()).digest();
+    const iv=createHash('sha256').update(Buffer.from(modelId,'ascii')).digest().subarray(0,16);
+    function clear(data){
+        const decipher=createDecipheriv('aes-256-cbc',key,iv);
+        return Buffer.concat([decipher.update(data.subarray(1)),decipher.final()]).toString('hex');
+    }
+    assert.equal(clear(codec.setVolume({ieeeAddr,modelId,volume:5})),'040005d304000105');
+    assert.equal(clear(codec.remoteControl({ieeeAddr,modelId,value:1})),'0400113100000d01000100000000000000000001');
+    assert.equal(clear(codec.enrollBio({ieeeAddr,modelId,userId:5})),'04000b36000007030001000503e7');
+    const data=encodeMfr7000Volume({ieeeAddr,volume:3,mode:'plaintext'});
+    assert.equal(validateMfr7000Outbound(true,data),true);
+    assert.equal(validateMfr7000Outbound('credential',data),false);
+    assert.equal(validateMfr7000Outbound('unknown',data),false);
+    assert.equal(validateMfr7000Outbound(true,Buffer.concat([data,Buffer.from([0])])),false);
+    assert.equal(validateMfr7000Outbound(true,null),false);
 });

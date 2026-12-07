@@ -1,5 +1,6 @@
 const IEEE_RE = /^0x[0-9a-f]{16}$/i;
-const MFR_MODELS = new Set(['4UYLTLTE', 'gfj5esbz', 'w1ulysrx', 'LC0001']);
+import {MODEL_PROFILES} from './models.mjs';
+const MFR_MODELS = new Set(MODEL_PROFILES.map(profile=>profile.id));
 function deviceModelId(dev) { return dev?.modelID ?? dev?.modelId; }
 const MFR_MANUFACTURER = 'REXENSE';
 function normalizedIeee(v) {
