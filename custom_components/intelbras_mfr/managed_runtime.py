@@ -10,7 +10,7 @@ import json
 import logging
 import time
 
-from .credential_bridge import commit_evidence, mailbox_request, reserved_request
+from .credential_bridge import commit_evidence, mailbox_request, reserved_request, missing_mailbox_request
 from .operation_contract import mqtt_payload, matches_result, build_request
 from .managed_controls import ManagedControls, CONTROL_OPERATIONS
 from .telemetry import ManagedTelemetry
@@ -737,6 +737,21 @@ class ManagedCredentialRuntime:
                 raise ValueError("Current reset identity required")
             await self._send(request, ticket)
             return {"reset_id": reset_id, "state": "reconciliation_requested"}
+
+    async def recover_missing_mailbox(self, user_id, operation_id, *, confirmation):
+        if confirmation != "OWNER_VERIFIED_NO_MAILBOX_EFFECT":
+            raise ValueError("Explicit no-effect verification required")
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            op = self._latest_operation()
+            if not op or op["operation_id"] != operation_id:
+                raise ValueError("Current operation required")
+            if self._now() // 1000 < max(op.get("dispatch_at", self._started_at),
+                                         op.get("cancel_at", 0)) + 135:
+                raise ValueError("Wait for outstanding correlation")
+            request = missing_mailbox_request(self.persistence, operation_id, now_ms=self._now())
+            await self._send_local(request, ticket, op)
 
     async def reconcile_mailbox(self, user_id, operation_id):
         async with self._lock:

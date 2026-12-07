@@ -70,6 +70,10 @@ export function parseOperationRequest(value,now=Date.now()){
             typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id)&&p.confirm==='OWNER_VERIFIED_INACTIVE_CREDENTIAL')parameters={...p};
         else if(validGeneration&&r.operation==='credential.review'&&keys(p,'confirm,expected_operation_id,generation')&&
             typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id)&&p.confirm==='OWNER_VERIFIED_NO_EFFECT')parameters={...p};
+        else if(validGeneration&&r.operation==='credential.review'&&keys(p,'confirm,expected_operation_id,generation,previous_operation_id')&&
+            typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id)&&p.confirm==='OWNER_VERIFIED_NO_MAILBOX_EFFECT'&&
+            (p.previous_operation_id===null||(typeof p.previous_operation_id==='string'&&ID.test(p.previous_operation_id)&&
+                p.previous_operation_id!==p.expected_operation_id)))parameters={...p};
         else fail('invalid managed credential operation');
     }else if(modelCapabilities(r.target.model_id).remote_authorization==='registered_code'){
         const p=r.parameters;

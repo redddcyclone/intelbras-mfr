@@ -351,6 +351,9 @@ function validManagedCredential(row){
         return row.action==='temporal_create'&&['pending','reviewed_no_effect','reviewed_inactive'].includes(row.state)?
             row.slot===null:validTemporalSlot(row.kind,row.slot);
     }
+    if(row.action==='review_absent')
+        return row.state==='reviewed_no_effect'&&row.group_id===null&&row.kind===null&&row.slot===null&&
+            !Object.hasOwn(row,'profile')&&!Object.hasOwn(row,'pending_pin')&&!Object.hasOwn(row,'cancel_id');
     if('profile' in row||'pending_pin' in row||!Number.isInteger(row.group_id)||row.group_id<1||row.group_id>998)return false;
     if(row.action==='group_delete')return row.kind==='group'&&row.slot===999;
     if(!['enroll','delete'].includes(row.action)||!['pin','bio','rfid'].includes(row.kind))return false;

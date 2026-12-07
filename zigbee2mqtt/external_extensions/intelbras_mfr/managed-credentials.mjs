@@ -110,6 +110,30 @@ export class ManagedCredentials {
             return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
         }
         if(op==='credential.cancel')return this.cancel(request,{ieeeAddr,networkAddress},old);
+        if(op==='credential.review'&&p.confirm==='OWNER_VERIFIED_NO_MAILBOX_EFFECT'){
+            // This is a separate explicit owner review, not an inferred result
+            // from a missing file or an arbitrary previous operation.
+            if(this.ports.transactions.count('lc0001')||Date.now()>=request.expires_at||
+                this.legacyStore.read().length||this.legacyTemporal())
+                fail('missing mailbox review unavailable');
+            if(old?.operation_id===p.expected_operation_id){
+                if(old.generation!==p.generation||old.state!=='reviewed_no_effect')
+                    fail('matching mailbox requires its own review');
+                return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
+            }
+            if(this.otherBusy()||this.busy()||
+                (old?old.generation!==p.generation||old.operation_id!==p.previous_operation_id||
+                    !['acknowledged','reviewed_no_effect','reviewed_inactive'].includes(old.state):
+                    p.previous_operation_id!==null))
+                fail('missing mailbox predecessor mismatch');
+            // Same generation, exact prior terminal mailbox (or first use).
+            // Preserve the vault byte-for-byte; never infer absent credentials.
+            this.store.write({version:1,ieee_addr:ieeeAddr,generation:p.generation,
+                operation_id:p.expected_operation_id,action:'review_absent',group_id:null,
+                kind:null,slot:null,started_at:Date.now()-WINDOW,state:'reviewed_no_effect',
+                vault:old?.vault??[]});
+            return {localCompleted:true,transportAccepted:false,applicationConfirmed:false};
+        }
         if(['credential.result','credential.ack','credential.review','credential.review_expired'].includes(op)){
             if(this.ports.transactions.count('lc0001'))fail('wait for current transmission to complete');
             if(!old||old.operation_id!==p.expected_operation_id||old.generation!==p.generation)

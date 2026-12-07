@@ -1830,3 +1830,26 @@ test('inactive cleanup atomically removes PIN and persists identity-bound receip
     await assert.rejects(credentialV1(g,'credential.inactive',params,'2'),/failed or uncertain/);
     assert.equal(gm.store.read().vault.length,1);
 });
+
+
+test('explicit missing-mailbox review preserves predecessor continuity and never transmits',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    f.entity.options.mfr7000_managed_credentials=true;
+    const first='a'.repeat(32),second='b'.repeat(32);
+    const params={generation:0,expected_operation_id:first,previous_operation_id:null,confirm:'OWNER_VERIFIED_NO_MAILBOX_EFFECT'};
+    await assert.rejects(credentialV1(f,'credential.review',{...params,previous_operation_id:second},'c'),/failed or uncertain/);
+    assert.equal(m.store.read(),null);
+    await credentialV1(f,'credential.review',params,'d');
+    assert.equal(m.store.read().operation_id,first);
+    assert.equal(m.store.read().action,'review_absent');
+    const g=await fixture(t),gm=g.ext.lc0001.managedCredentials;
+    gm.store.path=m.store.path;g.entity.options.mfr7000_managed_credentials=true;
+    await credentialV1(g,'credential.review',params,'e');
+    const next={...params,expected_operation_id:second,previous_operation_id:first};
+    await assert.rejects(credentialV1(g,'credential.review',{...next,previous_operation_id:null},'f'),/failed or uncertain/);
+    await credentialV1(g,'credential.review',next,'1');
+    assert.equal(gm.store.read().operation_id,second);
+    await assert.rejects(credentialV1(g,'credential.review',params,'2'),/failed or uncertain/);
+    assert.equal(gm.store.read().operation_id,second);
+    assert.equal(f.adapter.frames.length+g.adapter.frames.length,0);
+});

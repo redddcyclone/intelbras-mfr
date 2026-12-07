@@ -97,6 +97,14 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
         elif (operation == "credential.review" and set(parameters) == {"confirm", "expected_operation_id", "generation"}
               and valid_id and parameters["confirm"] == "OWNER_VERIFIED_NO_EFFECT"):
             pass
+        elif (operation == "credential.review"
+              and set(parameters) == {"confirm", "expected_operation_id", "generation", "previous_operation_id"}
+              and valid_id and parameters["confirm"] == "OWNER_VERIFIED_NO_MAILBOX_EFFECT"
+              and (parameters["previous_operation_id"] is None
+                   or (isinstance(parameters["previous_operation_id"], str)
+                       and _ID.fullmatch(parameters["previous_operation_id"])
+                       and parameters["previous_operation_id"] != expected))):
+            pass
         else:
             raise ValueError("invalid managed credential operation")
     elif model_capabilities(model_id)["remote_authorization"] == "registered_code":

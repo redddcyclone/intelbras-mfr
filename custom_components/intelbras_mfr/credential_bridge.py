@@ -102,3 +102,31 @@ async def commit_evidence(persistence, payload, *, trusted_live_message, now_ms)
     else:
         raise ValueError("closed operation")
     return mailbox_request(persistence, payload["operation_id"], now_ms=now_ms, action="credential.ack")
+
+
+def missing_mailbox_request(persistence, operation_id, *, now_ms):
+    """Explicit owner-reviewed no-effect recovery with a precise predecessor.
+
+    Missing storage is never a generic success. Only the first operation in
+    a generation may expect an empty mailbox, otherwise require the exact
+    previous durably reconciled credential operation.
+    """
+    data = persistence.committed
+    if persistence.fault or not data or data.get("model_id") != "LC0001":
+        raise ValueError("registry unavailable")
+    require_reconciled(data, now_ms)
+    generation = data["registry"]["generation"]
+    ops = [op for op in data["operations"] if op["generation"] == generation
+           and op["action"] in _ACTIONS]
+    if (not ops or ops[-1]["operation_id"] != operation_id
+            or ops[-1]["state"] != "reviewed_no_effect"
+            or ops[-1].get("mailbox_reconciled") is True):
+        raise ValueError("current durable no-effect review required")
+    prior = ops[-2] if len(ops) > 1 else None
+    if prior is not None and (prior.get("mailbox_reconciled") is not True
+            or prior["state"] not in ("confirmed", "reviewed_no_effect", "reviewed_inactive")):
+        raise ValueError("previous mailbox continuity not verified")
+    return build_request(model_id="LC0001", ieee_addr=data["ieee_addr"], operation="credential.review",
+        parameters={"generation": generation, "expected_operation_id": operation_id,
+                    "previous_operation_id": prior["operation_id"] if prior else None,
+                    "confirm": "OWNER_VERIFIED_NO_MAILBOX_EFFECT"}, now_ms=now_ms)

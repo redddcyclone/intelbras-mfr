@@ -49,6 +49,10 @@ def register_managed_services(hass, runtime):
             await runtime.replay_evidence(uid, data["operation_id"])
         return {"operation_id": data["operation_id"], "state": "reconciliation_requested"}
 
+    async def recover_missing(uid, data):
+        await runtime.recover_missing_mailbox(uid, data["operation_id"], confirmation=data["confirmation"])
+        return {"operation_id": data["operation_id"], "state": "reconciliation_requested"}
+
     def cleanup():
         for name in names:
             hass.services.async_remove(DOMAIN, name)
@@ -133,6 +137,9 @@ def register_managed_services(hass, runtime):
             lambda u,d: recover(u,"replay",d))
         add("managed_operation_reconcile", {vol.Required("operation_id"): ID},
             lambda u,d: recover(u,"reconcile",d))
+        add("managed_operation_missing_mailbox", {vol.Required("operation_id"): ID,
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_NO_MAILBOX_EFFECT"])},
+            lambda u,d: recover_missing(u,d))
         add("managed_operation_review", {vol.Required("operation_id"): ID,
             vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_NO_EFFECT","OWNER_VERIFIED_INACTIVE_CREDENTIAL"])},
             lambda u,d: recover(u,"review",d))

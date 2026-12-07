@@ -1121,5 +1121,37 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await receive(rt.topic("operation_result_v1"),json.dumps(self.local_completion(sent[-1][1])))
         self.assertEqual(p.committed["registry"]["credentials"][0]["state"],"consumed")
 
+    async def test_missing_mailbox_explicit_recovery_and_predecessor(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000];rt._now=lambda:now[0]
+        oid=await rt.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        consent="OWNER_VERIFIED_NO_MAILBOX_EFFECT"
+        now[0]+=136000
+        with self.assertRaises(ValueError):
+            await rt.recover_missing_mailbox("admin",oid,confirmation=consent)
+        await rt.review_operation("admin",oid,confirmation="OWNER_VERIFIED_NO_EFFECT")
+        with self.assertRaises(ValueError):
+            await rt.recover_missing_mailbox("viewer",oid,confirmation=consent)
+        await rt.recover_missing_mailbox("admin",oid,confirmation=consent)
+        req=sent[-1][1]
+        self.assertEqual(req["parameters"]["previous_operation_id"],None)
+        await receive(rt.topic("operation_result_v1"),json.dumps(self.local_completion(req)))
+        self.assertTrue(p.committed["operations"][0]["mailbox_reconciled"])
+        next_id=await rt.reserve_and_send("admin","reserve_enroll",g["profile_id"],"bio","Digital",owner_confirmed=True)
+        now[0]+=136000
+        await rt.review_operation("admin",next_id,confirmation="OWNER_VERIFIED_NO_EFFECT")
+        await rt.recover_missing_mailbox("admin",next_id,confirmation=consent)
+        self.assertEqual(sent[-1][1]["parameters"]["previous_operation_id"],oid)
+        await rt.close()
+        q=self.persistence();await q.load()
+        restarted,_,again,receive=await self.managed_runtime(q)
+        restarted._now=lambda:now[0]
+        self.assertEqual(again,[])
+        await restarted.recover_missing_mailbox("admin",next_id,confirmation=consent)
+        await receive(restarted.topic("operation_result_v1"),json.dumps(self.local_completion(again[-1][1])))
+        self.assertTrue(q.committed["operations"][-1]["mailbox_reconciled"])
+        self.assertEqual([req["operation"] for _,req in again],["credential.review"])
+
 if __name__ == "__main__":
     unittest.main()
