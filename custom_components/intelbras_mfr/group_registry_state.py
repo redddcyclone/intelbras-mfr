@@ -29,20 +29,30 @@ class GroupRegistryState:
         if data is None:
             data = {"schema": 2, "model_id": MODEL, "ieee_addr": ieee_addr,
                     "registry": GroupRegistry(ieee_addr).data, "operations": []}
-        _require(type(data) is dict and set(data) == {
-            "schema", "model_id", "ieee_addr", "registry", "operations"
-        } and type(data["schema"]) is int and data["schema"] == 2
+        fields = {"schema", "model_id", "ieee_addr", "registry", "operations"}
+        _require(type(data) is dict and set(data) in (fields, fields | {"reset_preparation"})
+            and type(data["schema"]) is int and data["schema"] == 2
             and data["model_id"] == MODEL and data["ieee_addr"] == ieee_addr
             and type(data["operations"]) is list, "incompatible registry binding")
         self.registry = GroupRegistry(ieee_addr, data["registry"])
         self.ieee_addr = ieee_addr
         self._operations = deepcopy(data["operations"])
+        self._reset_preparation = deepcopy(data.get("reset_preparation"))
+        if "reset_preparation" in data:
+            prep = self._reset_preparation
+            _require(type(prep) is dict and set(prep) == {"preparation_id", "generation", "prepared_at"}
+                     and _uuid(prep["preparation_id"]) and type(prep["generation"]) is int
+                     and prep["generation"] == self.registry.data["generation"]
+                     and _epoch(prep["prepared_at"]), "invalid reset preparation")
         self._validate()
 
     @property
     def data(self):
-        return {"schema": 2, "model_id": MODEL, "ieee_addr": self.ieee_addr,
+        data = {"schema": 2, "model_id": MODEL, "ieee_addr": self.ieee_addr,
                 "registry": self.registry.data, "operations": deepcopy(self._operations)}
+        if self._reset_preparation is not None:
+            data["reset_preparation"] = deepcopy(self._reset_preparation)
+        return data
 
     @property
     def pending(self):
@@ -207,7 +217,19 @@ class GroupRegistryState:
             raise
         return deepcopy(op)
 
-    def review_factory_reset(self, *, ieee_addr, expected_generation, confirmation, at):
+    def prepare_factory_reset(self, *, ieee_addr, expected_generation, confirmation, at):
+        """Persist an explicit fence BEFORE the owner performs the physical reset."""
+        _require(self._reset_preparation is None and ieee_addr == self.ieee_addr
+                 and type(expected_generation) is int
+                 and expected_generation == self.registry.data["generation"]
+                 and confirmation == "OWNER_APPROVED_PREPARE_FACTORY_RESET" and _epoch(at),
+                 "explicit reset preparation required")
+        self._reset_preparation = dict(preparation_id=uuid4().hex,
+                                       generation=expected_generation, prepared_at=at)
+        return deepcopy(self._reset_preparation)
+
+    def review_factory_reset(self, *, ieee_addr, expected_generation, confirmation, at,
+                             preparation_id=None):
         """Record an independently verified factory reset, never send one.
 
         Caller must have stopped administrative dispatch and verified the exact
@@ -219,6 +241,12 @@ class GroupRegistryState:
                  and expected_generation == prior["generation"]
                  and confirmation == "OWNER_VERIFIED_FACTORY_RESET" and _epoch(at),
                  "explicit factory reset verification required")
+        prep = self._reset_preparation
+        if prep is not None:
+            _require(preparation_id == prep["preparation_id"] and at >= prep["prepared_at"],
+                     "reset preparation mismatch")
+        else:
+            _require(preparation_id is None, "no reset preparation")
         prior_ops = deepcopy(self._operations)
         pending = self.pending
         op = dict(operation_id=uuid4().hex, action="factory_reset", state="owner_verified_reset",
@@ -229,10 +257,12 @@ class GroupRegistryState:
                 self._active(pending["operation_id"])["state"] = "superseded_reset"
             self.registry.mark_factory_reset()
             self._operations.append(op)
+            self._reset_preparation = None
             self._validate()
         except BaseException:
             self.registry = GroupRegistry(self.ieee_addr, prior)
             self._operations = prior_ops
+            self._reset_preparation = prep
             raise
         return deepcopy(op)
 

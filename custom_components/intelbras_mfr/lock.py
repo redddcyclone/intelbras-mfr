@@ -131,7 +131,7 @@ class IntelbrasMFRLock(LockEntity):
             if self._removed or self.hass.data.get(DOMAIN) is not self._ctx:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="lock_unavailable")
             try:
-                await runtime.native_position_request(getattr(context, "user_id", None),
+                await runtime.native_position_request(context,
                     "locked" if key == "mfr_remote_lock" else "unlocked")
             except (ValueError, OSError, asyncio.TimeoutError) as exc:
                 raise HomeAssistantError("Operação não confirmada ou indisponível. Consulte a autorização e a posição física antes de repetir.") from exc

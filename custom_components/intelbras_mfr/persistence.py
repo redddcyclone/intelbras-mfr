@@ -278,10 +278,12 @@ class RegistryPersistence:
                    "reserve_temporal_create", "reserve_temporal_edit", "reserve_temporal_delete",
                    "review_temporal_inactive", "review_pending_temporal_inactive",
                    "reserve_group_delete", "review_factory_reset", "confirm_reset_reconciliation",
-                   "confirm_mailbox_reconciliation", "reserve_enrollment_cancel"}
+                   "confirm_mailbox_reconciliation", "reserve_enrollment_cancel", "prepare_factory_reset"}
         async with self._lock:
             if self.model_id != 'LC0001' or self.committed is None or self.fault or method not in allowed:
                 raise RegistryStorageError('Group registry unavailable')
+            if self.committed.get("reset_preparation") is not None and method != "review_factory_reset":
+                raise ValueError("Physical factory reset preparation active")
             candidate = GroupRegistryState(self.ieee_addr, self.committed)
             result = getattr(candidate, method)(*args, **kwargs)
             await self._save(candidate.data)

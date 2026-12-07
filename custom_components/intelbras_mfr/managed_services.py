@@ -109,6 +109,20 @@ def register_managed_services(hass, runtime):
             lambda u,d: runtime.control_request(u,"volume.set",{"level":d["level"]}))
         add("managed_clock_sync", {vol.Required("time_zone"): str, vol.Required("confirmation"): OWNER},
             lambda u,d: runtime.control_request(u,"clock.sync",{"time_zone":d["time_zone"]}))
+        add("managed_reset_status", {}, lambda u,d: runtime.reset_status(u))
+        add("managed_reset_prepare", {vol.Required("ieee_addr"): str,
+            vol.Required("expected_generation"): int,
+            vol.Required("confirmation"): vol.In(["OWNER_APPROVED_PREPARE_FACTORY_RESET"])},
+            lambda u,d: runtime.prepare_reset(u, **d))
+        add("managed_reset_verify", {vol.Required("ieee_addr"): str,
+            vol.Required("expected_generation"): int, vol.Required("preparation_id"): ID,
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_FACTORY_RESET"])},
+            lambda u,d: runtime.verify_reset(u, **d))
+        add("managed_reset_reconcile", {vol.Required("reset_id"): ID,
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_FACTORY_RESET"])},
+            lambda u,d: runtime.recover_reset(u,d["reset_id"],replay_only=False))
+        add("managed_reset_result", {vol.Required("reset_id"): ID},
+            lambda u,d: runtime.recover_reset(u,d["reset_id"],replay_only=True))
         add("managed_operation_replay", {vol.Required("operation_id"): ID},
             lambda u,d: recover(u,"replay",d))
         add("managed_operation_reconcile", {vol.Required("operation_id"): ID},

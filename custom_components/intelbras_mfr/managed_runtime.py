@@ -15,7 +15,7 @@ from .operation_contract import mqtt_payload, matches_result, build_request
 from .managed_controls import ManagedControls, CONTROL_OPERATIONS
 from .telemetry import ManagedTelemetry
 from .managed_enrollment import EnrollmentObservation, READINGS
-from .reset_bridge import commit_reset_evidence, require_reconciled
+from .reset_bridge import commit_reset_evidence, require_reconciled, reset_request
 
 _LOGGER = logging.getLogger(__name__)
 _RESERVATIONS = frozenset({
@@ -48,7 +48,7 @@ class ManagedCredentialRuntime:
     retry, no user-provided evidence or arbitrary v1 command service.
     """
     def __init__(self, hass, persistence, router, *, subscribe, publish,
-                 allow_transmit, now_ms=None):
+                 allow_transmit, now_ms=None, native_authorize=None):
         if (persistence.model_id != "LC0001" or router.model_id != "LC0001"
                 or router.bound_ieee != persistence.ieee_addr or persistence.fault
                 or persistence.committed is None):
@@ -59,6 +59,7 @@ class ManagedCredentialRuntime:
         self._subscribe = subscribe
         self._publish = publish
         self._allow_transmit = allow_transmit
+        self._native_authorize = native_authorize
         self._now = now_ms or (lambda: time.time_ns() // 1_000_000)
         self._lock = asyncio.Lock()
         self._started_at = self._now() // 1000
@@ -212,6 +213,8 @@ class ManagedCredentialRuntime:
             raise ValueError("Identified active administrator required")
 
     async def _send(self, request, ticket):
+        if request["operation"] not in ("registry.reset_reconcile", "registry.reset_result"):
+            require_reconciled(self.persistence.committed, self._now())
         if self._ticket(transmit=True) != ticket:
             raise ValueError("MQTT route changed")
         if request["expires_at"] <= self._now():
@@ -370,6 +373,7 @@ class ManagedCredentialRuntime:
         async with self._lock:
             await self._admin(user_id)
             ticket = self._ticket(transmit=True)
+            require_reconciled(self.persistence.committed, self._now())
             op = self._latest_operation()
             observation = self._live_enrollment(op, ticket)
             if (not observation or op["operation_id"] != operation_id
@@ -402,11 +406,15 @@ class ManagedCredentialRuntime:
             raise ValueError("Previous administrative operation requires reconciliation")
 
     async def control_request(self, user_id, operation, parameters, *, expected_ticket=None):
-        """Explicit v1 control intent, not a physical state change."""
+        """Administrative service boundary remains administrator-only."""
+        return await self._control_request(operation, parameters, lambda: self._admin(user_id),
+                                           expected_ticket=expected_ticket)
+
+    async def _control_request(self, operation, parameters, authorize, *, expected_ticket=None):
         if operation not in CONTROL_OPERATIONS:
             raise ValueError("Unsupported control operation")
         async with self._lock:
-            await self._admin(user_id)
+            await authorize()
             ticket = self._ticket(transmit=True)
             self._require_idle_mailbox()
             if expected_ticket is not None and expected_ticket != ticket:
@@ -454,7 +462,8 @@ class ManagedCredentialRuntime:
 
         self.native.data["listeners"].add(observe)
         try:
-            result = await self.control_request(user_id, operation, {}, expected_ticket=ticket)
+            authorize = (lambda: self._native_authorize(user_id)) if self._native_authorize is not None else (lambda: self._admin(user_id))
+            result = await self._control_request(operation, {}, authorize, expected_ticket=ticket)
             request_id = result["operation_id"]
             observe()
             result = await asyncio.wait_for(pending, 15)
@@ -553,6 +562,67 @@ class ManagedCredentialRuntime:
             request = mailbox_request(self.persistence, operation_id, now_ms=self._now(),
                                       action=_LOCAL_ACTION[op["state"]])
             await self._send_local(request, ticket, op)
+
+    async def reset_status(self, user_id):
+        async with self._lock:
+            await self._admin(user_id)
+            if self._closed or not self._started or self.persistence.fault:
+                raise ValueError("Registry unavailable")
+            data = self.persistence.committed
+            reset = next((o for o in reversed(data["operations"]) if o["action"] == "factory_reset"), None)
+            return {"generation": data["registry"]["generation"],
+                    "preparation": dict(data["reset_preparation"]) if data.get("reset_preparation") else None,
+                    "reset": dict(reset) if reset else None}
+
+    async def prepare_reset(self, user_id, *, ieee_addr, expected_generation, confirmation):
+        """No RF and no MQTT: establish the persistent local administrative fence."""
+        async with self._lock:
+            await self._admin(user_id)
+            self._ticket(transmit=True)
+            require_reconciled(self.persistence.committed, self._now())
+            op = self._latest_operation()
+            latest = max(self._started_at, op.get("dispatch_at", 0) if op else 0,
+                         op.get("cancel_at", 0) if op else 0)
+            if (not self.controls.idle(self._now()) or self._native_pending is not None
+                    or self._now() // 1000 < latest + 135):
+                raise ValueError("Wait for outstanding operation correlation before reset")
+            prepared = await self.persistence.mutate_group("prepare_factory_reset",
+                ieee_addr=ieee_addr, expected_generation=expected_generation,
+                confirmation=confirmation, at=self._now() // 1000)
+            self._drop_pin_job()
+            self._enrollment = None
+            self.controls.invalidate()
+            return prepared
+
+    async def verify_reset(self, user_id, *, ieee_addr, expected_generation, preparation_id, confirmation):
+        """Owner attests physical erasure, then reconcile the same durable generation."""
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            prep = self.persistence.committed.get("reset_preparation")
+            if not prep or prep["preparation_id"] != preparation_id:
+                raise ValueError("Current reset preparation required")
+            op = await self.persistence.mutate_group("review_factory_reset",
+                ieee_addr=ieee_addr, expected_generation=expected_generation, confirmation=confirmation,
+                preparation_id=preparation_id, at=self._now() // 1000)
+            await self._admin(user_id)
+            request = reset_request(self.persistence, now_ms=self._now(), action="registry.reset_reconcile")
+            await self._send(request, ticket)
+            return {"reset_id": op["operation_id"], "state": "reconciliation_requested"}
+
+    async def recover_reset(self, user_id, reset_id, *, replay_only):
+        """Repeat only local Z2M reconciliation, not a physical reset."""
+        async with self._lock:
+            await self._admin(user_id)
+            ticket = self._ticket(transmit=True)
+            if self.persistence.committed.get("reset_preparation"):
+                raise ValueError("Physical reset verification required")
+            request = reset_request(self.persistence, now_ms=self._now(),
+                action="registry.reset_result" if replay_only else "registry.reset_reconcile")
+            if request["parameters"]["reset_id"] != reset_id:
+                raise ValueError("Current reset identity required")
+            await self._send(request, ticket)
+            return {"reset_id": reset_id, "state": "reconciliation_requested"}
 
     async def reconcile_mailbox(self, user_id, operation_id):
         async with self._lock:
@@ -657,12 +727,17 @@ async def async_setup_managed_entry(hass, entry, cfg):
                 or not fresh and not await hass.async_add_executor_job(persistence.path.exists)):
             raise ValueError("Managed registry startup refused")
         await persistence.load()
+        from .access_permissions import require, operator_ids
+        async def authorize_native(context):
+            await require(hass, ctx, context, system=True)
         runtime = ManagedCredentialRuntime(hass, persistence, router,
+            native_authorize=authorize_native,
             subscribe=lambda *a, **kw: mqtt.async_subscribe(hass, *a, **kw),
             publish=lambda *a, **kw: mqtt.async_publish(hass, *a, **kw),
             allow_transmit=lambda: hass.data.get(DOMAIN) is ctx and cfg.get("allow_transmit") is True)
         ctx = runtime.native.data
-        ctx.update(entry_id=entry.entry_id, persistence=persistence, managed_runtime=runtime)
+        ctx.update(entry_id=entry.entry_id, persistence=persistence, managed_runtime=runtime,
+                   operator_user_ids=operator_ids(cfg.get("operator_user_ids")))
         @callback
         def on_broker_state(connected):
             runtime.broker_state(connected)

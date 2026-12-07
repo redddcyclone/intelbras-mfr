@@ -9,6 +9,8 @@ def _latest(data):
 def require_reconciled(data, now_ms):
     if data.get("model_id") != "LC0001":
         raise ValueError("registry unavailable")
+    if data.get("reset_preparation") is not None:
+        raise ValueError("Physical factory reset preparation active")
     reset = _latest(data)
     if data["registry"]["generation"] != 0 and (not reset or
             reset["new_generation"] != data["registry"]["generation"] or

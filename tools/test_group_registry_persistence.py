@@ -871,5 +871,92 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rt.native.data["lock_state_source"],"mqtt_report")
         self.assertEqual(len(sent),2)
 
+    async def test_managed_reset_fence_restart_and_reconciliation(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000]
+        rt._now=lambda:now[0]
+        args=dict(ieee_addr=IEEE,expected_generation=0,
+                  confirmation="OWNER_APPROVED_PREPARE_FACTORY_RESET")
+        oid=await rt.reserve_and_send("admin","reserve_enroll",g["profile_id"],"bio","Digital",owner_confirmed=True)
+        with self.assertRaises(ValueError):
+            await rt.prepare_reset("admin",**args)
+        now[0]+=136000
+        with self.assertRaises(ValueError):
+            await rt.prepare_reset("viewer",**args)
+        prep=await rt.prepare_reset("admin",**args)
+        self.assertEqual(len(sent),1)
+        await rt.close()
+        q=self.persistence();await q.load()
+        restarted,_,again,receive=await self.managed_runtime(q)
+        restarted._now=lambda:now[0]
+        self.assertEqual((await restarted.reset_status("admin"))["preparation"],prep)
+        self.assertEqual(again,[])
+        with self.assertRaises(ValueError):
+            await restarted.control_request("admin","authorization.inspect",{})
+        with self.assertRaises(ValueError):
+            await restarted.replay_evidence("admin",oid)
+        with self.assertRaises(ValueError):
+            await q.mutate_group("review_no_effect",oid,owner_verified=True)
+        verified=args | {"confirmation":"OWNER_VERIFIED_FACTORY_RESET","preparation_id":prep["preparation_id"]}
+        with self.assertRaises(ValueError):
+            await restarted.verify_reset("admin",**(verified | {"preparation_id":"f"*32}))
+        reset=await restarted.verify_reset("admin",**verified)
+        rid=reset["reset_id"]
+        self.assertEqual(q.committed["operations"][0]["state"],"superseded_reset")
+        self.assertNotIn("reset_preparation",q.committed)
+        self.assertEqual(q.committed["registry"]["generation"],1)
+        self.assertEqual(again[-1][1]["operation"],"registry.reset_reconcile")
+        with self.assertRaises(ValueError):
+            await restarted.control_request("admin","volume.set",{"level":1})
+        await restarted.recover_reset("admin",rid,replay_only=True)
+        await restarted.recover_reset("admin",rid,replay_only=False)
+        self.assertEqual([req["operation"] for _,req in again],
+                         ["registry.reset_reconcile","registry.reset_result","registry.reset_reconcile"])
+        evidence=dict(version=1,model_id="LC0001",ieee_addr=IEEE,reset_id=rid,
+                      old_generation=0,new_generation=1,state="reconciled",applied_at=now[0])
+        await receive(restarted.topic("registry_reset_evidence_v1"),json.dumps(evidence),True)
+        self.assertNotIn("reconciled_at",q.committed["operations"][-1])
+        await receive(restarted.topic("registry_reset_evidence_v1"),json.dumps(evidence))
+        self.assertEqual(q.committed["operations"][-1]["reconciled_at"],now[0])
+        with self.assertRaises(ValueError):
+            await restarted.control_request("admin","volume.set",{"level":1})
+        now[0]+=15000
+        await restarted.control_request("admin","volume.set",{"level":1})
+        self.assertEqual(again[-1][1]["operation"],"volume.set")
+
+    async def test_managed_native_delegation_does_not_grant_admin_services(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000]
+        rt._now=lambda:now[0]
+        await rt.control_request("admin","authorization.inspect",{})
+        req=sent[-1][1]
+        await receive(rt.topic("remote_authorization_status"),json.dumps(self.auth_message(req,now[0],"status",
+            state="registered",expires_at=now[0]//1000+600,registration_operation_id="a"*32,control_operation_id=None)))
+        now[0]+=15000
+        checked=[]
+        async def authorize(context):
+            checked.append(context)
+            if context not in ("operator","system"):
+                raise ValueError("not delegated")
+        rt._native_authorize=authorize
+        with self.assertRaises(ValueError):
+            await rt.native_position_request("viewer","locked")
+        with self.assertRaises(ValueError):
+            await rt.control_request("operator","remote.lock",{})
+        self.assertEqual(len(sent),1)
+        import asyncio
+        task=asyncio.create_task(rt.native_position_request("operator","locked"))
+        for _ in range(30):
+            if len(sent)==2:
+                break
+            await asyncio.sleep(0)
+        self.assertEqual(sent[-1][1]["operation"],"remote.lock")
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(checked,["viewer","operator"])
+
 if __name__ == "__main__":
     unittest.main()
