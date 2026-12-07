@@ -14,7 +14,8 @@ export class LC0001Operations {
         this.volumeAttempt=null;
         this.remoteAttempt=null;
         this.clockAttempt=null;
-        this.autoClockZone=null;this.clockRequest=null;this.lastClockRequestAt=null;
+        this.autoClockZone=null;this.clockInitializedZone=null;
+        this.clockRequest=null;this.lastClockRequestAt=null;
         this.authorizationAttempt=null;
         this.authorizationRecords=new Map();
         this.authorizationStore=new AuthorizationTrialStore();
@@ -33,7 +34,8 @@ export class LC0001Operations {
         this.volumeAttempt=null;
         this.remoteAttempt=null;
         this.clockAttempt=null;
-        this.autoClockZone=null;this.clockRequest=null;this.lastClockRequestAt=null;
+        this.autoClockZone=null;this.clockInitializedZone=null;
+        this.clockRequest=null;this.lastClockRequestAt=null;
         this.authorizationAttempt=null;
         this.authorizationRecords.clear();
         this.managedAuthorization.reset();
@@ -209,6 +211,28 @@ export class LC0001Operations {
         });
     }
 
+    // Z2M owns persistence of this per-device option. No shadow configuration
+    // file, host-zone fallback, or transmission during option changes/startup.
+    clockZone(ieeeAddr){
+        const configured=this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr_time_zone;
+        if(configured===undefined||configured==='')return {zone:this.autoClockZone,source:'manual_session'};
+        try{return {zone:validatedClockZone(configured),source:'device_option'};}
+        catch{return {zone:null,source:'invalid_device_option'};}
+    }
+
+    clockZoneForManual(ieeeAddr,zone){
+        const effective=this.clockZone(ieeeAddr);
+        if(effective.source==='invalid_device_option'||
+            (effective.source==='device_option'&&effective.zone!==zone))
+            fail('manual clock zone must match valid configured device timezone');
+    }
+
+    clockInitialized(ieeeAddr){
+        const {zone}=this.clockZone(ieeeAddr);
+        // Configuring a timezone is not evidence that the lock clock was set.
+        return !!zone&&this.clockInitializedZone===zone;
+    }
+
     clockTarget(ieeeAddr,networkAddress) {
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
             this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
@@ -227,11 +251,13 @@ export class LC0001Operations {
     async clockTrial({ieeeAddr,networkAddress,timeZone,request=null}={}) {
         this.clockTarget(ieeeAddr,networkAddress);
         const zone=validatedClockZone(timeZone);
+        this.clockZoneForManual(ieeeAddr,zone);
         if(this.trialBusy())fail('MFR 7000 trial: wait 45 seconds between individual probes');
         const deadline=Math.min(Date.now()+15000,request?.expires_at??Infinity);
         return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,requestId:request?.operation_id??null,
             expiredMessage:'MFR 7000 trial authorization expired while queued'},async lease=>{
                 this.clockTarget(ieeeAddr,networkAddress);
+                this.clockZoneForManual(ieeeAddr,zone);
                 const job={ieeeAddr,networkAddress,timeZone:zone,at:Date.now(),transactionId:this.ports.transport().nextTransactionId()};
                 this.clockAttempt=job;
                 this.clockReport(job,'submitting');
@@ -247,6 +273,7 @@ export class LC0001Operations {
                 this.clockReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
                 if(!receipt.accepted)fail('MFR 7000 local transport rejected');
                 this.autoClockZone=zone;
+                this.clockInitializedZone=zone;
                 return {transportAccepted:true,applicationConfirmed:false};
         });
     }
@@ -260,10 +287,11 @@ export class LC0001Operations {
     observeClockRequest(sourceNwk) {
         const ieeeAddr=this.ports.targetIeee(),now=Date.now();
         if(!this.clockRequestEnabled(ieeeAddr,sourceNwk))return;
-        const request={ieeeAddr,networkAddress:sourceNwk,timeZone:this.autoClockZone,at:now,automatic:true,transactionId:null};
+        const effective=this.clockZone(ieeeAddr);
+        const request={ieeeAddr,networkAddress:sourceNwk,timeZone:effective.zone,zoneSource:effective.source,at:now,automatic:true,transactionId:null};
         this.clockReport(request,'clock_request_observed');
         if(!request.timeZone){
-            this.clockReport(request,'clock_request_skipped',{detail:'manual time zone initialization required in this process'});
+            this.clockReport(request,'clock_request_skipped',{detail:effective.source==='invalid_device_option'?'invalid configured device timezone':'configure device timezone or initialize manual clock in this process'});
             return;
         }
         if(this.lastClockRequestAt!==null&&
@@ -279,9 +307,10 @@ export class LC0001Operations {
     async pumpClockRequest() {
         const job=this.clockRequest,now=Date.now();
         if(!job)return;
-        if(!this.clockRequestEnabled(job.ieeeAddr,job.networkAddress)||now<job.at||now-job.at>=15000){
+        const currentZone=this.clockZone(job.ieeeAddr);
+        if(!this.clockRequestEnabled(job.ieeeAddr,job.networkAddress)||currentZone.zone!==job.timeZone||currentZone.source!==job.zoneSource||now<job.at||now-job.at>=15000){
             if(this.clockRequest===job)this.clockRequest=null;
-            this.clockReport(job,'clock_request_skipped',{detail:'disabled, target changed, or expired while busy'});
+            this.clockReport(job,'clock_request_skipped',{detail:'disabled, target or timezone changed, or expired while busy'});
             return;
         }
         // Never interrupt an active enrollment or a just-submitted operation.
@@ -291,8 +320,13 @@ export class LC0001Operations {
         try{
             await this.ports.transactions.execute({ieeeAddr:job.ieeeAddr,networkAddress:job.networkAddress,
                 deadline:job.at+15000,scope:'lc0001',exclusive:true},async lease=>{
+                const effective=this.clockZone(job.ieeeAddr);
                 if(this.clockRequest!==job||!this.clockRequestEnabled(job.ieeeAddr,job.networkAddress)||
-                    Date.now()-job.at>=15000||Date.now()<job.at||this.credentialSession)return;
+                    effective.zone!==job.timeZone||effective.source!==job.zoneSource||
+                    Date.now()-job.at>=15000||Date.now()<job.at||this.credentialSession){
+                    this.clockReport(job,'clock_request_skipped',{detail:'request no longer current at dispatch'});
+                    return;
+                }
                 this.clockRequest=null;
                 job.at=Date.now();job.transactionId=this.ports.transport().nextTransactionId();
                 this.clockAttempt=job;
@@ -301,6 +335,7 @@ export class LC0001Operations {
                     ()=>this.ports.transport().sendMfr7000ClockTrial({destination:job.networkAddress,
                         transactionId:job.transactionId,ieeeAddr:job.ieeeAddr,timeZone:job.timeZone}));
                 this.clockReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
+                if(receipt.accepted)this.clockInitializedZone=job.timeZone;
             });
         }catch(_){
             this.clockReport(job,'submit_error',{detail:'outcome uncertain; no automatic retry'});
@@ -593,8 +628,8 @@ export class LC0001Operations {
                         fail('group deletion requires explicitly verified empty test group');
                 }else if(action==='CREATE'){
                     if(old||confirm!=='OWNER_VERIFIED_UNUSED_REFERENCE'||![0,32].includes(category)||
-                        !Number.isInteger(reference)||reference<1||reference>255||!this.autoClockZone)
-                        fail('create requires empty trial store, unused reference confirmation and manual clock initialization');
+                        !Number.isInteger(reference)||reference<1||reference>255||!this.clockInitialized(ieeeAddr))
+                        fail('create requires empty trial store, unused reference confirmation and manual clock initialization or accepted requested clock sync');
                     if(category===0){
                         if([startDelay,duration,days,from,to].some(v=>v!==undefined))fail('one-time PIN uses captured fixed validity');
                         profile={ieeeAddr,category,reference,pin:String(randomInt(100000,1000000)),start:now,end:now+86400,
@@ -619,7 +654,7 @@ export class LC0001Operations {
                     if(old.status!=='confirmed'&&!(action==='DELETE'&&old.slot>0&&confirm==='OWNER_VERIFIED_TEST_PIN_STILL_ACTIVE'))
                         fail('pending outcome requires owner review; no automatic retry');
                     if(action==='EDIT'){
-                        if(category!==32||!this.autoClockZone||old.end<=now||
+                        if(category!==32||!this.clockInitialized(ieeeAddr)||old.end<=now||
                             !Number.isInteger(duration)||duration<600||duration>86400||old.start+duration<=now||
                             !Number.isInteger(days)||days<1||days>127||!Number.isInteger(from)||!Number.isInteger(to)||from<0||to>1439||from>=to)
                             fail('invalid scheduled trial edit');
@@ -713,8 +748,8 @@ export class LC0001Operations {
                     this.dynamicReport({ieeeAddr,action,end:old.end,transactionId:null},'owner_verified_expired_no_tx');
                     return {transportAccepted:true,applicationConfirmed:false};
                 }
-                if(old||!this.autoClockZone)
-                    fail('create requires empty dynamic trial store and manual clock initialization');
+                if(old||!this.clockInitialized(ieeeAddr))
+                    fail('create requires empty dynamic trial store and manual clock initialization or accepted requested clock sync');
                 const record={ieeeAddr,pin:String(randomInt(10000000,100000000)),start:now,end:now+300,status:'pending'};
                 const job={ieeeAddr,networkAddress,action,end:record.end,at:Date.now(),transactionId:this.ports.transport().nextTransactionId(),accepted:false};
                 this.dynamicStore.write(record);

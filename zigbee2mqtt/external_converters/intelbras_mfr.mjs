@@ -377,9 +377,12 @@ function definition(modelID, model) {
             e.binary('mfr7000_clock_trial',ea.SET,true,false)
                 .withLabel('Experimental clock trial')
                 .withDescription('Manual MQTT time sync with explicit installation IANA time zone; disable after testing.'),
+            e.text('mfr_time_zone',ea.SET)
+                .withLabel('Installation time zone')
+                .withDescription('IANA time zone, for example America/Sao_Paulo. Saved by Zigbee2MQTT per device. Does not send any command.'),
             e.binary('mfr7000_auto_clock_trial',ea.SET,true,false)
                 .withLabel('Experimental requested clock sync')
-                .withDescription('Respond to validated time requests only after manual zone initialization in this Z2M process; no startup TX.'),
+                .withDescription('Respond to validated time requests using the saved installation timezone, or the current manual session if not configured. No startup TX.'),
             e.binary('mfr7000_authorization_trial',ea.SET,true,false)
                 .withLabel('Experimental authorization trial')
                 .withDescription('Owner-approved MQTT-only test; may replace existing remote authorization. Keep alternative entry available. Disable after testing.'),

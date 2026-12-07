@@ -262,6 +262,8 @@ const e=new Proxy({}, {get:(_target,type)=>(property,access,values)=>{
     const {default:defs}=await import('data:text/javascript;base64,'+Buffer.from(source.replace(importLine,mock)).toString('base64'));
     const mfr=defs.find(d=>d.fingerprint[0].modelID==='LC0001');
     const enabled={mfr7000_volume_trial:true};
+    assert.ok(mfr.options.some(x=>x.property==='mfr_time_zone'&&x.type==='text'));
+    assert.ok(defs.filter(x=>x!==mfr).every(x=>!x.options.some(o=>o.property==='mfr_time_zone'||o.property==='mfr7000_managed_remote')));
     const props=['mfr7000_volume_plaintext'];
     assert.ok(mfr.exposes(null,enabled).every(x=>x.property!=='mfr7000_volume_aes_cbc'));
     assert.ok(mfr.exposes(null,{}).every(x=>!props.includes(x.property)));
@@ -1060,7 +1062,7 @@ test('missing active close reply remains uncertain until explicit owner idle rev
     assert.equal(f.adapter.frames.length,3);
 });
 
-test('requested clock sync is opt-in, requires manual zone and sends one idle response without credentials',async t=>{
+test('requested clock sync without saved timezone retains manual session compatibility',async t=>{
     const f=await fixture(t);
     f.rx('43240000');
     assert.equal(f.adapter.frames.length,0);
@@ -1450,4 +1452,67 @@ test('uncertain managed control survives restart and explicit local review does 
     managedAck(g);g.rx('5105000731000003000001');
     assert.equal(gm.store.read().status,'confirmed');assert.equal(gm.store.read().controlOperationId,'1'.repeat(32));
     assert.equal(g.adapter.frames.length,1);
+});
+
+test('saved device timezone works after restart without manual clock command or startup TX',async t=>{
+    const f=await fixture(t);
+    Object.assign(f.entity.options,{mfr_time_zone:'America/Sao_Paulo',mfr7000_auto_clock_trial:true});
+    f.ext.lc0001.reset();
+    assert.equal(f.adapter.frames.length,0);
+    assert.equal(f.ext.lc0001.autoClockZone,null);
+    assert.equal(f.ext.lc0001.clockInitialized(ieeeAddr),false);
+    f.rx('61240000');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.adapter.frames.length,1);
+    const data=f.adapter.frames[0][4];
+    assert.equal(data.subarray(1,4).toString('hex'),'240008');
+    assert.equal(data.readUInt32BE(4)-data.readUInt32BE(8),10800);
+    assert.equal(f.ext.lc0001.clockInitialized(ieeeAddr),true);
+    assert.equal(f.ext.lc0001.autoClockZone,null);
+    const g=await fixture(t);
+    Object.assign(g.entity.options,f.entity.options);
+    assert.equal(g.adapter.frames.length,0);
+    assert.equal(g.ext.lc0001.clockInitialized(ieeeAddr),false);
+    g.rx('62240000');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(g.adapter.frames.length,1);
+    assert.equal(g.ext.lc0001.clockInitialized(ieeeAddr),true);
+});
+test('invalid configured timezone never falls back; manual mismatch is refused',async t=>{
+    const f=await fixture(t);
+    Object.assign(f.entity.options,{mfr7000_clock_trial:true,mfr7000_auto_clock_trial:true});
+    await f.packet('mfr7000ClockTrial',{ieeeAddr,networkAddress,timeZone:'America/Sao_Paulo'});
+    f.ext.lc0001.clockAttempt.at-=46000;
+    f.entity.options.mfr_time_zone='Invalid/Zone';
+    f.rx('63240000');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.adapter.frames.length,1);
+    assert.equal(f.ext.lc0001.clockInitialized(ieeeAddr),false);
+    await assert.rejects(f.packet('mfr7000ClockTrial',{ieeeAddr,networkAddress,timeZone:'America/Sao_Paulo'}),/configured device timezone/);
+    f.entity.options.mfr_time_zone='Europe/Lisbon';
+    await assert.rejects(f.packet('mfr7000ClockTrial',{ieeeAddr,networkAddress,timeZone:'America/Sao_Paulo'}),/configured device timezone/);
+    assert.equal(f.adapter.frames.length,1);
+});
+test('timezone change while requested clock waits in adapter queue cancels stale TX',async t=>{
+    const f=await fixture(t);
+    Object.assign(f.entity.options,{mfr_time_zone:'America/Sao_Paulo',mfr7000_auto_clock_trial:true});
+    let release;
+    const gate=new Promise(resolve=>{release=resolve});
+    f.adapter.queue.execute=fn=>gate.then(fn);
+    f.rx('64240000');
+    assert.equal(f.ext.transactions.count('lc0001'),1);
+    f.entity.options.mfr_time_zone='Asia/Tokyo';
+    release();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.adapter.frames.length,0);
+    assert.ok(f.pub.some(x=>x.data.event==='clock_request_skipped'));
+    assert.equal(f.ext.lc0001.clockInitialized(ieeeAddr),false);
+    assert.equal(f.ext.transactions.count(),0);
+});
+test('saved timezone alone cannot authorize temporary or dynamic PIN creation',async t=>{
+    const f=await fixture(t);
+    Object.assign(f.entity.options,{mfr_time_zone:'America/Sao_Paulo',mfr7000_temporary_trial:true,mfr7000_dynamic_trial:true});
+    await assert.rejects(f.packet('mfr7000TemporaryTrial',{ieeeAddr,networkAddress,action:'CREATE',category:0,reference:4,confirm:'OWNER_VERIFIED_UNUSED_REFERENCE'}),/clock initialization/);
+    await assert.rejects(f.packet('mfr7000DynamicTrial',{ieeeAddr,networkAddress,action:'CREATE',confirm:'OWNER_VERIFIED_NO_ACTIVE_DYNAMIC_PIN'}),/clock initialization/);
+    assert.equal(f.adapter.frames.length,0);
 });
