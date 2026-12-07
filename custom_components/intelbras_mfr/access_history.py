@@ -164,6 +164,9 @@ class AccessHistory:
     def _read(self, before_id):
         with closing(self._open()) as con:
             con.row_factory = sqlite3.Row
+            # One read snapshot for cursor, page and total, including when a
+            # recovery batch or clear is committed concurrently.
+            con.execute('BEGIN')
             sql = 'SELECT id,observed_at,received_at,method,description,person,identification,emergency,ha_account_name FROM access_history'
             params = ()
             if before_id is not None:
@@ -189,13 +192,27 @@ class AccessHistory:
 
     def _clear(self):
         with closing(self._open()) as con, con:
+            # Preserve/refresh receipts for every known event before clearing
+            # rows, even when the original receipt has already been pruned.
+            # Only recent observations can still be replayed by the bridge.
+            con.execute('BEGIN IMMEDIATE')
+            con.execute("""INSERT INTO access_receipts(event_key,stored_at)
+                SELECT event_key,CAST(strftime('%s','now') AS INTEGER)
+                FROM access_history
+                WHERE observed_at >= strftime('%Y-%m-%dT%H:%M:%S','now','-2 days')
+                ON CONFLICT(event_key) DO UPDATE SET stored_at=excluded.stored_at""")
             # Do not erase recorder or the registry; only this dedicated journal.
             return con.execute('DELETE FROM access_history').rowcount
 
     async def clear(self):
         if not self.active() or not self.ready or self.fault or not self.hass.is_running:
             raise ValueError('Histórico indisponível')
-        count = await self.hass.async_add_executor_job(self._clear)
+        try:
+            count = await self.hass.async_add_executor_job(self._clear)
+        except Exception:
+            self.fault = True
+            _LOGGER.exception('MFR: access journal clear failed')
+            raise ValueError('Histórico indisponível') from None
         if self.active():
             self.hass.bus.async_fire(EVENT, {'cleared': True})
         return count

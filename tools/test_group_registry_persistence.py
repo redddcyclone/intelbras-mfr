@@ -1532,5 +1532,107 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(not row["person"] for row in rows))
         self.assertEqual(len(sent),2)
 
+    async def test_history_audit_same_user_three_methods_then_group_reuse(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[rt._now()+5000];rt._now=lambda:now[0]
+        ctx=rt.native.data;self.hass.data={DOMAIN:ctx}
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+        history=AccessHistory(self.hass,ctx,Path(self.tmp.name)/"history.sqlite3")
+        await history.load();ctx["access_history"]=history
+        account="a"*32
+        async def get_user(uid):
+            return SimpleNamespace(id=uid,name="Pessoa Teste",is_active=True,is_admin=uid=="admin")
+        self.hass.auth=SimpleNamespace(async_get_user=get_user)
+        async def enroll(group,kind,label):
+            op=await p.mutate_group("reserve_enroll",group["profile_id"],kind,label)
+            await p.mutate_group("confirm",self.proof(op,slot=1))
+            await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        def stamp():
+            return datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat()
+        for kind,label in (("bio","Indicador"),("pin","Pessoal"),("rfid","Tag")):
+            await enroll(g,kind,label)
+        await p.mutate_group("set_account_link",g["profile_id"],account_id=account,since=stamp())
+        now[0]+=3000
+        async def access(method):
+            await receive(rt.topic("events"),json.dumps(dict(ieee_addr=IEEE,event="access",
+                method=method,access_ref_be32=1,observed_at=stamp())))
+        for method in ("fingerprint","pin","rfid"):
+            await access(method)
+        rows=(await rt.history_snapshot("admin"))["rows"]
+        self.assertEqual([row["method"] for row in rows],["rfid","pin","fingerprint"])
+        self.assertTrue(all(row["person"]=="Morador" and row["ha_account_badge"]=="PT" for row in rows))
+        now[0]+=3000
+        for row in p.committed["registry"]["credentials"]:
+            op=await p.mutate_group("reserve_delete",row["record_id"])
+            await p.mutate_group("confirm",self.proof(op,slot=1))
+            await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        op=await p.mutate_group("reserve_group_delete",g["profile_id"],owner_verified_empty=True)
+        await p.mutate_group("confirm",self.proof(op,slot=999))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        self.assertNotIn("ha_account_link",p.committed["registry"]["groups"][0])
+        new=await p.mutate_group("create_group",5,"Novo morador")
+        self.assertNotEqual(new["profile_id"],g["profile_id"])
+        await enroll(new,"rfid","Nova tag")
+        now[0]+=3000
+        await access("rfid")
+        rows=(await rt.history_snapshot("admin"))["rows"]
+        self.assertEqual(rows[0]["person"],"Novo morador")
+        self.assertEqual(rows[0]["ha_account_badge"],"")
+        self.assertTrue(all(row["person"]=="Morador" and row["ha_account_badge"]=="PT" for row in rows[1:]))
+        await p.mutate_group("set_account_link",new["profile_id"],account_id=account,since=stamp())
+        await p.mutate_group("review_factory_reset",ieee_addr=IEEE,expected_generation=0,
+            confirmation="OWNER_VERIFIED_FACTORY_RESET",at=now[0]//1000)
+        self.assertTrue(all("ha_account_link" not in row for row in p.committed["registry"]["groups"]))
+        self.assertEqual((await rt.history_snapshot("admin"))["rows"],rows)
+        self.assertEqual(sent,[])
+
+    async def test_history_audit_pagination_and_clear_receipts(self):
+        from datetime import datetime, timezone, timedelta
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        import sqlite3
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        ctx=rt.native.data;self.hass.data={DOMAIN:ctx}
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+        path=Path(self.tmp.name)/"history.sqlite3"
+        history=AccessHistory(self.hass,ctx,path);await history.load()
+        ctx["access_history"]=history
+        at=datetime.now(timezone.utc)
+        events=[]
+        for i in reversed(range(55)):
+            observed=(at-timedelta(seconds=i)).isoformat()
+            event=dict(observed_at=observed,received_at=at.isoformat(),
+                method=("rfid","fingerprint","pin","temporary_pin","dynamic_pin","remote","inside")[i%7],
+                display_snapshot=str(i),credential_match_status="unmatched")
+            key="audit-"+str(i)
+            self.assertTrue(await history.append_once(event,key))
+            events.append((event,key))
+        page=await rt.history_snapshot("admin")
+        tail=await rt.history_snapshot("admin",page["next_before_id"])
+        self.assertEqual(page["total"],55)
+        self.assertEqual(tail["total"],55)
+        self.assertEqual(len(page["rows"]),50)
+        self.assertEqual(len(tail["rows"]),5)
+        self.assertIsNone(tail["next_before_id"])
+        self.assertEqual([int(x["description"]) for x in page["rows"]+tail["rows"]],list(range(55)))
+        # Simulate missing old receipts while rows are still present.
+        with sqlite3.connect(path) as con:
+            con.execute("DELETE FROM access_receipts")
+        self.assertEqual((await rt.history_clear("admin"))["cleared"],55)
+        for event,key in events:
+            self.assertIs(await history.append_once(event,key),False)
+        self.assertEqual((await rt.history_snapshot("admin"))["total"],0)
+        path.unlink()
+        with self.assertRaises(ValueError):
+            await rt.history_clear("admin")
+        self.assertTrue(history.fault)
+        self.assertFalse(path.exists())
+        self.assertEqual(sent,[])
+
 if __name__ == "__main__":
     unittest.main()
