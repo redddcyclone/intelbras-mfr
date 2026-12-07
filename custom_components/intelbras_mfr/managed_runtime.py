@@ -208,13 +208,28 @@ class ManagedCredentialRuntime:
             return
         try:
             payload = self._decode(msg, "events")
-            method = self.native.event(payload)
+            method = self.native.event(payload, emit_access=False)
             if method is not None:
+                from datetime import datetime, timezone
+                from .access_classifier import managed_access_projection
                 generation = self.router.transport_generation
+                received = datetime.fromtimestamp(self._now()/1000, timezone.utc)
+                key, event = managed_access_projection(payload, self.router.ieee, now=received)
                 async with self._alert_lock:
+                    if not self.native_available() or self.router.transport_generation != generation:
+                        return
+                    history = self.native.data.get("access_history")
+                    if history is not None:
+                        inserted = await history.append_once(event, key)
+                        if inserted is False:
+                            return
+                    if not self.native_available() or self.router.transport_generation != generation:
+                        return
+                    # As with CBC, a journal fault must not suppress live
+                    # access automations. Persistent dedup is then unavailable.
+                    self.native.publish_access(method)
                     audit = self.native.data.get("notification_audit")
-                    if (self.native_available() and self.router.transport_generation == generation
-                            and audit is not None):
+                    if audit is not None:
                         await audit.managed_access(self.router.ieee, method, payload["observed_at"])
         except (ValueError, TypeError, KeyError, RecursionError):
             return
@@ -633,6 +648,21 @@ class ManagedCredentialRuntime:
                                       action=_LOCAL_ACTION[op["state"]])
             await self._send_local(request, ticket, op)
 
+    async def history_snapshot(self, user_id, before_id=None):
+        await self._admin(user_id)
+        history = self.native.data.get("access_history")
+        if self._closed or history is None:
+            raise ValueError("History unavailable")
+        return await history.snapshot(before_id)
+
+    async def history_clear(self, user_id):
+        async with self._alert_lock:
+            await self._admin(user_id)
+            history = self.native.data.get("access_history")
+            if self._closed or history is None:
+                raise ValueError("History unavailable")
+            return {"cleared": await history.clear(), "transmitted": False}
+
     async def inactive_status(self, user_id):
         async with self._lock:
             await self._admin(user_id)
@@ -826,8 +856,9 @@ async def async_setup_managed_entry(hass, entry, cfg):
     """HA composition root for the managed model (admission remains gated).
 
     Shared lock, telemetry, clock diagnostic, access and supported preference
-    platforms are composed here. Model admission and durable access history
-    and dashboard adaptation remain separate release gates.
+    platforms and the shared access journal are composed here. Model
+    admission, access identity resolution, recovery and dashboard adaptation
+    remain separate release gates.
     """
     from homeassistant.components import mqtt
     from homeassistant.core import callback
@@ -891,6 +922,10 @@ async def async_setup_managed_entry(hass, entry, cfg):
         security = SecurityAlerts(hass, router, active, preferences, entry_id=lambda: entry.entry_id)
         security.audit = audit
         ctx.update(alert_preferences=preferences, notification_audit=audit, security=security)
+        from .access_history import AccessHistory
+        history = AccessHistory(hass, ctx, hass.config.path(".storage", f"{DOMAIN}_access_history.sqlite3"))
+        await history.load()
+        ctx["access_history"] = history
         @callback
         def on_broker_state(connected):
             runtime.broker_state(connected)

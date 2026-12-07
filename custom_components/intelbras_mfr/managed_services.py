@@ -58,6 +58,10 @@ def register_managed_services(hass, runtime):
             hass.services.async_remove(DOMAIN, name)
 
     try:
+        add("access_history_snapshot", {vol.Optional("before_id"): vol.All(int,vol.Range(min=1,max=2**63-1))},
+            lambda u,d: runtime.history_snapshot(u,d.get("before_id")))
+        add("dashboard_history_clear", {vol.Required("kind"): vol.In(["access"])},
+            lambda u,d: runtime.history_clear(u))
         add("managed_user_create", {vol.Required("group_id"): vol.All(int, vol.Range(min=1,max=998)),
             vol.Required("label"): LABEL},
             lambda u,d: metadata(u,"create_group",d["group_id"],d["label"]))

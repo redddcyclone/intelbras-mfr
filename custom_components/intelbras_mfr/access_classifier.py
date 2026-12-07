@@ -106,3 +106,43 @@ def classify(payload, ieee, inventory, temporary=None, *, now=None, zone=timezon
     return decision, event, stamp
 
 
+
+
+MANAGED_METHODS = {"fingerprint": "Digital", "pin": "PIN",
+                   "rfid": "Tag RFID", "inside": "Porta aberta por dentro"}
+
+
+def managed_access_projection(payload, ieee, *, now):
+    """LC0001 live access projection; no speculative group/slot matching.
+
+    Only confirmed method reports accepted by the managed MQTT adapter are
+    eligible. The opaque reference distinguishes receipts, not people.
+    """
+    if (type(payload) is not dict or payload.get("ieee_addr") != ieee
+            or not ieee or payload.get("event") != "access"
+            or not isinstance(payload.get("method"), str)):
+        raise ValueError("Invalid managed access")
+    method = payload["method"]
+    if method not in MANAGED_METHODS:
+        raise ValueError("Unverified managed method")
+    fields = {"ieee_addr", "observed_at", "event", "method"}
+    ref = None
+    if method != "inside":
+        fields.add("access_ref_be32")
+        ref = payload.get("access_ref_be32")
+        if type(ref) is not int or not 0 <= ref <= 0xffffffff:
+            raise ValueError("Invalid managed access reference")
+    at = parse_time(payload.get("observed_at"))
+    if (set(payload) != fields or at is None or now.tzinfo is None
+            or not -2 <= (now-at).total_seconds() <= 30):
+        raise ValueError("Invalid managed access time or fields")
+    observed = at.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    key = f"LC0001|{ieee}|{observed}|{method}|{ref}"
+    desc = MANAGED_METHODS[method]
+    if method != "inside":
+        desc += " · Identidade não verificada"
+    event = dict(observed_at=observed, received_at=now.isoformat(),
+                 method=method, display_snapshot=desc,
+                 credential_match_status="not_applicable" if method == "inside" else "unmatched",
+                 emergency_credential=False, user_id=None, person="")
+    return key, event

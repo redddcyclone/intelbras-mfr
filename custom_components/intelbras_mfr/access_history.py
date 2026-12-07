@@ -11,7 +11,6 @@ from pathlib import Path
 
 from .access_classifier import METHODS, history_description, parse_time
 from .const import DOMAIN
-from .account_link import account_badge
 
 _LOGGER = logging.getLogger(__name__)
 EVENT = 'intelbras_mfr_access_history_changed'
@@ -31,7 +30,7 @@ def project(event, key, account_name=""):
     if observed is None or received is None or not isinstance(key, str) or not key:
         raise ValueError('Invalid accepted access')
     method = event.get('method')
-    if method not in (*METHODS, 'temporary_pin'):
+    if method not in (*METHODS, 'temporary_pin', 'rfid'):
         method = 'unknown'
     identity = event.get('credential_match_status')
     if identity not in ('identified', 'unmatched', 'ambiguous', 'not_applicable'):
@@ -104,9 +103,10 @@ class AccessHistory:
             con.execute('BEGIN IMMEDIATE')
             con.execute("DELETE FROM access_receipts WHERE stored_at < CAST(strftime('%s','now') AS INTEGER)-172800")
             if con.execute('SELECT 1 FROM access_receipts WHERE event_key=?', (row[0],)).fetchone():
-                return
-            con.execute('INSERT INTO access_history (event_key,observed_at,received_at,method,description,person,identification,emergency,ha_account_name) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING', row)
+                return False
+            inserted = con.execute('INSERT INTO access_history (event_key,observed_at,received_at,method,description,person,identification,emergency,ha_account_name) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING', row).rowcount
             con.execute("INSERT INTO access_receipts VALUES (?,CAST(strftime('%s','now') AS INTEGER))", (row[0],))
+            return inserted == 1
 
     def _contains(self, key):
         digest = hashlib.sha256(key.encode()).hexdigest()
@@ -140,6 +140,27 @@ class AccessHistory:
                 except Exception:
                     _LOGGER.exception('MFR: journal refresh failed')
 
+    async def append_once(self, event, key):
+        """True: new row; False: duplicate; None: unavailable or failed.
+
+        Receipt and row are committed by the same SQLite transaction. Legacy
+        append() keeps its existing contract for the CBC recovery path.
+        """
+        if not self.active() or not self.ready or self.fault:
+            return None
+        try:
+            inserted = await self.hass.async_add_executor_job(self._insert, project(event, key))
+        except Exception:
+            self.fault = True
+            _LOGGER.exception('MFR: access journal write failed')
+            return None
+        if inserted and self.active():
+            try:
+                self.hass.bus.async_fire(EVENT)
+            except Exception:
+                _LOGGER.exception('MFR: journal refresh failed')
+        return inserted
+
     def _read(self, before_id):
         with closing(self._open()) as con:
             con.row_factory = sqlite3.Row
@@ -159,7 +180,11 @@ class AccessHistory:
             row['description'] = history_description(row['method'], row['description'])
             row['emergency'] = bool(row['emergency'])
             name = row.get('ha_account_name')
-            row['ha_account_badge'] = account_badge(name) if name else ''
+            if name:
+                from .account_link import account_badge
+                row['ha_account_badge'] = account_badge(name)
+            else:
+                row['ha_account_badge'] = ''
         return dict(rows=rows, total=count, next_before_id=rows[-1]['id'] if more else None)
 
     def _clear(self):

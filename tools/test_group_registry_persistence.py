@@ -1153,5 +1153,91 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(q.committed["operations"][-1]["mailbox_reconciled"])
         self.assertEqual([req["operation"] for _,req in again],["credential.review"])
 
+    async def test_managed_shared_access_journal_and_restart_dedup(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        path=Path(self.tmp.name)/"history.sqlite3"
+        events=[]
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:events.append(a))
+        async def attach(runtime):
+            ctx=runtime.native.data
+            self.hass.data={DOMAIN:ctx}
+            history=AccessHistory(self.hass,ctx,path)
+            await history.load()
+            self.assertTrue(history.ready)
+            ctx["access_history"]=history
+            return history
+        history=await attach(rt)
+        live=[]
+        rt.native.data["access_event_listeners"].add(live.append)
+        topic=rt.topic("events")
+        at=datetime.fromtimestamp(rt._now()/1000,timezone.utc).isoformat()
+        event=dict(ieee_addr=IEEE,observed_at=at,event="access",method="rfid",access_ref_be32=1)
+        await receive(topic,json.dumps(event),True)
+        await receive(topic,json.dumps(event | {"method":"dynamic_pin"}))
+        self.assertEqual((await rt.history_snapshot("admin"))["total"],0)
+        await receive(topic,json.dumps(event))
+        await receive(topic,json.dumps(event))
+        await receive(topic,json.dumps(event | {"access_ref_be32":2}))
+        inside={k:v for k,v in event.items() if k!="access_ref_be32"} | {"method":"inside"}
+        await receive(topic,json.dumps(inside))
+        page=await rt.history_snapshot("admin")
+        self.assertEqual(page["total"],3)
+        self.assertEqual([row["method"] for row in page["rows"]],["inside","rfid","rfid"])
+        self.assertTrue(all(not row["person"] and not row["ha_account_name"] for row in page["rows"]))
+        self.assertEqual(page["rows"][1]["identification"],"unmatched")
+        self.assertEqual(live,["rfid","rfid","inside"])
+        with self.assertRaises(ValueError):
+            await rt.history_snapshot("viewer")
+        await rt.close()
+        restarted,_,again,receive=await self.managed_runtime(p)
+        await attach(restarted)
+        seen=[]
+        restarted.native.data["access_event_listeners"].add(seen.append)
+        await receive(topic,json.dumps(event | {"observed_at":at.replace("+00:00","Z")}))
+        self.assertEqual(seen,[])
+        self.assertEqual((await restarted.history_snapshot("admin"))["total"],3)
+        self.assertEqual((await restarted.history_clear("admin"))["cleared"],3)
+        await receive(topic,json.dumps(inside))
+        self.assertEqual((await restarted.history_snapshot("admin"))["total"],0)
+        self.assertEqual(sent+again,[])
+
+    async def test_managed_history_keeps_legacy_rows_and_fails_without_false_identity(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        ctx=rt.native.data
+        self.hass.data={DOMAIN:ctx}
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+        path=Path(self.tmp.name)/"history.sqlite3"
+        history=AccessHistory(self.hass,ctx,path);await history.load()
+        ctx["access_history"]=history
+        at=datetime.fromtimestamp(rt._now()/1000,timezone.utc).isoformat()
+        self.assertTrue(await history.append(dict(observed_at=at,received_at=at,method="inside",
+            display_snapshot="Fechadura aberta por dentro",credential_match_status="not_applicable"),"legacy-key"))
+        op=await p.mutate_group("reserve_enroll",g["profile_id"],"pin","Pessoal")
+        await p.mutate_group("confirm",self.proof(op,slot=1))
+        event=dict(ieee_addr=IEEE,observed_at=at,event="access",method="pin",access_ref_be32=1)
+        await receive(rt.topic("events"),json.dumps(event))
+        page=await rt.history_snapshot("admin")
+        self.assertEqual(page["total"],2)
+        self.assertEqual(page["rows"][0]["description"],"PIN · Identidade não verificada")
+        self.assertEqual(page["rows"][0]["person"],"")
+        self.assertEqual(page["rows"][1]["description"],"Porta aberta por dentro")
+        path.unlink()
+        live=[]
+        ctx["access_event_listeners"].add(live.append)
+        await receive(rt.topic("events"),json.dumps(event | {"access_ref_be32":2}))
+        self.assertTrue(history.fault)
+        self.assertEqual(live,["pin"])
+        self.assertEqual((await rt.history_snapshot("admin"))["state"],"storage_error")
+        self.assertFalse(path.exists())
+        self.assertEqual(sent,[])
+
 if __name__ == "__main__":
     unittest.main()

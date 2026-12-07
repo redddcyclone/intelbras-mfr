@@ -114,7 +114,15 @@ class ManagedTelemetry:
             return None
         return stamp, at.isoformat()
 
-    def event(self, payload):
+    def publish_access(self, method):
+        import logging
+        for listener in tuple(self.data["access_event_listeners"]):
+            try:
+                listener(method)
+            except Exception:
+                logging.getLogger(__name__).warning("MFR: native access listener failed")
+
+    def event(self, payload, *, emit_access=True):
         result = self._timestamp(payload)
         if result is None:
             return
@@ -149,12 +157,8 @@ class ManagedTelemetry:
             if key in self.seen_access or len(self.seen_access) >= 256:
                 return
             self.seen_access[key] = now
-            import logging
-            for listener in tuple(self.data["access_event_listeners"]):
-                try:
-                    listener(method)
-                except Exception:
-                    logging.getLogger(__name__).warning("MFR: native access listener failed")
+            if emit_access:
+                self.publish_access(method)
             return method
 
     def clock(self, payload):
