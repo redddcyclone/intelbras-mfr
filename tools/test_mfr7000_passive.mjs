@@ -149,6 +149,7 @@ async function fixture(t){
     ext.mfr3000v.confirmationOutbox.path=join(dir,'confirmations.json');
     ext.accessOutbox.path=join(dir,'access.json');
     ext.lc0001.authorizationStore.path=join(dir,'authorization.json');
+    ext.lc0001.managedAuthorization.store.path=join(dir,'managed-authorization.json');
     ext.lc0001.credentialStore.path=join(dir,'credentials.json');
     ext.lc0001.temporaryStore.path=join(dir,'temporary.json');
     ext.lc0001.dynamicStore.path=join(dir,'dynamic.json');
@@ -1345,4 +1346,85 @@ test('v1 LC0001 volume preserves trial opt-in and publishes only transport evide
     assert.equal(rows.at(-1).physical_confirmed,false);
     await assert.rejects(f.packet('executeOperationV1',args),/duplicate v1/);
     assert.equal(f.adapter.frames.length,1);
+});
+
+function managedRequest(f,operation,parameters={},id='a'){
+    const request={version:1,operation_id:id.repeat(32),operation,target:{ieee_addr:ieeeAddr,model_id:'LC0001'},
+        expires_at:Date.now()+10000,parameters};
+    return f.packet('executeOperationV1',{ieeeAddr,networkAddress,value:JSON.stringify(request)});
+}
+function managedAck(f){
+    const [type,destination,frame,tag]=f.adapter.frames.at(-1);
+    f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+}
+const replaceConsent={confirm:'OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION'};
+test('managed authorization persists pending before confirmation, survives restart, renews same code and handles refusal',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedAuthorization;
+    await assert.rejects(managedRequest(f,'authorization.register',replaceConsent),/failed or uncertain/);
+    assert.equal(f.adapter.frames.length,0);
+    f.entity.options.mfr7000_managed_remote=true;
+    await managedRequest(f,'authorization.register',replaceConsent,'b');
+    const pending=m.store.read();
+    assert.equal(pending.status,'pending');
+    assert.equal((await stat(m.store.path)).mode&0o777,0o600);
+    assert.equal(f.adapter.frames.at(-1)[4][4],0x30);
+    f.rx('4105000730000003000001');
+    assert.equal(m.store.read().status,'pending');
+    managedAck(f);
+    assert.equal(m.store.read().status,'confirmed');
+    assert.ok(f.pub.some(x=>x.data.event==='registration_confirmed'));
+    const g=await fixture(t),gm=g.ext.lc0001.managedAuthorization;
+    gm.store.path=m.store.path;
+    g.entity.options.mfr7000_managed_remote=true;
+    assert.equal(g.adapter.frames.length,0);
+    await managedRequest(g,'authorization.inspect',{},'c');
+    assert.equal(g.adapter.frames.length,0);
+    assert.ok(g.pub.some(x=>x.data.submission==='not_sent'));
+    // Only advance the stored window for the renewal test; no real waiting.
+    gm.store.write({...pending,status:'confirmed',start:pending.start-60,end:pending.end-60});
+    await managedRequest(g,'authorization.renew',{},'d');
+    assert.equal(gm.store.read().code,pending.code);
+    managedAck(g);g.rx('4205000730000003000001');
+    assert.equal(gm.store.read().status,'confirmed');
+    gm.attempt.at-=46000;
+    await managedRequest(g,'remote.lock',{},'e');
+    assert.equal(g.adapter.frames.at(-1)[4][4],0x31);
+    managedAck(g);g.rx('4305000731000003020001');
+    assert.equal(gm.store.read().status,'review_required');
+    gm.attempt.at-=46000;
+    await assert.rejects(managedRequest(g,'remote.unlock',{},'f'),/failed or uncertain/);
+    assert.equal(g.adapter.frames.length,2);
+    g.entity.options.mfr7000_managed_remote=false;
+    g.entity.options.mfr7000_persistence_trial=true;
+    await assert.rejects(g.packet('mfr7000AuthorizationTrial',{ieeeAddr,networkAddress,action:'REGISTER_P'}),/legacy authorization trial disabled/);
+    assert.ok(!JSON.stringify([...f.pub,...g.pub]).includes(pending.code));
+});
+test('pending managed registration remains blocked after restart; recovery is explicit and bound to original record',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedAuthorization;
+    f.entity.options.mfr7000_managed_remote=true;
+    await managedRequest(f,'authorization.register',replaceConsent);
+    const old=m.store.read();
+    m.attempt.at-=11000;m.poll();m.poll();
+    assert.equal(f.pub.filter(x=>x.data.event==='confirmation_incomplete').length,1);
+    const g=await fixture(t),gm=g.ext.lc0001.managedAuthorization;
+    gm.store.path=m.store.path;g.entity.options.mfr7000_managed_remote=true;
+    await assert.rejects(managedRequest(g,'remote.unlock',{},'b'),/failed or uncertain/);
+    await assert.rejects(managedRequest(g,'authorization.register',replaceConsent,'c'),/failed or uncertain/);
+    await assert.rejects(managedRequest(g,'authorization.recover',{...replaceConsent,expected_operation_id:old.operationId},'d'),/failed or uncertain/);
+    assert.equal(g.adapter.frames.length,0);
+    gm.store.write({...old,updatedAt:old.updatedAt-60});
+    await managedRequest(g,'authorization.recover',{...replaceConsent,expected_operation_id:old.operationId},'e');
+    assert.equal(g.adapter.frames.length,1);
+    assert.equal(gm.store.read().status,'pending');
+    assert.equal(gm.store.read().operationId,'e'.repeat(32));
+});
+test('explicit adoption of confirmed legacy record is local only and blocks legacy writers',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedAuthorization,now=Math.floor(Date.now()/1000);
+    f.ext.lc0001.authorizationStore.write({version:1,model:'LC0001',ieeeAddr,code:'12345678',start:now-60,end:now+1740,status:'confirmed'});
+    f.entity.options.mfr7000_managed_remote=true;
+    await managedRequest(f,'authorization.adopt',{confirm:'OWNER_VERIFIED_LEGACY_AUTHORIZATION'});
+    assert.equal(m.store.read().status,'confirmed');
+    assert.equal(m.store.read().code,'12345678');
+    assert.equal(f.adapter.frames.length,0);
+    assert.ok(!JSON.stringify(f.pub).includes('12345678'));
 });

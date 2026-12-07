@@ -14,3 +14,10 @@ test('v1 strict envelope, model limits, deadline, no extra fields',()=>{
     assert.equal(parse({...base,target:{...base.target,model_id:'4UYLTLTE'},parameters:{level:5}}).parameters.level,5);
     assert.equal(parse({...base,operation:'clock.sync',parameters:{time_zone:'America/Sao_Paulo'}}).parameters.time_zone,'America/Sao_Paulo');
 });
+
+test('managed authorization operations are LC0001-only and explicit',()=>{
+    assert.equal(parse({...base,operation:'authorization.register',parameters:{confirm:'OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION'}}).operation,'authorization.register');
+    assert.throws(()=>parse({...base,operation:'authorization.register',parameters:{}}));
+    assert.throws(()=>parse({...base,target:{...base.target,model_id:'4UYLTLTE'},operation:'remote.unlock',parameters:{}}));
+    assert.throws(()=>parse({...base,operation:'remote.lock',parameters:{code:'12345678'}}));
+});

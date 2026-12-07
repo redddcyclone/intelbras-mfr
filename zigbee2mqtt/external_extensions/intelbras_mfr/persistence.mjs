@@ -248,8 +248,8 @@ function validAuthorizationTrialRecord(row) {
         row.start>=1577836800 && row.end<=4102444800 && row.end-row.start===1800 &&
         ['pending','confirmed'].includes(row.status);
 }
-class AuthorizationTrialStore {
-    constructor(path=AUTH_TRIAL_FILE) {this.path=path;}
+class PrivateAuthorizationRecordStore {
+    constructor(path,validate) {this.path=path;this.validate=validate;}
     read() {
         let fd;
         try {
@@ -257,15 +257,15 @@ class AuthorizationTrialStore {
             const st=fs.fstatSync(fd);
             if(!st.isFile()||st.size>2048||(st.mode&0o077)!==0)throw Error();
             const row=JSON.parse(fs.readFileSync(fd,'utf8'));
-            if(!validAuthorizationTrialRecord(row))throw Error();
+            if(!this.validate(row))throw Error();
             return row;
         } catch(error) {
             if(error?.code==='ENOENT')return null;
-            throw Error('authorization trial storage invalid or inaccessible; no transmission');
+            throw Error('authorization storage invalid or inaccessible; no transmission');
         } finally {if(fd!==undefined)fs.closeSync(fd);}
     }
     write(row) {
-        if(!validAuthorizationTrialRecord(row))throw Error('invalid authorization trial storage record');
+        if(!this.validate(row))throw Error('invalid authorization storage record');
         const temp=this.path+'.'+randomBytes(8).toString('hex')+'.tmp';
         let fd;
         try {
@@ -277,14 +277,31 @@ class AuthorizationTrialStore {
                 const dir=fs.openSync(dirname(this.path),'r');
                 try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}
             }
-        } catch (_) {throw Error('authorization trial storage write failed');}
+        } catch (_) {throw Error('authorization storage write failed');}
         finally {
             if(fd!==undefined)try{fs.closeSync(fd);}catch(_){}
             try{fs.unlinkSync(temp);}catch(_){}
         }
     }
 }
-export {AuthorizationTrialStore, AUTH_TRIAL_FILE};
+class AuthorizationTrialStore extends PrivateAuthorizationRecordStore {
+    constructor(path=AUTH_TRIAL_FILE){super(path,validAuthorizationTrialRecord);}
+}
+
+const REMOTE_AUTHORIZATION_FILE=fileURLToPath(new URL('../../intelbras_mfr_remote_authorization.json',import.meta.url));
+function validRemoteAuthorizationRecord(row){
+    return !!row&&Object.keys(row).sort().join(',')==='code,end,ieeeAddr,model,operationId,start,status,updatedAt,version'&&
+        row.version===2&&row.model==='LC0001'&&typeof row.ieeeAddr==='string'&&normalizedIeee(row.ieeeAddr)===row.ieeeAddr&&
+        typeof row.code==='string'&&/^[0-9]{8}$/.test(row.code)&&
+        Number.isInteger(row.start)&&Number.isInteger(row.end)&&row.start>=1577836800&&row.end<=4102444800&&row.end-row.start===1800&&
+        typeof row.operationId==='string'&&/^[a-f0-9]{32}$/.test(row.operationId)&&
+        Number.isInteger(row.updatedAt)&&row.updatedAt>=1577836800&&row.updatedAt<=4102444800&&
+        ['pending','confirmed','review_required'].includes(row.status);
+}
+class RemoteAuthorizationStore extends PrivateAuthorizationRecordStore {
+    constructor(path=REMOTE_AUTHORIZATION_FILE){super(path,validRemoteAuthorizationRecord);}
+}
+export {AuthorizationTrialStore, AUTH_TRIAL_FILE,RemoteAuthorizationStore,REMOTE_AUTHORIZATION_FILE};
 
 const CREDENTIAL_TRIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_credential_trial.json',import.meta.url));
 function validTrialCredential(row){

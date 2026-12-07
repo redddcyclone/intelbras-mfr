@@ -5,6 +5,7 @@ import {randomInt} from 'node:crypto';
 import {normalizedIeee,fail,CLUSTER,hexByte} from './common.mjs';
 import {validatedClockZone} from './wire.mjs';
 import {MFR7000_AUTH_TRIAL_SECONDS} from './codec-lc0001.mjs';
+import {RemoteAuthorization} from './remote-authorization.mjs';
 import {AuthorizationTrialStore,CredentialTrialStore,TemporaryTrialStore,DynamicTrialStore} from './persistence.mjs';
 
 export class LC0001Operations {
@@ -17,6 +18,7 @@ export class LC0001Operations {
         this.authorizationAttempt=null;
         this.authorizationRecords=new Map();
         this.authorizationStore=new AuthorizationTrialStore();
+        this.managedAuthorization=new RemoteAuthorization(ports,{busy:()=>this.trialBusy(),legacyStore:this.authorizationStore});
         this.credentialSession=null;
         this.credentialAttempt=null;
         this.trialCredentials=new Map();
@@ -34,10 +36,12 @@ export class LC0001Operations {
         this.autoClockZone=null;this.clockRequest=null;this.lastClockRequestAt=null;
         this.authorizationAttempt=null;
         this.authorizationRecords.clear();
+        this.managedAuthorization.reset();
         this.credentialSession=null;this.credentialAttempt=null;this.trialCredentials.clear();this.temporaryAttempt=null;this.dynamicAttempt=null;
     }
 
     poll(){
+        this.managedAuthorization.poll();
         this.checkCredentialReply();
         this.checkTemporaryReply();
         this.checkDynamicReply();
@@ -48,6 +52,7 @@ export class LC0001Operations {
     beforeRx(_sourceNwk,_responseSequence){/* No ZCL default response on LC0001. */}
 
     onConfirm({sourceEndpoint,transactionId,outcome,detail}){
+        if(this.managedAuthorization.onConfirm({sourceEndpoint,transactionId,outcome}))return true;
         const trial=this.volumeAttempt;
         if(sourceEndpoint===0 && trial?.transactionId===transactionId && this.ports.targetIeee()===trial.ieeeAddr &&
             this.ports.modelId()==='LC0001' && this.ports.acceptsSource(trial.networkAddress)) {
@@ -121,7 +126,7 @@ export class LC0001Operations {
     async executeOperation(request,target){
         if(request.operation==='volume.set')return this.volumeTrial({...target,volume:request.parameters.level,mode:'plaintext',request});
         if(request.operation==='clock.sync')return this.clockTrial({...target,timeZone:request.parameters.time_zone,request});
-        fail('unsupported LC0001 operation');
+        return this.managedAuthorization.execute(request,target);
     }
 
     async volumeTrial({ieeeAddr,networkAddress,volume,mode,request=null}={}) {
@@ -157,11 +162,12 @@ export class LC0001Operations {
         const now=Date.now();
         return this.writeInFlight || !!this.credentialSession ||
             !!(this.clockRequest&&now>=this.clockRequest.at&&now-this.clockRequest.at<15000) ||
-            [this.volumeAttempt,this.remoteAttempt,this.clockAttempt,this.authorizationAttempt,this.credentialAttempt,this.temporaryAttempt,this.dynamicAttempt]
+            [this.volumeAttempt,this.remoteAttempt,this.clockAttempt,this.authorizationAttempt,this.credentialAttempt,this.temporaryAttempt,this.dynamicAttempt,this.managedAuthorization.attempt]
             .some(job=>job && (now<job.at || now-job.at<(job.automatic?5000:45000)));
     }
 
     remoteTarget(ieeeAddr,networkAddress) {
+        if(!this.managedAuthorization.legacyAllowed(ieeeAddr))fail('legacy remote trial disabled by managed authorization');
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
             this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_remote_trial!==true ||
@@ -280,7 +286,7 @@ export class LC0001Operations {
         }
         // Never interrupt an active enrollment or a just-submitted operation.
         if(this.writeInFlight||this.credentialSession||
-            [this.volumeAttempt,this.remoteAttempt,this.authorizationAttempt,this.clockAttempt,this.credentialAttempt,this.temporaryAttempt,this.dynamicAttempt]
+            [this.volumeAttempt,this.remoteAttempt,this.authorizationAttempt,this.clockAttempt,this.credentialAttempt,this.temporaryAttempt,this.dynamicAttempt,this.managedAuthorization.attempt]
             .some(v=>v&&(now<v.at||now-v.at<10000)))return;
         try{
             await this.ports.transactions.execute({ieeeAddr:job.ieeeAddr,networkAddress:job.networkAddress,
@@ -304,6 +310,7 @@ export class LC0001Operations {
     }
 
     authorizationTarget(ieeeAddr,networkAddress,persistent=false) {
+        if(!this.managedAuthorization.legacyAllowed(ieeeAddr))fail('legacy authorization trial disabled by managed authorization');
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
             this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.[persistent?'mfr7000_persistence_trial':'mfr7000_authorization_trial']!==true ||
@@ -766,6 +773,7 @@ export class LC0001Operations {
                 tlv_types:decoded.tlvTypes.map(hexByte),events:decoded.events}:{})});
         this.ports.logger.debug?.('[MFR7000-DIAG] RX seq='+aps[0]+' bytes='+aps.length+' '+(decoded?'format='+hexByte(decoded.format)+' events='+decoded.events.map(e=>e.event).join(','):'rejected '+reason));
         if(!decoded)return;
+        this.managedAuthorization.onRx(decoded,sourceNwk);
         this.observeCredentialTrial(decoded,sourceNwk);
         this.observeTemporaryTrial(decoded,sourceNwk);
         this.observeDynamicTrial(decoded,sourceNwk);

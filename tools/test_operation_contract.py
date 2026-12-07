@@ -25,5 +25,13 @@ class ContractTest(unittest.TestCase):
         self.assertTrue(module.matches_result(result, request))
         self.assertFalse(module.matches_result(result | {"application_confirmed": True}, request))
 
+    def test_managed_authorization(self):
+        args = dict(model_id="LC0001", ieee_addr="0x0011223344556677", now_ms=1796640000000)
+        self.assertEqual(module.build_request(**args, operation="authorization.register", parameters={"confirm": "OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"})["operation"], "authorization.register")
+        with self.assertRaises(ValueError):
+            module.build_request(**args, operation="authorization.register", parameters={})
+        with self.assertRaises(ValueError):
+            module.build_request(**(args | {"model_id": "4UYLTLTE"}), operation="remote.unlock", parameters={})
+
 if __name__ == "__main__":
     unittest.main()

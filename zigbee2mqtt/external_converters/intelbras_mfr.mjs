@@ -352,7 +352,7 @@ const operationV1={key:['mfr_operation_v1'],convertSet:async(_entity,key,value,m
     if(key!=='mfr_operation_v1'||typeof value!=='string'||value.length>1024)
         throw Error('MFR: invalid v1 operation request');
     const result=await getBridge().executeOperationV1({...assertTarget(meta),value});
-    if(result?.transportAccepted!==true)throw Error('MFR: v1 operation not accepted');
+    if(result?.transportAccepted!==true&&result?.localCompleted!==true)throw Error('MFR: v1 operation not accepted');
 }};
 const ignoreMfr7000ZclState={cluster:'closuresDoorLock',type:['attributeReport','readResponse'],convert:()=>undefined};
 
@@ -383,6 +383,9 @@ function definition(modelID, model) {
             e.binary('mfr7000_authorization_trial',ea.SET,true,false)
                 .withLabel('Experimental authorization trial')
                 .withDescription('Owner-approved MQTT-only test; may replace existing remote authorization. Keep alternative entry available. Disable after testing.'),
+            e.binary('mfr7000_managed_remote',ea.SET,true,false)
+                .withLabel('Managed remote authorization (experimental)')
+                .withDescription('Opt-in MQTT v1 authorization lifecycle. Registration can replace the hub authorization. No startup writes or automatic renewal. Restrict MQTT access and keep alternate entry.'),
             e.binary('mfr7000_persistence_trial',ea.SET,true,false)
                 .withLabel('Experimental persistence trial')
                 .withDescription('Owner-approved 30-minute authorization, locally stored. Explicit renewal only; keep alternative entry available.'),

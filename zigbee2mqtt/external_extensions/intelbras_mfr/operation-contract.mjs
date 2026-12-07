@@ -1,5 +1,5 @@
 // Versioned semantic MQTT contract. No raw opcodes, secrets or arbitrary
-// bridge method names. The first migration admits only volume and clock.
+// bridge method names. Managed LC0001 authorization is explicitly opted in.
 import {normalizedIeee,fail} from './common.mjs';
 import {validatedClockZone} from './wire.mjs';
 const ID=/^[a-f0-9]{32}$/;
@@ -28,6 +28,15 @@ export function parseOperationRequest(value,now=Date.now()){
     }else if(r.operation==='clock.sync'){
         if(!keys(r.parameters,'time_zone'))fail('invalid v1 clock parameters');
         parameters={time_zone:validatedClockZone(r.parameters.time_zone)};
+    }else if(r.target.model_id==='LC0001'){
+        const p=r.parameters;
+        if(['authorization.inspect','authorization.renew','remote.lock','remote.unlock'].includes(r.operation)&&keys(p,''))parameters={};
+        else if(r.operation==='authorization.register'&&keys(p,'confirm')&&p.confirm==='OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION')parameters={confirm:p.confirm};
+        else if(r.operation==='authorization.adopt'&&keys(p,'confirm')&&p.confirm==='OWNER_VERIFIED_LEGACY_AUTHORIZATION')parameters={confirm:p.confirm};
+        else if(r.operation==='authorization.recover'&&keys(p,'confirm,expected_operation_id')&&
+            p.confirm==='OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION'&&typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id))
+            parameters={confirm:p.confirm,expected_operation_id:p.expected_operation_id};
+        else fail('unsupported or invalid managed authorization operation');
     }else fail('unsupported v1 operation');
     return Object.freeze({version:1,operation_id:r.operation_id,operation:r.operation,
         target:Object.freeze({...r.target}),expires_at:r.expires_at,parameters:Object.freeze(parameters)});
@@ -71,6 +80,11 @@ export class OperationGateway {
             const service=p.activeOperations();
             if(!service?.executeOperation)fail('v1 operation unavailable');
             const receipt=await service.executeOperation(request,{ieeeAddr,networkAddress});
+            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt'].includes(request.operation)){
+                row.submission='not_sent';row.finished=true;
+                this.#publish(row,'submission',row.submission,null,'local_operation_completed');
+                return receipt;
+            }
             if(receipt?.transportAccepted!==true)fail('v1 operation not accepted');
             row.submission='accepted';row.finished=true;
             this.#publish(row,'submission',row.submission,row.delivery,'local_transport_accepted');

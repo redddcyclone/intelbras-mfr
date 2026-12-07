@@ -111,6 +111,7 @@
   "zigbee2mqtt/external_extensions/intelbras_mfr/operations-lc0001.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/operations-mfr3000v.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/persistence.mjs",
+  "zigbee2mqtt/external_extensions/intelbras_mfr/remote-authorization.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/transaction-coordinator.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/transport.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/wire.mjs",

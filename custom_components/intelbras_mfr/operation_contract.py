@@ -33,6 +33,19 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
             ZoneInfo(zone)
         except (ValueError, ZoneInfoNotFoundError):
             raise ValueError("unknown v1 time zone") from None
+    elif model_id == "LC0001":
+        if operation in ("authorization.inspect", "authorization.renew", "remote.lock", "remote.unlock") and not parameters:
+            pass
+        elif operation == "authorization.register" and parameters == {"confirm": "OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"}:
+            pass
+        elif operation == "authorization.adopt" and parameters == {"confirm": "OWNER_VERIFIED_LEGACY_AUTHORIZATION"}:
+            pass
+        elif (operation == "authorization.recover" and set(parameters) == {"confirm", "expected_operation_id"}
+              and parameters["confirm"] == "OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"
+              and isinstance(parameters["expected_operation_id"], str) and _ID.fullmatch(parameters["expected_operation_id"])):
+            pass
+        else:
+            raise ValueError("invalid managed authorization operation")
     else:
         raise ValueError("unsupported v1 operation")
     return {"version": 1, "operation_id": operation_id, "operation": operation,
@@ -56,7 +69,8 @@ def matches_result(result, request):
     return (type(result["version"]) is int and result["version"] == 1
             and all(result[k] == request[k] for k in ("operation_id", "operation", "target"))
             and result["stage"] in ("submission", "delivery")
-            and result["submission"] in ("accepted", "unknown")
+            and result["submission"] in ("accepted", "unknown", "not_sent")
+            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt") and result["stage"] == "submission" and result["delivery"] is None))
             and result["delivery"] in (None, "confirmed", "expired", "failed")
             and (result["stage"] != "delivery" or result["delivery"] is not None)
             and result["application_confirmed"] is False and result["physical_confirmed"] is False)
