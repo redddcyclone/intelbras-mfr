@@ -1929,7 +1929,8 @@ test('managed remote access requires accepted unlock, DP29 and DP08, never lock'
         if(scenario.late)m.attempt.replyAt-=11000;
         f.rx('4423000a000000000008010001'+scenario.position);
         if(scenario.ackLast)managedAck(f);
-        f.rx('4523000d00000000002902000400000001');
+        // Repeated evidence is only a duplicate if the scenario supplied it.
+        if(scenario.dp)f.rx('4523000d00000000002902000400000001');
         f.rx('4623000a000000000008010001'+scenario.position);
         const access=f.pub.filter(x=>x.topic==='intelbras_mfr/events'&&x.data.event==='access'&&x.data.method==='remote');
         assert.equal(access.length,scenario.expected,JSON.stringify(scenario));
