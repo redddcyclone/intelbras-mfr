@@ -1052,3 +1052,46 @@ test('missing active close reply remains uncertain until explicit owner idle rev
     await send('START');
     assert.equal(f.adapter.frames.length,3);
 });
+
+test('requested clock sync is opt-in, requires manual zone and sends one idle response without credentials',async t=>{
+    const f=await fixture(t);
+    f.rx('43240000');
+    assert.equal(f.adapter.frames.length,0);
+    f.entity.options.mfr7000_auto_clock_trial=true;
+    f.rx('44240000');
+    assert.equal(f.adapter.frames.length,0);
+    assert.ok(f.pub.some(x=>x.data.event==='clock_request_skipped'));
+    f.entity.options.mfr7000_clock_trial=true;
+    await f.packet('mfr7000ClockTrial',{ieeeAddr,networkAddress,timeZone:'America/Sao_Paulo'});
+    f.ext.mfr7000ClockAttempt.at-=46000;
+    f.rx('45240000');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.adapter.frames.length,2);
+    assert.equal(f.adapter.frames[1][4].subarray(1,4).toString('hex'),'240008');
+    assert.equal(f.adapter.frames[1][4].readUInt32BE(4)-f.adapter.frames[1][4].readUInt32BE(8),10800);
+    assert.ok(f.pub.some(x=>x.data.event==='automatic_clock_submitting'));
+    f.rx('46240000');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.adapter.frames.length,2);
+    assert.ok(f.pub.some(x=>x.data.event==='clock_request_coalesced'));
+});
+test('active enrollment defers requested clock and missing application reply is reported without retransmission',async t=>{
+    const f=await fixture(t);
+    f.entity.options.mfr7000_credential_trial=true;
+    f.entity.options.mfr7000_auto_clock_trial=true;
+    f.ext.mfr7000AutoClockZone='America/Sao_Paulo';
+    await f.packet('mfr7000CredentialTrial',{ieeeAddr,networkAddress,action:'START',group:5,kind:1});
+    f.rx('47240000');
+    assert.equal(f.adapter.frames.length,1);
+    f.ext.mfr7000CredentialAttempt.at-=11000;
+    f.ext.checkMfr7000CredentialReply();
+    f.ext.checkMfr7000CredentialReply();
+    assert.equal(f.pub.filter(x=>x.data.event==='application_reply_timeout').length,1);
+    assert.ok(f.ext.mfr7000CredentialSession);
+    await f.ext.pumpMfr7000ClockRequest();
+    assert.equal(f.adapter.frames.length,1);
+    f.rx('4805000d3600000901fd01000500010000');
+    await f.ext.pumpMfr7000ClockRequest();
+    assert.equal(f.adapter.frames.length,2);
+    assert.equal(f.adapter.frames[1][4][1],0x24);
+});

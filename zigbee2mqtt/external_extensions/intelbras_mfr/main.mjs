@@ -104,6 +104,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000VolumeAttempt=null;
         this.mfr7000RemoteAttempt=null;
         this.mfr7000ClockAttempt=null;
+        this.mfr7000AutoClockZone=null;this.mfr7000ClockRequest=null;this.mfr7000LastClockRequestAt=null;
         this.mfr7000AuthorizationAttempt=null;
         this.mfr7000AuthorizationRecords=new Map();
         this.mfr7000AuthorizationStore=new AuthorizationTrialStore();
@@ -141,6 +142,7 @@ export default class IntelbrasMFRAPS {
             this.mfr7000VolumeAttempt=null;
             this.mfr7000RemoteAttempt=null;
             this.mfr7000ClockAttempt=null;
+        this.mfr7000AutoClockZone=null;this.mfr7000ClockRequest=null;this.mfr7000LastClockRequestAt=null;
             this.mfr7000AuthorizationAttempt=null;
             this.mfr7000AuthorizationRecords.clear();
             this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();
@@ -246,6 +248,8 @@ export default class IntelbrasMFRAPS {
         this.recoveryTimer = setInterval(() => {
             this.recoverConfirmations();
             this.recoverAccesses();
+            this.checkMfr7000CredentialReply();
+            void this.pumpMfr7000ClockRequest();
         }, RECOVERY_POLL_MS);
 
         this.logger.info?.(`[MFR] ${this.transport.name} lock transport ready`);
@@ -257,6 +261,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000VolumeAttempt=null;
         this.mfr7000RemoteAttempt=null;
         this.mfr7000ClockAttempt=null;
+        this.mfr7000AutoClockZone=null;this.mfr7000ClockRequest=null;this.mfr7000LastClockRequestAt=null;
         this.mfr7000AuthorizationAttempt=null;
         this.mfr7000AuthorizationRecords.clear();
         this.mfr7000CredentialSession=null;this.mfr7000CredentialAttempt=null;this.mfr7000TrialCredentials.clear();
@@ -692,8 +697,10 @@ export default class IntelbrasMFRAPS {
     // A single shared guard for both trial kinds. Never queue a second action.
     mfr7000TrialBusy() {
         const now=Date.now();
-        return this.mfr7000VolumeInFlight || !!this.mfr7000CredentialSession || [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000ClockAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000CredentialAttempt]
-            .some(job=>job && (now<job.at || now-job.at<45000));
+        return this.mfr7000VolumeInFlight || !!this.mfr7000CredentialSession ||
+            !!(this.mfr7000ClockRequest&&now>=this.mfr7000ClockRequest.at&&now-this.mfr7000ClockRequest.at<15000) ||
+            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000ClockAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000CredentialAttempt]
+            .some(job=>job && (now<job.at || now-job.at<(job.automatic?5000:45000)));
     }
 
     mfr7000RemoteTarget(ieeeAddr,networkAddress) {
@@ -750,7 +757,7 @@ export default class IntelbrasMFRAPS {
 
     mfr7000ClockReport(job,event,extra={}) {
         const payload={ieee_addr:job.ieeeAddr,model_id:'LC0001',observed_at:new Date().toISOString(),
-            transaction_id:job.transactionId,time_zone:job.timeZone,event,application_confirmed:false,...extra};
+            transaction_id:job.transactionId,time_zone:job.timeZone,event,application_confirmed:false,...(job.automatic?{automatic:true}:{}),...extra};
         this.logger.info?.('[MFR7000-CLOCK] '+JSON.stringify(payload));
         this.mqtt?.publish?.('intelbras_mfr/mfr7000_clock_trial',JSON.stringify(payload),{clientOptions:{retain:false}});
     }
@@ -778,9 +785,68 @@ export default class IntelbrasMFRAPS {
                 }
                 this.mfr7000ClockReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
                 if(!receipt.accepted)fail('MFR 7000 local transport rejected');
+                this.mfr7000AutoClockZone=zone;
                 return {transportAccepted:true,applicationConfirmed:false};
             });
         } finally {this.mfr7000VolumeInFlight=false;}
+    }
+
+    mfr7000ClockRequestEnabled(ieeeAddr,networkAddress) {
+        return this.live&&this.targetIeee===ieeeAddr&&this.selectedLockModelId==='LC0001'&&
+            this.transport?.name==='Ember (experimental)'&&this.acceptsSource(networkAddress)&&
+            this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_auto_clock_trial===true;
+    }
+
+    observeMfr7000ClockRequest(sourceNwk) {
+        const ieeeAddr=this.targetIeee,now=Date.now();
+        if(!this.mfr7000ClockRequestEnabled(ieeeAddr,sourceNwk))return;
+        const request={ieeeAddr,networkAddress:sourceNwk,timeZone:this.mfr7000AutoClockZone,at:now,automatic:true,transactionId:null};
+        this.mfr7000ClockReport(request,'clock_request_observed');
+        if(!request.timeZone){
+            this.mfr7000ClockReport(request,'clock_request_skipped',{detail:'manual time zone initialization required in this process'});
+            return;
+        }
+        if(this.mfr7000LastClockRequestAt!==null&&
+            (now<this.mfr7000LastClockRequestAt||now-this.mfr7000LastClockRequestAt<15000)){
+            this.mfr7000ClockReport(request,'clock_request_coalesced');
+            return;
+        }
+        this.mfr7000LastClockRequestAt=now;
+        this.mfr7000ClockRequest=request;
+        void this.pumpMfr7000ClockRequest();
+    }
+
+    async pumpMfr7000ClockRequest() {
+        const job=this.mfr7000ClockRequest,now=Date.now();
+        if(!job)return;
+        if(!this.mfr7000ClockRequestEnabled(job.ieeeAddr,job.networkAddress)||now<job.at||now-job.at>=15000){
+            if(this.mfr7000ClockRequest===job)this.mfr7000ClockRequest=null;
+            this.mfr7000ClockReport(job,'clock_request_skipped',{detail:'disabled, target changed, or expired while busy'});
+            return;
+        }
+        // Never interrupt an active enrollment or a just-submitted operation.
+        if(this.mfr7000VolumeInFlight||this.mfr7000CredentialSession||
+            [this.mfr7000VolumeAttempt,this.mfr7000RemoteAttempt,this.mfr7000AuthorizationAttempt,this.mfr7000ClockAttempt,this.mfr7000CredentialAttempt]
+            .some(v=>v&&(now<v.at||now-v.at<10000)))return;
+        this.mfr7000VolumeInFlight=true;
+        try{
+            await this.transport.execute(async()=>{
+                if(this.mfr7000ClockRequest!==job||!this.mfr7000ClockRequestEnabled(job.ieeeAddr,job.networkAddress)||
+                    Date.now()-job.at>=15000||Date.now()<job.at||this.mfr7000CredentialSession)return;
+                this.mfr7000ClockRequest=null;
+                job.at=Date.now();job.transactionId=this.transport.nextTransactionId();
+                this.mfr7000ClockAttempt=job;
+                this.mfr7000ClockReport(job,'automatic_clock_submitting');
+                const receipt=await this.transport.sendMfr7000ClockTrial({destination:job.networkAddress,
+                    transactionId:job.transactionId,ieeeAddr:job.ieeeAddr,timeZone:job.timeZone});
+                this.mfr7000ClockReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
+            });
+        }catch(_){
+            this.mfr7000ClockReport(job,'submit_error',{detail:'outcome uncertain; no automatic retry'});
+        }finally{
+            if(this.mfr7000ClockRequest===job)this.mfr7000ClockRequest=null;
+            this.mfr7000VolumeInFlight=false;
+        }
     }
 
     mfr7000AuthorizationTarget(ieeeAddr,networkAddress,persistent=false) {
@@ -989,12 +1055,22 @@ export default class IntelbrasMFRAPS {
             });
         } finally {this.mfr7000VolumeInFlight=false;}
     }
+    checkMfr7000CredentialReply() {
+        const job=this.mfr7000CredentialAttempt,now=Date.now();
+        if(!this.live||!job||job.ieeeAddr!==this.targetIeee||!this.acceptsSource(job.networkAddress)||
+            job.replySeen||job.replyTimeoutReported||now<job.at||now-job.at<10000)return;
+        job.replyTimeoutReported=true;
+        this.mfr7000CredentialReport(job,'application_reply_timeout',{detail:'outcome unknown; verify physically before retry; no automatic retransmission'});
+    }
+
     observeMfr7000CredentialTrial(decoded,sourceNwk) {
         const job=this.mfr7000CredentialAttempt,session=this.mfr7000CredentialSession,now=Date.now();
         if(!job||job.ieeeAddr!==this.targetIeee||job.networkAddress!==sourceNwk||now<job.at||now-job.at>=120000)return;
         for(const ev of decoded.events) {
             if(ev.kind!==job.kind||ev.group_ref!==job.group)continue;
             if(ev.event==='enrollment_observation'&&session&&session.group===ev.group_ref&&session.kind===ev.kind){
+                if((job.action==='START'&&[0,0xfc,0xfd,0xff].includes(ev.stage))||
+                    (job.action==='CLOSE'&&[0xfd,0xfe,0xff].includes(ev.stage)))job.replySeen=true;
                 this.mfr7000CredentialReport(job,'enrollment_observed',{stage:ev.stage,slot_ref:ev.slot_ref,progress:ev.progress,detail:ev.detail});
                 if(ev.stage===0&&ev.detail===0&&!session.terminal&&ev.slot_ref>=1&&ev.slot_ref<999)
                     session.slot=ev.slot_ref;
@@ -1016,6 +1092,7 @@ export default class IntelbrasMFRAPS {
                 }
             }
             if(ev.event==='deletion_observation'&&job.action==='DELETE'&&ev.slot_ref===job.slot) {
+                job.replySeen=true;
                 this.mfr7000CredentialReport(job,'deletion_observed',{slot_ref:ev.slot_ref,status:ev.status});
                 if(ev.status===255){
                     try{
@@ -1680,6 +1757,7 @@ export default class IntelbrasMFRAPS {
         this.logger.debug?.('[MFR7000-DIAG] RX seq='+aps[0]+' bytes='+aps.length+' '+(decoded?'format='+hexByte(decoded.format)+' events='+decoded.events.map(e=>e.event).join(','):'rejected '+reason));
         if(!decoded)return;
         this.observeMfr7000CredentialTrial(decoded,sourceNwk);
+        if(decoded.events.some(e=>e.event==='heartbeat'))this.observeMfr7000ClockRequest(sourceNwk);
         for(const event of decoded.events){
             if(event.event==='access'||event.event==='lock_state')continue;
             this.mqtt?.publish?.('intelbras_mfr/mfr7000_observation',JSON.stringify({...context,...event}),{clientOptions:{retain:false}});
