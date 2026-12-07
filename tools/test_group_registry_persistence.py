@@ -1687,5 +1687,31 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await rt.enrollment_form("admin",g["profile_id"],0,5,"Morador"))["enrollment"])
         self.assertEqual(len(sent),1)
 
+    async def test_managed_temporal_dashboard_generated_profile_and_secret_free_projection(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=rt._now()//1000
+        form=await rt.temporal_dashboard_snapshot("admin")
+        self.assertTrue(form["ready"])
+        self.assertEqual(form["suggested_reference"],1)
+        with self.assertRaises(ValueError):
+            await rt.temporal_dashboard_snapshot("viewer")
+        with self.assertRaises(ValueError):
+            await rt.create_generated_temporal("admin",1,"dynamic","Visita",None,"OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY")
+        self.assertEqual(sent,[])
+        res=await rt.create_generated_temporal("admin",0,"dynamic","Visita",None,"OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY")
+        op=p.committed["operations"][-1]
+        self.assertEqual(op["profile"],self.dynamic(start=now))
+        self.assertEqual(res["operation_id"],op["operation_id"])
+        self.assertFalse((await rt.temporal_dashboard_snapshot("admin"))["ready"])
+        await p.mutate_group("confirm",self.temporal_proof(op,slot=None))
+        await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        form=await rt.temporal_dashboard_snapshot("admin")
+        self.assertFalse(form["dynamic_available"])
+        self.assertTrue(form["rows"][0]["can_reveal"])
+        self.assertFalse(form["rows"][0]["can_revoke"])
+        self.assertNotIn("pin",form["rows"][0])
+        self.assertEqual(len(sent),1)
+
 if __name__ == "__main__":
     unittest.main()

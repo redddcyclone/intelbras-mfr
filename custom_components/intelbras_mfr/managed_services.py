@@ -114,6 +114,12 @@ def register_managed_services(hass, runtime):
         add("managed_user_delete", {vol.Required("user_id"): ID,
             vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_EMPTY_GROUP"])},
             lambda u,d: reserve(u,"reserve_group_delete",d["user_id"],owner_verified_empty=True))
+        add("managed_temporal_dashboard_snapshot", {}, lambda u,d: runtime.temporal_dashboard_snapshot(u))
+        add("managed_temporal_generate", {vol.Required("generation"): vol.All(int,vol.Range(min=0)),
+            vol.Required("kind"): vol.In(["temporary","dynamic"]), vol.Required("label"): LABEL,
+            vol.Required("reference"): vol.Any(None,vol.All(int,vol.Range(min=1,max=255))),
+            vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY"])},
+            lambda u,d: runtime.create_generated_temporal(u,d["generation"],d["kind"],d["label"],d["reference"],d["confirmation"]))
         add("managed_temporal_create", {vol.Required("kind"): vol.In(["temporary","dynamic"]),
             vol.Required("label"): LABEL, vol.Required("profile"): PROFILE,
             vol.Required("confirmation"): vol.In(["OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY"])},

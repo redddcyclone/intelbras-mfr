@@ -68,7 +68,7 @@ def dashboard_capabilities(model_id):
         alerts = ["jammed", "tamper", *alerts]
     # Only mount views with a complete runtime adapter. Extend these gates
     # as shared cards gain managed adapters, not by enabling legacy writes.
-    views = (["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa", "historico", "cadastro-acesso", "ajustes"] if managed else
+    views = (["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa", "historico", "cadastro-acesso", "ajustes", "senhas-temporarias"] if managed else
              ["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa",
               "permissoes", "historico", "cadastro-acesso", "ajustes",
               "operacoes-pendentes", "senhas-temporarias"])
@@ -110,6 +110,8 @@ def adapt_dashboard(template, model_id):
         if len(parts) < 2 or parts[0].count("custom:intelbras-mfr-page-card") != 1:
             raise ValueError("Unexpected dashboard card structure")
         cards = [parts[0]]
+        if path == "senhas-temporarias":
+            cards[0] = cards[0].replace("route_guard: temporary", "route_guard: admin")
         if path == "cadastro-acesso":
             # Reuse the existing enrollment mode card; managed observations
             # replace the CBC-specific nested gates and Jinja summary.
@@ -126,7 +128,8 @@ def adapt_dashboard(template, model_id):
             if kind in ("custom:intelbras-mfr-quick-navigation-card",
                         "custom:intelbras-mfr-people-card",
                         "custom:intelbras-mfr-credential-card",
-                        "custom:intelbras-mfr-new-profile-policy-card"):
+                        "custom:intelbras-mfr-new-profile-policy-card",
+                        "custom:intelbras-mfr-temporary-card"):
                 card = card.replace("\n", "\n        model_id: " + model_id + "\n", 1)
             if kind == "custom:intelbras-mfr-volume-form-card" and not cap["volume_form_ready"]:
                 continue

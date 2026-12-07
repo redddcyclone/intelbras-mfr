@@ -261,12 +261,12 @@
       this._build();
       this._refresh();
     }
-    get _allowed(){return !!(this._hass?.connected&&this._hass.user?.id&&typeof this._hass.callWS==='function');}
+    get _allowed(){return !!(this._hass?.connected&&this._hass.user?.id&&typeof this._hass.callWS==='function'&&(this._config.model_id!=='LC0001'||this._hass.user.is_admin));}
     set hass(value) { const old=this._hass;this._hass=value;
       if(!old||old.connection!==value.connection||old.connected!==value.connected||old.user?.id!==value.user?.id||old.user?.is_admin!==value.user?.is_admin){this._stopProjection();this._hidePin();this._operationId=null;this._referenceId=null;this._lastAction=null;this._noticeOverride=null;this._awaitUntil=0;this._confirmedOperation=null;if(this._pinInput)this._pinInput.value='';this._watchProjection();}
       if(!old||english(old)!==english(value))this._relabel();
       this._refresh(); }
-    _stopProjection(){this._readingProjection=false;this._setReadGuard(false);this._projectionEpoch=(this._projectionEpoch||0)+1;this._projectionSeq=(this._projectionSeq||0)+1;this._projection=null;this._projectionWatching=false;clearTimeout(this._operatorPoll);this._operatorPoll=null;const u=this._projectionUnsub;this._projectionUnsub=null;if(u)Promise.resolve().then(()=>u()).catch(()=>{});}
+    _stopProjection(){if(this._config.model_id==='LC0001'){this._working=false;this._managedRenderKey=null;}this._readingProjection=false;this._setReadGuard(false);this._projectionEpoch=(this._projectionEpoch||0)+1;this._projectionSeq=(this._projectionSeq||0)+1;this._projection=null;this._projectionWatching=false;clearTimeout(this._operatorPoll);this._operatorPoll=null;const u=this._projectionUnsub;this._projectionUnsub=null;if(u)Promise.resolve().then(()=>u()).catch(()=>{});}
     _watchProjection(){if(!this.isConnected||!this._allowed||this._projectionWatching)return;this._projectionWatching=true;const epoch=this._projectionEpoch||0;
       if(!this._hass.user?.is_admin){
         const poll=async()=>{if(epoch!==(this._projectionEpoch||0)||!this.isConnected||!this._allowed)return;await this._readProjection();if(epoch===(this._projectionEpoch||0)&&this.isConnected)this._operatorPoll=setTimeout(poll,this._working||this._waiting()||this._pending().length?700:5000);};
@@ -281,7 +281,7 @@
       for(const list of [this._records,this._reviewRecords,this._archive])if(list)list.inert=reading;
       if(reading)for(const button of [this._add,this._onceButton,this._schedButton,this._zoneReset,this._onceTab,this._schedTab])if(button)button.disabled=true;
     }
-    async _readProjection(){if(!this.isConnected||!this._allowed||(!this._projectionUnsub&&this._hass.user?.is_admin)||(!this._hass.user?.is_admin&&this._readingProjection))return;const seq=this._projectionSeq=(this._projectionSeq||0)+1,epoch=this._projectionEpoch||0;
+    async _readProjection(){if(this._config.model_id==='LC0001')return this._readManaged();if(!this.isConnected||!this._allowed||(!this._projectionUnsub&&this._hass.user?.is_admin)||(!this._hass.user?.is_admin&&this._readingProjection))return;const seq=this._projectionSeq=(this._projectionSeq||0)+1,epoch=this._projectionEpoch||0;
       this._readingProjection=true;this._setReadGuard(true);try{const d=await this._send(this._hass.user?.is_admin?'registry_projection_snapshot':'temporary_access_snapshot',{});const a=d?.values;
         if(seq!==this._projectionSeq||epoch!==(this._projectionEpoch||0)||!this._allowed||!this.isConnected)return;
         if(d.available===true&&d.state==='native'&&d.transmitted===false&&a?.registry_storage?.status==='verified'&&Number.isInteger(a.generation)&&a.generation>=0&&Array.isArray(a.temporary_pins)&&Array.isArray(a.temporary_pending_operations)&&Array.isArray(a.temporary_recent_operations))this._projection=a;else this._projection=null;
@@ -293,7 +293,7 @@
       this._navGuard=e=>{if((this._working||this._waiting())&&window.IntelbrasMFRPageUI.backClick(e)){e.preventDefault();e.stopImmediatePropagation();}};document.addEventListener('click',this._navGuard,true);
       this._watchProjection();
       if(!this._refreshTimer && typeof window.setInterval === 'function')
-        this._refreshTimer=window.setInterval(()=>{this._readProjection();this._refresh();}, 30000);
+        this._refreshTimer=window.setInterval(()=>{this._readProjection();this._refresh();}, this._config.model_id==='LC0001'?2000:30000);
     }
     disconnectedCallback(){
       document.removeEventListener('click',this._navGuard,true);this._stopProjection();
@@ -357,6 +357,7 @@
       this.shadowRoot.append(style);
       const card=staticNode('ha-card');this.shadowRoot.append(card);
       const header=staticNode('div','head');header.append(staticNode('h2',null,'Senhas temporárias'));card.append(header);
+      if(this._config.model_id==='LC0001'){this._buildManaged(card,header);return;}
       const intro=staticNode('div','sub','Uso único: o sistema gera o PIN. Programada: você escolhe o PIN, as datas, os horários e os dias. Nenhum PIN é gravado no registro local.');card.append(intro);if(this._config.compact)intro.hidden=true;
       this._route=staticNode('div','notice');card.append(this._route);
       const tabs=staticNode('div','tabs');card.append(tabs);this._tabs=tabs;
@@ -492,10 +493,128 @@
       this._from.value='00:00';this._to.value='23:59';
     }
     _recentOperations(){return Array.isArray(this._snapshot().temporary_recent_operations)?this._snapshot().temporary_recent_operations:[];}
+    _buildManaged(card,header){
+      const add=node('button','primary',this._t('＋ Adicionar'));header.append(add);this._add=add;
+      const form=node('section','pane');form.hidden=true;card.append(form);this._managedForm=form;
+      const tr=(pt,en)=>english(this._hass)?en:pt;
+      const kind=node('select');kind.style.cssText='font:inherit;padding:10px;width:100%;color:var(--primary-text-color);background:var(--card-background-color)';
+      for(const [value,label] of [['temporary',this._t('Uso único')],['dynamic',tr('Senha dinâmica','Dynamic PIN')]]){const option=node('option',null,label);option.value=value;kind.append(option);}
+      const field=(label,input)=>{const f=node('div','field'),l=node('label',null,label);l.append(input);f.append(l);form.append(f);return f;};
+      field(tr('Tipo de senha','Password type'),kind);this._managedKind=kind;
+      const name=node('input');name.maxLength=80;name.autocomplete='off';field(tr('Nome','Name'),name);this._managedName=name;
+      const ref=node('input');ref.type='number';ref.min='1';ref.max='255';ref.step='1';
+      const rf=field(tr('Referência do cadastro','Enrollment reference'),ref);this._managedReference=ref;
+      const note=node('p','sub');form.append(note);
+      const submit=node('button','primary',tr('Gerar senha','Generate password')),back=node('button',null,this._t('Voltar à lista'));
+      const controls=node('div','controls');controls.append(back,submit);form.append(controls);this._managedSubmit=submit;
+      const sync=()=>{rf.hidden=kind.value==='dynamic';note.textContent=kind.value==='dynamic'?tr('Validade de 5 minutos. Revogação antecipada não validada.','Valid for 5 minutes. Early revocation not validated.'):this._t('Senha válida por até 24 horas, para um único acesso.');this._refreshManaged();};
+      kind.onchange=sync;name.oninput=()=>this._refreshManaged();ref.oninput=()=>this._refreshManaged();
+      add.onclick=()=>{this._hidePin();ref.value=String(this._projection?.suggested_reference??'');name.value='';form.hidden=false;sync();};
+      back.onclick=()=>{form.hidden=true;this._refreshManaged();};submit.onclick=()=>this._generateManaged();
+      this._route=node('div','notice');card.append(this._route);
+      this._status=node('div','notice');this._status.setAttribute('role','status');card.append(this._status);
+      this._generated=node('div');card.append(this._generated);
+      card.append(node('h3',null,this._t('Senhas disponíveis e agendadas')));
+      this._records=node('div');card.append(this._records);
+      card.append(node('h3',null,this._t('Histórico de senhas')));this._archive=node('div');card.append(this._archive);
+      this._shown=true;sync();
+    }
+    _secureReveal(){return globalThis.isSecureContext===true&&!!globalThis.crypto?.subtle;}
+    async _readManaged(){
+      if(!this.isConnected||!this._allowed||this._readingProjection||this._working)return;
+      const epoch=this._projectionEpoch||0,seq=this._projectionSeq=(this._projectionSeq||0)+1;
+      this._readingProjection=true;
+      try{
+        const d=await window.IntelbrasMFRPageUI.readTimeout(this._send('managed_temporal_dashboard_snapshot',{}));
+        if(!this.isConnected||epoch!==(this._projectionEpoch||0)||seq!==this._projectionSeq)return;
+        if(d?.model_id!=='LC0001'||d.transmitted!==false||!Number.isSafeInteger(d.generation)||typeof d.ready!=='boolean'||!Array.isArray(d.rows)||!Number.isInteger(d.now))throw Error('inventory');
+        if(this._managedRevealed&&(this._projection?.generation!==d.generation||!d.ready||!d.rows.some(r=>r.record_id===this._managedRevealed&&r.can_reveal===true)))this._hidePin();
+        this._projection=d;
+      }catch(_){if(epoch===(this._projectionEpoch||0)&&seq===this._projectionSeq){this._projection=null;this._hidePin();}}
+      finally{if(epoch===(this._projectionEpoch||0)&&seq===this._projectionSeq){this._readingProjection=false;this._initialReady=true;this._refreshManaged();}}
+    }
+    _refreshManaged(){
+      if(!this._shown||!this._route||!this._managedForm)return;
+      const d=this._allowed?this._projection:null,tr=(pt,en)=>english(this._hass)?en:pt;
+      const secure=this._secureReveal(),ready=!!d?.ready&&!this._working;
+      this._add.disabled=!ready||!secure;
+      this._managedKind.disabled=this._working;this._managedName.disabled=this._working;this._managedReference.disabled=this._working;
+      const reference=this._managedReference.valueAsNumber;
+      this._managedSubmit.disabled=!ready||!secure||!this._managedName.value.trim()||(this._managedKind.value==='dynamic'?!d?.dynamic_available:!Number.isInteger(reference)||reference<1||reference>255);
+      this._route.textContent=!d?this._t('Senhas indisponíveis.'):!secure?tr('Use HTTPS para gerar ou consultar PINs. A consulta segura não está disponível em HTTP local.','Use HTTPS to generate or reveal PINs. Secure reveal is unavailable over local HTTP.'):!d.ready?tr('Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.'):'';
+      const op=d?.operation;
+      this._status.textContent=this._noticeOverride?.message||(d?.inactive_review?this._t('Salvando revisão…'):op?tr('Última operação: ','Last operation: ')+op.label+' · '+({confirmed:tr('Confirmada','Confirmed'),uncertain:tr('Não confirmada','Unconfirmed'),reserved:tr('Reservada','Reserved'),reviewed_no_effect:tr('Revisada sem efeito','Reviewed no effect'),reviewed_inactive:tr('Inatividade verificada','Inactivity verified')}[op.state]||op.state):'');
+      const key=JSON.stringify([d?.rows,d?.ready,this._working,secure,this._hass?.locale?.language]);if(key===this._managedRenderKey)return;this._managedRenderKey=key;
+      this._records.replaceChildren();this._archive.replaceChildren();
+      for(const row of d?.rows||[]){
+        const entry=node('div','entry'),body=node('div'),controls=node('div','controls'),profile=row.profile||{};
+        const title=row.kind==='dynamic'?tr('Senha dinâmica','Dynamic PIN'):profile.category===0?this._t('Uso único'):this._t('Programada');
+        body.append(node('strong',null,row.label),node('div','meta',title+' · '+fmt(profile.start,this._zone(),this._hass)+' – '+fmt(profile.end,this._zone(),this._hass)));
+        if(row.state==='confirmed'&&d.now>=profile.end)body.append(node('div','meta',tr('Validade encerrada; revisão necessária','Validity ended; review required')));
+        if(row.state!=='confirmed')body.append(node('div','meta',row.state==='retired'?this._t('Revogada'):tr('Inativa','Inactive')));
+        const button=(label,fn,disabled)=>{const b=node('button',null,label);b.type='button';b.disabled=disabled;b.onclick=fn;controls.append(b);};
+        if(row.can_reveal)button(this._t('Exibir PIN'),()=>this._revealManaged(row),!ready||!secure);
+        if(row.can_revoke)button(this._t('Revogar'),()=>this._reviewManaged(row,false),!ready);
+        if(row.can_review)button(this._t('Revisar'),()=>this._reviewManaged(row,true),!ready);
+        entry.append(body,controls);(row.state==='confirmed'?this._records:this._archive).append(entry);
+      }
+      if(!this._records.childNodes.length)this._records.append(node('p','sub',this._t('Nenhuma senha temporária ativa ou aguardando início.')));
+      if(!this._archive.childNodes.length)this._archive.append(node('p','sub',this._t('Nenhuma senha no histórico.')));
+    }
+    async _managedAction(fn){
+      if(this._working||!this._allowed||!this._projection?.ready)return;
+      const epoch=this._projectionEpoch||0;this._working=true;this._noticeOverride=null;this._refreshManaged();
+      const current=()=>this.isConnected&&this._allowed&&epoch===(this._projectionEpoch||0);
+      try{await fn(current);}catch(_){if(current())this._noticeOverride={message:this._t('Não foi possível confirmar a operação. Confira a fechadura antes de tentar novamente.')};}
+      finally{if(epoch===(this._projectionEpoch||0)){this._working=false;await this._readManaged();this._refreshManaged();}}
+    }
+    async _generateManaged(){
+      if(this._managedSubmit.disabled)return;
+      const kind=this._managedKind.value,label=this._managedName.value.trim(),generation=this._projection.generation,reference=kind==='dynamic'?null:this._managedReference.valueAsNumber;
+      await this._managedAction(async current=>{
+        const message=english(this._hass)?'Confirm the credential identity is unused on the lock and its clock is initialized.':'Confirme que a identidade está livre na fechadura e que seu relógio está sincronizado.';
+        if(!await window.IntelbrasMFRPageUI.confirm(this,message+'\n'+label+(reference===null?'':' · #'+reference)))return;
+        if(!current()||!this._secureReveal())return;
+        const result=await window.IntelbrasMFRPageUI.readTimeout(this._send('managed_temporal_generate',{kind,label,generation,reference,confirmation:'OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY'}),12000);
+        if(!current())return;
+        if(!/^[a-f0-9]{32}$/.test(result?.operation_id||''))throw Error('uncertain');
+        this._managedForm.hidden=true;this._managedName.value='';this._noticeOverride={message:this._t('Aguarde a conclusão da operação…')};
+      });
+    }
+    async _reviewManaged(row,review){
+      await this._managedAction(async current=>{
+        const message=review?(english(this._hass)?'Confirm only if you verified this credential is inactive on the lock.':'Confirme somente se você verificou que esta credencial está inativa na fechadura.'):(english(this._hass)?'Revoke this password on the lock?':'Revogar esta senha na fechadura?');
+        if(!await window.IntelbrasMFRPageUI.confirm(this,message+'\n'+row.label)||!current())return;
+        this._hidePin();
+        await window.IntelbrasMFRPageUI.readTimeout(this._send(review?'managed_inactive_review':'managed_temporal_delete',{record_id:row.record_id,confirmation:review?'OWNER_VERIFIED_INACTIVE_CREDENTIAL':'OWNER_APPROVED'}),12000);
+      });
+    }
+    async _revealManaged(row){
+      if(!this._secureReveal()||!row.can_reveal)return;
+      await this._managedAction(async current=>{
+        this._hidePin();const visibility=this._pinVisibilityGeneration;
+        const subtle=globalThis.crypto.subtle;
+        const keys=await subtle.generateKey({name:'RSA-OAEP',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['encrypt','decrypt']);
+        const spki=await subtle.exportKey('spki',keys.publicKey);
+        if(!current()||visibility!==this._pinVisibilityGeneration)return;
+        const response=await window.IntelbrasMFRPageUI.readTimeout(this._hass.callWS({type:'intelbras_mfr/pin_reveal',record_id:row.record_id,public_key:btoa(String.fromCharCode(...new Uint8Array(spki)))}),12000);
+        if(response?.version!==1||response.record_id!==row.record_id||!/^[a-f0-9]{32}$/.test(response.request_id||'')||typeof response.ciphertext!=='string')throw Error('invalid response');
+        const label=new TextEncoder().encode(JSON.stringify(['intelbras_mfr.browser_pin.v1',row.record_id,response.request_id]));
+        const plain=new Uint8Array(await subtle.decrypt({name:'RSA-OAEP',label},keys.privateKey,Uint8Array.from(atob(response.ciphertext),c=>c.charCodeAt(0))));
+        try{
+          const pin=new TextDecoder().decode(plain),pattern=row.kind==='dynamic'?/^[0-9]{8}$/:/^[0-9]{6}$/;
+          if(!pattern.test(pin)||!current()||visibility!==this._pinVisibilityGeneration||Date.now()>=row.profile.end*1000)return;
+          this._managedRevealed=row.record_id;this._generated.append(node('div','secret',pin));
+          const hide=node('button',null,this._t('Ocultar PIN'));hide.onclick=()=>this._hidePin();this._generated.append(hide);
+          this._managedHideTimer=setTimeout(()=>this._hidePin(),Math.min(30000,Math.max(0,row.profile.end*1000-Date.now())));
+        }finally{plain.fill(0);}
+      });
+    }
     _snapshot(){return this._allowed&&this._projection?this._projection:{};}
     _ready(){const r=this._snapshot().mqtt_routing;return !this._readingProjection&&r?.status==='ready' && r?.compatible_devices===1 && (r.available===true||!!r.target_topic);}
     _pending(){return Array.isArray(this._snapshot().temporary_pending_operations) ? this._snapshot().temporary_pending_operations : [];}
     _refresh(){
+      if(this._config.model_id==='LC0001'){this._refreshManaged();return;}
       if(!this._shown || !this._hass||this._readingProjection)return;
       this._initializeScheduleDefaults();
       const a=this._snapshot(),pending=this._pending();
@@ -800,6 +919,7 @@
     }
     _hidePin(){
       this._pinVisibilityGeneration++;
+      clearTimeout(this._managedHideTimer);this._managedHideTimer=null;this._managedRevealed=null;
       this._generatedPin=null;this._generatedName=null;this._generatedNameButton=null;this._generatedNameStatus=null;
       if(this._generated)this._generated.replaceChildren();
     }

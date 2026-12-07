@@ -483,7 +483,7 @@ class ManagedCredentialRuntime:
             if challenge is not None:
                 challenge.close()
 
-    async def reserve_and_send(self, user_id, method, *args, owner_confirmed=False, expected_owner=None, **kwargs):
+    async def reserve_and_send(self, user_id, method, *args, owner_confirmed=False, expected_owner=None, expected_generation=None, **kwargs):
         """Only a new durable reservation can originate a radio operation.
 
         Mark uncertain BEFORE publishing, including if HA dies before publish.
@@ -495,6 +495,9 @@ class ManagedCredentialRuntime:
             await self._admin(user_id)
             ticket = self._ticket(transmit=True)
             self._require_idle_mailbox()
+            if expected_generation is not None and (type(expected_generation) is not int or
+                    expected_generation != self.persistence.committed["registry"]["generation"]):
+                raise ValueError("Generation changed")
             if expected_owner is not None:
                 if method != "reserve_enroll" or not args:
                     raise ValueError("Unexpected enrollment target")
@@ -829,6 +832,69 @@ class ManagedCredentialRuntime:
             return {"profile_id": profile_id, "generation": generation, "group_id": group_id,
                     "name": group["label"], "can_start": can_start, "enrollment": status,
                     "transmitted": False}
+
+    async def temporal_dashboard_snapshot(self, user_id):
+        """Secret-free current temporal inventory, including unresolved operations."""
+        async with self._lock:
+            await self._admin(user_id)
+            if not self._started or self._closed or self.persistence.fault:
+                raise ValueError("Registry unavailable")
+            from .group_registry_state import GroupRegistryState
+            data = self.persistence.committed
+            registry = data["registry"]
+            gen = registry["generation"]
+            state = GroupRegistryState(self.persistence.ieee_addr, data)
+            now = self._now() // 1000
+            ready = True
+            try:
+                self._ticket(transmit=True)
+                self._require_idle_mailbox()
+            except ValueError:
+                ready = False
+            rows = []
+            for row in registry["credentials"]:
+                if row["generation"] != gen or row["kind"] not in ("temporary", "dynamic"):
+                    continue
+                profile = state._effective_profile(row["record_id"])
+                active = row["state"] == "confirmed"
+                rows.append({"record_id": row["record_id"], "kind": row["kind"],
+                    "label": row["label"], "state": row["state"], "profile": profile,
+                    "can_reveal": ready and active and now < profile["end"],
+                    "can_revoke": ready and active and row["kind"] == "temporary",
+                    "can_review": ready and active and now >= profile["start"] and
+                        ((row["kind"] == "temporary" and profile["category"] == 0 and now < profile["end"])
+                         or now >= profile["end"] + 60)})
+            rows.sort(key=lambda row: row["profile"]["start"], reverse=True)
+            used = {row["profile"]["reference"] for row in rows if row["state"] == "confirmed"
+                    and row["kind"] == "temporary" and row["profile"]["category"] == 0}
+            op = self._latest_operation()
+            operation = None
+            if op and op["action"] in ("temporal_create", "temporal_edit", "temporal_delete"):
+                operation = {k: op[k] for k in ("operation_id", "action", "state", "kind", "label", "record_id")}
+                operation["mailbox_reconciled"] = op.get("mailbox_reconciled") is True
+            return {"model_id": "LC0001", "generation": gen, "now": now, "ready": ready,
+                    "suggested_reference": next((n for n in range(1,256) if n not in used), None),
+                    "dynamic_available": not any(row["kind"] == "dynamic" and row["state"] == "confirmed" for row in rows),
+                    "rows": rows, "operation": operation,
+                    "inactive_review": data.get("inactive_review") is not None, "transmitted": False}
+
+    async def create_generated_temporal(self, user_id, generation, kind, label, reference, confirmation):
+        if confirmation != "OWNER_VERIFIED_UNUSED_TEMPORAL_IDENTITY":
+            raise ValueError("Owner verification required")
+        if type(generation) is not int or generation < 0:
+            raise ValueError("Generation required")
+        now = self._now() // 1000
+        if kind == "dynamic" and reference is None:
+            profile = dict(category=None, reference=None, start=now, end=now+300,
+                           days=None, **{"from": None, "to": None})
+        elif kind == "temporary" and type(reference) is int and 1 <= reference <= 255:
+            profile = dict(category=0, reference=reference, start=now, end=now+86400,
+                           days=0, **{"from": 0, "to": 0})
+        else:
+            raise ValueError("Unsupported generated credential")
+        oid = await self.reserve_and_send(user_id, "reserve_temporal_create", kind, label, profile,
+            owner_confirmed=True, expected_generation=generation)
+        return {"operation_id": oid, "state": "awaiting_application_evidence"}
 
     async def people_snapshot(self, user_id):
         from .presentation import managed_people_projection
