@@ -60,3 +60,21 @@ test('shared alert card resolves exactly supported preferences and model-specifi
     const incomplete=state(true);delete incomplete.states['switch.each_access'];
     assert.equal(resolve(incomplete,config),null);
 });
+
+
+test('managed credential route accepts RFID only in verified managed projection',async()=>{
+    const anchor='  window.IntelbrasMFRPageUI=';
+    const context={window:{},HTMLElement:class {},customElements:{get(){},define(){}},URLSearchParams,setTimeout,clearTimeout};
+    vm.runInNewContext(source.replace(anchor,'  window.guardRoute=guardRoute;\n'+anchor),context);
+    const record='a'.repeat(32),profile='b'.repeat(32);
+    const values={model_id:'LC0001',generation:0,display_truncated:false,registry_storage:{status:'verified'},
+        users:[{id:5,profile_id:profile,status:'confirmed',generation:0,credentials:[{kind:'rfid',record_id:record,status:'confirmed',generation:0}]}]};
+    const h={connected:true,user:{id:'admin',is_admin:true},callWS:async()=>({response:{available:true,state:'native',transmitted:false,values}})};
+    assert.equal((await context.window.guardRoute('credential',h,'?record='+record)).allowed,true);
+    assert.equal((await context.window.guardRoute('person',h,'?user=5&generation=0&profile='+profile)).allowed,true);
+    values.model_id='4UYLTLTE';
+    assert.equal((await context.window.guardRoute('credential',h,'?record='+record)).allowed,false);
+    assert.equal((await context.window.guardRoute('credential',h,'?record='+record+'&record='+record)).allowed,false);
+    h.user.is_admin=false;
+    assert.equal((await context.window.guardRoute('credential',h,'?record='+record)).allowed,false);
+});

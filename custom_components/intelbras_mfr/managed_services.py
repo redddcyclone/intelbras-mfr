@@ -70,6 +70,11 @@ def register_managed_services(hass, runtime):
         hass.services.async_register(DOMAIN, "dashboard_access", dashboard_access,
             schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
         names.append("dashboard_access")
+        add("registry_projection_snapshot", {}, lambda u,d: runtime.people_snapshot(u))
+        add("managed_person_rename", {vol.Required("profile_id"): ID,
+            vol.Required("generation"): vol.All(int,vol.Range(min=0)),
+            vol.Required("expected_name"): LABEL, vol.Required("label"): LABEL},
+            lambda u,d: runtime.rename_person(u,d["profile_id"],d["generation"],d["expected_name"],d["label"]))
         add("access_history_snapshot", {vol.Optional("before_id"): vol.All(int,vol.Range(min=1,max=2**63-1))},
             lambda u,d: runtime.history_snapshot(u,d.get("before_id")))
         add("dashboard_history_clear", {vol.Required("kind"): vol.In(["access"])},

@@ -176,7 +176,7 @@
     if(v.display_truncated!==false)throw Error('registry incomplete');
     const users=v.users.filter(u=>u?.status==='confirmed'&&u.generation===v.generation&&Number.isInteger(u.id)&&u.id>0&&Array.isArray(u.credentials));
     if(kind==='credential'){
-      const matches=users.flatMap(u=>u.credentials.filter(x=>x?.record_id===record&&x.status==='confirmed'&&x.generation===v.generation&&['bio','pin'].includes(x.kind)));
+      const matches=users.flatMap(u=>u.credentials.filter(x=>x?.record_id===record&&x.status==='confirmed'&&x.generation===v.generation&&(['bio','pin'].includes(x.kind)||(v.model_id==='LC0001'&&x.kind==='rfid'))));
       return matches.length===1?{allowed:true}:deny('Este acesso não está mais disponível.');
     }
     const matches=users.filter(u=>String(u.id)===uid&&String(u.generation)===gen&&u.profile_id===profile);

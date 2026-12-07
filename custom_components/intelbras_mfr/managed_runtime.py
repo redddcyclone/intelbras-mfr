@@ -89,6 +89,12 @@ class ManagedCredentialRuntime:
     def _identity_changed(self):
         self._identity_snapshot = self.persistence.committed
         self._identity_since = self._now()
+        # Same local refresh event as the CBC cards; no inventory in the bus.
+        if self._started and not self._closed:
+            try:
+                self.hass.bus.async_fire("intelbras_mfr_projection_changed")
+            except Exception:
+                _LOGGER.warning("MFR: managed projection refresh unavailable")
 
     def _identity_inventory(self, observed_at, now):
         # No attribution across uncertain registry mutations, reset, or a
@@ -748,6 +754,28 @@ class ManagedCredentialRuntime:
             request = mailbox_request(self.persistence, operation_id, now_ms=self._now(),
                                       action=_LOCAL_ACTION[op["state"]])
             await self._send_local(request, ticket, op)
+
+    async def people_snapshot(self, user_id):
+        from .presentation import managed_people_projection
+        async with self._lock:
+            await self._admin(user_id)
+            if not self._started or self._closed or self.persistence.fault:
+                raise ValueError("Registry unavailable")
+            return managed_people_projection(self.persistence.committed)
+
+    async def rename_person(self, user_id, profile_id, generation, expected_name, label):
+        async with self._lock:
+            await self._admin(user_id)
+            if not self._started or self._closed or self.persistence.fault or not self.hass.is_running:
+                raise ValueError("Registry unavailable")
+            self._require_idle_mailbox()
+            data = self.persistence.committed["registry"]
+            if (type(generation) is not int or data["generation"] != generation
+                    or not any(g["profile_id"] == profile_id and g["generation"] == generation
+                               and g["state"] == "local" and g["label"] == expected_name for g in data["groups"])):
+                raise ValueError("Person changed")
+            row = await self.persistence.mutate_group("rename_group", profile_id, label)
+            return {"profile_id": row["profile_id"], "name": row["label"], "transmitted": False}
 
     async def history_snapshot(self, user_id, before_id=None):
         await self._admin(user_id)

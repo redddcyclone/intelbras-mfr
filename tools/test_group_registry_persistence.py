@@ -1634,5 +1634,33 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(path.exists())
         self.assertEqual(sent,[])
 
+    async def test_managed_people_projection_and_guarded_rename(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p,enabled=False)
+        for kind in ("bio","pin","rfid"):
+            op=await p.mutate_group("reserve_enroll",g["profile_id"],kind,"Acesso")
+            await p.mutate_group("confirm",self.proof(op,slot=1))
+            await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        with self.assertRaises(ValueError):
+            await rt.people_snapshot("viewer")
+        data=(await rt.people_snapshot("admin"))["values"]
+        self.assertEqual(data["model_id"],"LC0001")
+        row=data["users"][0]
+        self.assertEqual(row["name"],"Morador")
+        self.assertEqual({c["kind"] for c in row["credentials"]},{"bio","pin","rfid"})
+        self.assertEqual({c["id"] for c in row["credentials"]},{1})
+        self.assertEqual(len({c["record_id"] for c in row["credentials"]}),3)
+        self.assertNotIn("policy_evidence",row)
+        self.assertNotIn("operations",data)
+        with self.assertRaises(ValueError):
+            await rt.rename_person("admin",g["profile_id"],1,"Morador","Novo")
+        with self.assertRaises(ValueError):
+            await rt.rename_person("admin",g["profile_id"],0,"Antigo","Novo")
+        out=await rt.rename_person("admin",g["profile_id"],0,"Morador","Novo")
+        self.assertEqual(out["name"],"Novo")
+        self.assertFalse(out["transmitted"])
+        self.assertEqual((await rt.people_snapshot("admin"))["values"]["users"][0]["name"],"Novo")
+        self.assertEqual(sent,[])
+
 if __name__ == "__main__":
     unittest.main()

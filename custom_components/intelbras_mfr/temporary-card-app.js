@@ -947,7 +947,7 @@
   class MFRCredentialCard extends HTMLElement {
     _t(message){return credentialT(this._h,message);}
     constructor(){super();this.attachShadow({mode:'open'});this._busy=false;this._message='';}
-    setConfig(c){if(!['list','detail','enrolled'].includes(c.mode))throw new Error('Modo inválido');this._mode=c.mode;if(this.isConnected)this._watch();this._render();}
+    setConfig(c){if(!['list','detail','enrolled'].includes(c.mode))throw new Error('Modo inválido');this._mode=c.mode;this._managed=c.model_id==='LC0001';if(this.isConnected)this._watch();this._render();}
     set hass(h){this._h=h;this._watch();this._render();}
     connectedCallback(){this._watch();}
     disconnectedCallback(){selectionStop(this);this._selectionSeq=(this._selectionSeq||0)+1;this._selectedUser=null;this._feedback=null;this._projection=null;this._entryCaptured=false;this._entryReference=null;}
@@ -966,13 +966,13 @@
     getCardSize(){return this._mode==='detail'?4:2;}
     _registry(){
       const a=this._h?.connected&&this._h.user?.is_admin?this._projection:null;
-      if(!a || a.registry_storage?.status!=='verified' || !Number.isInteger(a.generation) || a.generation<0 || a.display_truncated!==false || !Array.isArray(a.users))return null;
+      if(!a || a.registry_storage?.status!=='verified' || !Number.isInteger(a.generation) || a.generation<0 || a.display_truncated!==false || !Array.isArray(a.users) || (this._managed?a.model_id!=='LC0001':a.model_id==='LC0001'))return null;
       return a;
     }
     _rows(){
       const a=this._registry();if(!a)return [];
       return a.users.filter(u=>u && u.status==='confirmed' && u.generation===a.generation && Number.isInteger(u.id) && u.id>0 && typeof u.name==='string' && Array.isArray(u.credentials))
-        .flatMap(u=>u.credentials.filter(c=>c && c.status==='confirmed' && c.generation===a.generation && ['bio','pin'].includes(c.kind) && Number.isInteger(c.id) && c.id>0 && validRecord(c.record_id)).map(c=>({u,c})));
+        .flatMap(u=>u.credentials.filter(c=>c && c.status==='confirmed' && c.generation===a.generation && (['bio','pin'].includes(c.kind)||(this._managed&&c.kind==='rfid')) && Number.isInteger(c.id) && c.id>0 && validRecord(c.record_id)).map(c=>({u,c})));
     }
     _find(id){if(!validRecord(id))return null;const matches=this._rows().filter(x=>x.c.record_id===id);return matches.length===1?matches[0]:null;}
     _selectedRows(){
@@ -994,7 +994,8 @@
       const row=this._find(matches[0].record_id);
       return row && row.u.id===ref.user_id && row.c.kind===kind && row.c.id===cid ? row : null;
     }
-    _title(c){return c.label || (c.kind==='bio'?this._t('Digital'):this._t('PIN pessoal'));}
+    _kind(c){return c.kind==='rfid'?(/^pt(?:[-_]|$)/i.test(this._h?.locale?.language||this._h?.language||'pt-BR')?'Tag RFID':'RFID tag'):c.kind==='bio'?this._t('Digital'):this._t('PIN pessoal');}
+    _title(c){return c.label || this._kind(c);}
     _el(tag,txt,cls){const el=document.createElement(tag);if(txt!==undefined)el.textContent=txt;if(cls)el.className=cls;return el;}
     _button(label,fn,cls='row'){const b=this._el('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;}
     _open(r){go('/credencial?record='+encodeURIComponent(r.c.record_id));}
@@ -1020,13 +1021,15 @@
         const r=this._find(detailId);
         if(!r){card.append(this._el('h2',this._t('Credencial indisponível')),this._el('p',this._t('Volte a Pessoas e abra o acesso novamente.')));}
         else{
-          card.append(this._el('h2',this._title(r.c)),this._el('p',r.u.name+' · '+(r.c.kind==='bio'?this._t('Digital'):this._t('PIN pessoal'))));
+          card.append(this._el('h2',this._title(r.c)),this._el('p',r.u.name+' · '+this._kind(r.c)));
+          if(!this._managed){
           const label=this._el('label',undefined,'switchrow');const desc=this._el('span');desc.append(this._el('span',this._t('Credencial de emergência'),'label'),this._el('span',this._t('Gerar um aviso especial quando este acesso for utilizado.'),'sub'));
           const input=this._el('input');input.type='checkbox';input.setAttribute('role','switch');input.setAttribute('aria-label',this._t('Credencial de emergência'));input.checked=r.c.emergency===true;input.disabled=this._busy||this._h.user?.is_admin!==true;
           input.addEventListener('change',()=>{const wanted=input.checked;input.checked=r.c.emergency===true;this._set(r.c.record_id,wanted);});
           label.append(desc,input);card.append(label,this._el('p',this._t('Configuração local do Home Assistant. Não altera a fechadura.')));
           if(this._busy)card.append(this._el('p',this._t('Salvando…'),'status'));
           if(this._message)card.append(this._el('p',this._message,'status'));
+          }
         }
         if(!r)card.append(this._button(this._t('Voltar para Pessoas'),()=>go('/pessoas'),'back'));
       }

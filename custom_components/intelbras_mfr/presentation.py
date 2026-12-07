@@ -68,7 +68,7 @@ def dashboard_capabilities(model_id):
         alerts = ["jammed", "tamper", *alerts]
     # Only mount views with a complete runtime adapter. Extend these gates
     # as shared cards gain managed adapters, not by enabling legacy writes.
-    views = (["pagina-principal", "historico", "ajustes"] if managed else
+    views = (["pagina-principal", "pessoas", "pessoa", "credencial", "historico", "ajustes"] if managed else
              ["pagina-principal", "pessoas", "pessoa", "credencial", "adicionar-pessoa",
               "permissoes", "historico", "cadastro-acesso", "ajustes",
               "operacoes-pendentes", "senhas-temporarias"])
@@ -113,8 +113,12 @@ def adapt_dashboard(template, model_id):
         for card in parts[1:]:
             kind = card.splitlines()[0].strip().removeprefix("- type: ")
             if kind in ("custom:intelbras-mfr-result-summary-card",
-                        "custom:intelbras-mfr-quick-navigation-card"):
+                        "custom:intelbras-mfr-registry-gate-card"):
                 continue
+            if kind in ("custom:intelbras-mfr-quick-navigation-card",
+                        "custom:intelbras-mfr-people-card",
+                        "custom:intelbras-mfr-credential-card"):
+                card = card.replace("\n", "\n        model_id: " + model_id + "\n", 1)
             if kind == "custom:intelbras-mfr-volume-form-card" and not cap["volume_form_ready"]:
                 continue
             if kind == "custom:intelbras-mfr-alert-preferences-card":
