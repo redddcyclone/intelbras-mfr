@@ -321,7 +321,7 @@ function validRemoteAuthorizationRecord(row){
     return !!row&&Object.keys(row).sort().join(',')==='code,controlOperationId,end,ieeeAddr,model,operationId,start,status,updatedAt,version'&&
         row.version===2&&row.model==='LC0001'&&typeof row.ieeeAddr==='string'&&normalizedIeee(row.ieeeAddr)===row.ieeeAddr&&
         typeof row.code==='string'&&/^[0-9]{8}$/.test(row.code)&&
-        Number.isInteger(row.start)&&Number.isInteger(row.end)&&row.start>=1577836800&&row.end<=4102444800&&row.end-row.start===1800&&
+        Number.isInteger(row.start)&&Number.isInteger(row.end)&&row.start>=1577836800&&row.end<=4102444800&&[1800,365*24*60*60].includes(row.end-row.start)&&
         typeof row.operationId==='string'&&/^[a-f0-9]{32}$/.test(row.operationId)&&
         Number.isInteger(row.updatedAt)&&row.updatedAt>=1577836800&&row.updatedAt<=4102444800&&
         (row.controlOperationId===null||(typeof row.controlOperationId==='string'&&/^[a-f0-9]{32}$/.test(row.controlOperationId)))&&

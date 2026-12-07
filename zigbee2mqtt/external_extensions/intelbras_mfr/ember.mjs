@@ -1,5 +1,5 @@
 import {CLUSTER, MAX_PAYLOAD, fail} from './common.mjs';
-import {encodeMfr7000DynamicTrial, MFR7000_DYNAMIC_SECONDS, encodeMfr7000TemporaryTrial, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, validateMfr7000Outbound} from './codec-lc0001.mjs';
+import {encodeMfr7000DynamicTrial, MFR7000_DYNAMIC_SECONDS, encodeMfr7000TemporaryTrial, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000ManagedAuthorization, encodeMfr7000AuthorizedControl, validateMfr7000Outbound} from './codec-lc0001.mjs';
 
 const DIRECT = 0;
 const PROFILE_ZDO = 0x0000;
@@ -136,9 +136,12 @@ export class EmberTransport {
         const now=Math.floor(Date.now()/1000);
         if(!record||record.start>now||record.end<=now)fail('authorization trial record unavailable or expired');
         const register=value===null;
-        const data=register ? encodeMfr7000AuthorizationTrial({ieeeAddr,...record}) :
+        const managed=record.version===2;
+        const data=register ? (managed?encodeMfr7000ManagedAuthorization({ieeeAddr,...record}):
+            encodeMfr7000AuthorizationTrial({ieeeAddr,...record})) :
             encodeMfr7000AuthorizedControl({ieeeAddr,code:record.code,value});
-        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:register?'auth_register':'auth_control'});
+        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,
+            trial:register?(managed?'auth_managed_register':'auth_register'):'auth_control'});
     }
 
     async sendMfr7000CredentialTrial({destination,transactionId,ieeeAddr,action,kind,group,slot}) {

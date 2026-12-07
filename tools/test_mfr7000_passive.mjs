@@ -1370,6 +1370,8 @@ test('managed authorization persists pending before confirmation, survives resta
     await managedRequest(f,'authorization.register',replaceConsent,'b');
     const pending=m.store.read();
     assert.equal(pending.status,'pending');
+    assert.equal(pending.end-pending.start,365*86400);
+    assert.equal(f.adapter.frames.at(-1)[4].readUInt32BE(15)-f.adapter.frames.at(-1)[4].readUInt32BE(11),365*86400);
     assert.equal((await stat(m.store.path)).mode&0o777,0o600);
     assert.equal(f.adapter.frames.at(-1)[4][4],0x30);
     f.rx('4105000730000003000001');
@@ -1385,9 +1387,13 @@ test('managed authorization persists pending before confirmation, survives resta
     assert.equal(g.adapter.frames.length,0);
     assert.ok(g.pub.some(x=>x.data.submission==='not_sent'));
     // Only advance the stored window for the renewal test; no real waiting.
-    gm.store.write({...pending,status:'confirmed',start:pending.start-60,end:pending.end-60});
-    await managedRequest(g,'authorization.renew',{},'d');
+    // An existing short managed registration remains readable and renewable.
+    gm.store.write({...pending,status:'confirmed',start:pending.start-60,end:pending.start-60+1800});
+    await assert.rejects(managedRequest(g,'authorization.renew',{expected_operation_id:'f'.repeat(32)},'9'),/failed or uncertain/);
+    assert.equal(g.adapter.frames.length,0);
+    await managedRequest(g,'authorization.renew',{expected_operation_id:pending.operationId},'d');
     assert.equal(gm.store.read().code,pending.code);
+    assert.equal(gm.store.read().end-gm.store.read().start,365*86400);
     managedAck(g);g.rx('4205000730000003000001');
     assert.equal(gm.store.read().status,'confirmed');
     gm.attempt.at-=46000;

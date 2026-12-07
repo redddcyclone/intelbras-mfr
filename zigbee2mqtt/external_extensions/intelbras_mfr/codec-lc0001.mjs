@@ -19,18 +19,25 @@ function encodeMfr7000RemoteTrial({ieeeAddr,value}) {
 // Only ephemeral, locally generated authorization trial records are passed here.
 // No production credential storage, no caller-supplied MQTT secret.
 const MFR7000_AUTH_TRIAL_SECONDS=1800;
+const MFR7000_AUTH_MANAGED_SECONDS=365*24*60*60;
 function trialCode(code) {
     if(typeof code!=='string'||!/^\d{8}$/.test(code))fail('invalid authorization trial record');
     return Buffer.from(code,'ascii');
 }
-function encodeMfr7000AuthorizationTrial({ieeeAddr,code,start,end}) {
+function encodeAuthorization({ieeeAddr,code,start,end},duration) {
     if(!normalizedIeee(ieeeAddr)||!Number.isInteger(start)||!Number.isInteger(end)||
-        start<1577836800||end>4102444800||end-start!==MFR7000_AUTH_TRIAL_SECONDS)
-        fail('invalid authorization trial validity');
+        start<1577836800||end>4102444800||end-start!==duration)
+        fail('invalid authorization validity');
     const body=Buffer.alloc(21);
     body.set([1,0,1]);body.writeUInt32BE(start,3);body.writeUInt32BE(end,7);
     body.writeUInt16BE(0xffff,11);trialCode(code).copy(body,13);
     return Buffer.concat([Buffer.from([nextSequence(127)]),frame(0x30,0,body)]);
+}
+function encodeMfr7000AuthorizationTrial(record) {
+    return encodeAuthorization(record,MFR7000_AUTH_TRIAL_SECONDS);
+}
+function encodeMfr7000ManagedAuthorization(record) {
+    return encodeAuthorization(record,MFR7000_AUTH_MANAGED_SECONDS);
 }
 function encodeMfr7000AuthorizedControl({ieeeAddr,code,value}) {
     if(!normalizedIeee(ieeeAddr)||![0,1].includes(value))fail('invalid authorized trial action');
@@ -197,8 +204,9 @@ function validateMfr7000Outbound(trial,data){
     if(!Buffer.isBuffer(data))return false;
     return (trial==='remote' ? (data.length===21 && data.subarray(1,8).equals(Buffer.from('0400113100000d','hex')) &&
                     [0,1].includes(data[8]) && data.subarray(9).equals(Buffer.from('000100000000000000000001','hex'))) :
-                    trial==='auth_register' ? (data.length===29 && data.subarray(1,11).equals(Buffer.from('04001930000015010001','hex')) &&
-                    data.readUInt32BE(15)-data.readUInt32BE(11)===MFR7000_AUTH_TRIAL_SECONDS &&
+                    (trial==='auth_register'||trial==='auth_managed_register') ? (data.length===29 && data.subarray(1,11).equals(Buffer.from('04001930000015010001','hex')) &&
+                    data.readUInt32BE(11)>=1577836800 && data.readUInt32BE(15)<=4102444800 &&
+                    data.readUInt32BE(15)-data.readUInt32BE(11)===(trial==='auth_register'?MFR7000_AUTH_TRIAL_SECONDS:MFR7000_AUTH_MANAGED_SECONDS) &&
                     data.readUInt16BE(19)===0xffff && /^\d{8}$/.test(data.subarray(21).toString('ascii'))) :
                     trial==='auth_control' ? (data.length===21 && data.subarray(1,8).equals(Buffer.from('0400113100000d','hex')) &&
                     [0,1].includes(data[8]) && data.readUInt16BE(9)===1 && data.readUInt16BE(19)===1 &&
@@ -230,4 +238,4 @@ function validateMfr7000Outbound(trial,data){
                     (trial===true && data.length===9 && data.subarray(1,8).equals(Buffer.from('04000513040001','hex')) && data[8]<=3));
 }
 
-export {decodeMfr7000,validateMfr7000Outbound,MFR7000_DYNAMIC_SECONDS, encodeMfr7000DynamicTrial, validMfr7000TemporaryProfile, encodeMfr7000TemporaryTrial, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS};
+export {decodeMfr7000,validateMfr7000Outbound,MFR7000_DYNAMIC_SECONDS, encodeMfr7000DynamicTrial, validMfr7000TemporaryProfile, encodeMfr7000TemporaryTrial, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000AuthorizedControl, MFR7000_AUTH_TRIAL_SECONDS, MFR7000_AUTH_MANAGED_SECONDS, encodeMfr7000ManagedAuthorization};

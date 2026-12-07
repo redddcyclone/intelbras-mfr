@@ -3,7 +3,7 @@
 import {randomInt} from 'node:crypto';
 import {normalizedIeee,fail} from './common.mjs';
 import {RemoteAuthorizationStore} from './persistence.mjs';
-import {MFR7000_AUTH_TRIAL_SECONDS} from './codec-lc0001.mjs';
+import {MFR7000_AUTH_MANAGED_SECONDS} from './codec-lc0001.mjs';
 
 const REPLY_WINDOW_MS=45000;
 const REPLY_NOTICE_MS=10000;
@@ -104,7 +104,7 @@ export class RemoteAuthorization {
                         fail('recovery requires matching expired or uncertain registration and owner review');
                 }else fail('unsupported authorization operation');
                 const code=operation==='authorization.renew'?old.code:String(randomInt(10000000,100000000));
-                record={version:2,model:'LC0001',ieeeAddr,code,start:now,end:now+MFR7000_AUTH_TRIAL_SECONDS,
+                record={version:2,model:'LC0001',ieeeAddr,code,start:now,end:now+MFR7000_AUTH_MANAGED_SECONDS,
                     operationId:request.operation_id,controlOperationId:null,updatedAt:now,status:'pending'};
             }else{
                 if(!['remote.lock','remote.unlock'].includes(operation)||!old||old.status!=='confirmed'||old.start>now||old.end<=now)

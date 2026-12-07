@@ -66,7 +66,7 @@ const registryPrefix=(d,fields,h)=>{
     'Não foi possível confirmar. Confira o estado antes de repetir.':'Could not confirm. Check status before retrying.',
     'Autorização não cadastrada':'Authorization not registered','Autorização expirada':'Authorization expired',
     'Autorização válida':'Authorization valid','Revisão necessária':'Review required',
-    'A autorização experimental tem validade de 30 minutos.':'Experimental authorization is valid for 30 minutes.',
+    'Novas autorizações gerenciadas solicitam validade de 365 dias.':'New managed authorizations request a validity of 365 days.',
     'A nova autorização pode substituir a autorização anterior da fechadura. Confirme que possui outra forma de acesso.':'New authorization may replace the previous lock authorization. Confirm alternate entry is available.',
     'Confirme que a autorização anterior está válida.':'Confirm the previous authorization is valid.',
     'Confirme que não existe controle em andamento na fechadura.':'Confirm no lock control is in progress.',
@@ -166,7 +166,7 @@ const registryPrefix=(d,fields,h)=>{
     _build(card){
       const d=this._data,auth=d.authorization,labels={'authorization.inspect':'Consultar autorização','authorization.register':'Registrar autorização','authorization.adopt':'Adotar autorização anterior','authorization.renew':'Renovar autorização','authorization.recover':'Recuperar autorização','authorization.resume':'Confirmar controle encerrado'};
       const status={unregistered:'Autorização não cadastrada',registered:'Autorização válida',expired:'Autorização expirada',pending:'Revisão necessária',control_pending:'Revisão necessária',review_required:'Revisão necessária'};
-      card.append(this._label('p',status[auth?.state]||'Consulte a autorização antes de continuar.'),this._label('p','A autorização experimental tem validade de 30 minutos.'));
+      card.append(this._label('p',status[auth?.state]||'Consulte a autorização antes de continuar.'),this._label('p','Novas autorizações gerenciadas solicitam validade de 365 dias.'));
       card.append(el('p',localEnglish(this._hass)?(d.automatic_renewal?'Automatic renewal enabled':'Automatic renewal disabled'):(d.automatic_renewal?'Renovação automática ativada':'Renovação automática desativada')));
       if(auth?.expires_at){const date=new Date(auth.expires_at*1000);card.append(el('p',this._t('Autorização válida até')+' '+date.toLocaleString(localEnglish(this._hass)?'en-GB':'pt-BR')));}
       const select=el('select');select.style.cssText='font:inherit;padding:8px;background:var(--card-background-color);color:var(--primary-text-color)';

@@ -663,7 +663,9 @@ class ManagedCredentialRuntime:
             if row["state"] != "registered":
                 return
             remaining = row["expires_at"] * 1000 - now
-            if not 60000 < remaining <= 300000:
+            # Match the hub's observed annual validity. Existing short
+            # experimental records can be upgraded at the next opted-in cycle.
+            if not 60000 < remaining <= 7 * 86400000:
                 return
             registration = row["registration_operation_id"]
             attempt = self.persistence.committed.get("authorization_renewal_attempt")

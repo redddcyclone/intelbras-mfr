@@ -787,6 +787,33 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(again),1)
         self.assertEqual(q.committed["authorization_renewal_attempt"]["registration_id"],registration)
 
+    async def test_annual_renewal_waits_until_seven_day_window(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000+30000]
+        rt._now=lambda:now[0]
+        rt._auto_renew=lambda:True
+        await rt._renewal_tick()
+        registration="a"*32
+        end=now[0]//1000+365*86400
+        async def report():
+            req=sent[-1][1]
+            await receive(rt.topic("remote_authorization_status"),json.dumps(
+                self.auth_message(req,now[0],"status",state="registered",expires_at=end,
+                                  registration_operation_id=registration,control_operation_id=None)))
+        await report()
+        now[0]+=30000
+        await rt._renewal_tick()
+        self.assertEqual(len(sent),1)
+        now[0]=(end-7*86400)*1000
+        await rt._renewal_tick()
+        self.assertEqual(sent[-1][1]["operation"],"authorization.inspect")
+        await report()
+        now[0]+=15000
+        await rt._renewal_tick()
+        self.assertEqual(sent[-1][1]["operation"],"authorization.renew")
+        self.assertEqual(len(sent),3)
+
     async def test_automatic_renewal_never_registers_or_interrupts_pending(self):
         p,g=await self.setup_group()
         rt,_,sent,receive=await self.managed_runtime(p)
