@@ -111,9 +111,20 @@ const registryPrefix=(d,fields,h)=>{
     _canSubmit(){if(this._managed)return managedFormOk(this._data)&&this._dirty()&&Number.isInteger(this._value)&&this._value>=0&&this._value<=3&&this._data.actions.includes('volume.set');return !!this._data&&this._dirty()&&volumeOk(this._value)&&bindingOk(this._data.binding)&&this._data.allow_transmit===true&&this._data.operations_idle===true&&this._data.busy===false&&this._data.legacy_present===false;}
     _hint(){if(!this._data)return '';if(this._managed)return this._data.actions.includes('volume.set')?'':'Ajuste indisponível no momento.';if(!this._data.allow_transmit)return 'Controle da fechadura desativado.';if(!bindingOk(this._data.binding)||!this._data.operations_idle||this._data.busy||this._data.legacy_present)return 'Ajuste indisponível no momento.';return '';}
     setConfig(c){this._managed=c.model_id==='LC0001';this._volumeEntity=c.entity;super.setConfig();}
-    connectedCallback(){super.connectedCallback();if(this._managed&&!this._poll)this._poll=setInterval(()=>{if(this._allowed&&!this._busy&&!this._dirty())this._load();},2000);}
+    connectedCallback(){super.connectedCallback();if(this._managed&&!this._poll)this._poll=setInterval(()=>this._pollSettings(),2000);}
     disconnectedCallback(){clearInterval(this._poll);this._poll=null;super.disconnectedCallback();}
     set hass(h){const before=this._hass?.states?.[this._volumeEntity]?.state;super.hass=h;const now=h.states?.[this._volumeEntity]?.state;if(before!==now&&this.isConnected&&this._allowed&&!this._busy&&(!this._dirty()||!this._data?.binding))this._load();}
+    async _pollSettings(){
+      if(!this.isConnected||!this._allowed||this._busy||this._pollReading||this._dirty())return;
+      const epoch=this._epoch,prior=this._data;this._pollReading=true;
+      try{
+        const fresh=await window.IntelbrasMFRPageUI.readTimeout(this._call(this._readService));
+        if(epoch!==this._epoch||!this.isConnected||!this._allowed||this._busy||this._dirty()||this._data!==prior)return;
+        if(!managedFormOk(fresh))throw Error('invalid response');
+        if(fresh.binding!==prior?.binding){this._accept(fresh);this._render();}
+      }catch(_){if(epoch===this._epoch&&this.isConnected&&!this._busy&&!this._dirty()&&this._data===prior){this._data=null;this._value=null;this._render();}}
+      finally{this._pollReading=false;}
+    }
     _build(card){const label=this._label('label',this._managed?'Ajustar volume (0 a 3)':'Ajustar volume (0 a 5)'),input=el('input'),output=el('output');input.type='range';input.min='0';input.max=this._managed?'3':'5';input.step='1';input.value=String(this._value??0);const update=()=>this._change(Number(input.value));input.addEventListener('input',update);input.addEventListener('change',update);input.addEventListener('click',update);this._view.input=input;this._view.output=output;label.append(input,output);card.append(label);if(this._value===null)card.append(this._label('p','Volume desconhecido. Selecione um valor.'));}
     async _submit(){if(this._managed)return this._submitManaged();if(this._busy||!this._canSubmit())return;const volume=this._value,binding=this._data.binding,previous=this._data.reported_volume;if(!this.isConnected||!this._allowed||this._busy||this._data?.binding!==binding||this._value!==volume)return;
       this._applying=true;try{await this._task(async current=>{let confirmed=false;try{const response=await window.IntelbrasMFRPageUI.readTimeout(this._call('volume_form_apply',{volume,binding}),8000);if(!current())return;if(response?.requested!==true||response.volume!==volume)throw Error('request');const end=Date.now()+12000;while(current()&&Date.now()<end){const fresh=await window.IntelbrasMFRPageUI.readTimeout(this._call('volume_form_read'));if(!current())return;if(fresh?.source==='native_volume'&&fresh.diagnostic_only===true&&fresh.reported_volume===volume){this._accept(fresh);this._notice='Volume atualizado.';confirmed=true;break;}await new Promise(r=>setTimeout(r,500));}if(!confirmed&&current())throw Error('timeout');}catch(e){if(current()){try{const fresh=await window.IntelbrasMFRPageUI.readTimeout(this._call('volume_form_read'));if(current()&&fresh?.source==='native_volume')this._data=fresh;}catch(_){}if(current()){this._value=previous;this._notice='Não foi possível confirmar o ajuste de volume. Confira a fechadura.';if(this._data?.reported_volume!==previous)this._value=this._data.reported_volume;}}}},'Não foi possível ajustar o volume.');}finally{this._applying=false;this._refresh();}}
@@ -150,7 +161,7 @@ const registryPrefix=(d,fields,h)=>{
     _dirty(){return false;}
     _canSubmit(){return !!this._data?.actions.includes(this._value);}
     _hint(){return this._data?.busy?'Operação em andamento ou aguardando revisão.':!this._data?.authorization?'Consulte a autorização antes de continuar.':'';}
-    connectedCallback(){super.connectedCallback();if(!this._poll)this._poll=setInterval(()=>{if(this._allowed&&!this._busy)this._load();},3000);}
+    connectedCallback(){super.connectedCallback();if(!this._poll)this._poll=setInterval(()=>VolumeFormCard.prototype._pollSettings.call(this),3000);}
     disconnectedCallback(){clearInterval(this._poll);this._poll=null;super.disconnectedCallback();}
     _build(card){
       const d=this._data,auth=d.authorization,labels={'authorization.inspect':'Consultar autorização','authorization.register':'Registrar autorização','authorization.adopt':'Adotar autorização anterior','authorization.renew':'Renovar autorização','authorization.recover':'Recuperar autorização','authorization.resume':'Confirmar controle encerrado'};
@@ -182,8 +193,8 @@ const registryPrefix=(d,fields,h)=>{
         const req=await window.IntelbrasMFRPageUI.readTimeout(this._call('managed_authorization_form_apply',payload),8000);
         if(!current())return;
         if(!/^[a-f0-9]{32}$/.test(req?.operation_id||''))throw Error('request');
-        this._accept(await this._call('managed_control_form_read'));
-        if(current())this._notice='Operação solicitada. Aguarde a confirmação.';
+        const fresh=await this._call('managed_control_form_read');
+        if(current()){this._accept(fresh);this._notice='Operação solicitada. Aguarde a confirmação.';}
       },'Não foi possível confirmar. Confira o estado antes de repetir.');
     }
   }
