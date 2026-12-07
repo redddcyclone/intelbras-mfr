@@ -284,3 +284,46 @@ class AuthorizationTrialStore {
     }
 }
 export {AuthorizationTrialStore, AUTH_TRIAL_FILE};
+
+const CREDENTIAL_TRIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_credential_trial.json',import.meta.url));
+function validTrialCredential(row){
+    return row&&typeof row==='object'&&Object.keys(row).sort().join(',')==='group,ieeeAddr,kind,slot'&&
+        typeof row.ieeeAddr==='string'&&normalizedIeee(row.ieeeAddr)===row.ieeeAddr&&
+        [1,2,3].includes(row.kind)&&[row.group,row.slot].every(v=>Number.isInteger(v)&&v>=1&&v<999);
+}
+class CredentialTrialStore {
+    constructor(path=CREDENTIAL_TRIAL_FILE){this.path=path;}
+    read(){
+        let fd;
+        try{
+            fd=fs.openSync(this.path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+            const st=fs.fstatSync(fd);
+            if(!st.isFile()||st.size>65536||(st.mode&0o077)!==0)throw Error();
+            const rows=JSON.parse(fs.readFileSync(fd,'utf8'));
+            if(!Array.isArray(rows)||rows.length>256||!rows.every(validTrialCredential)||
+                new Set(rows.map(r=>JSON.stringify([r.ieeeAddr,r.group,r.kind,r.slot]))).size!==rows.length)throw Error();
+            return rows;
+        }catch(e){
+            if(e?.code==='ENOENT')return [];
+            throw Error('credential trial storage unavailable; stop and review');
+        }finally{if(fd!==undefined)fs.closeSync(fd);}
+    }
+    write(rows){
+        if(rows.length>256||!rows.every(validTrialCredential))throw Error('invalid credential trial storage');
+        const temp=this.path+'.'+randomBytes(8).toString('hex')+'.tmp';
+        let fd;
+        try{
+            fd=fs.openSync(temp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(rows),'utf8');fs.fsyncSync(fd);
+            fs.closeSync(fd);fd=undefined;fs.renameSync(temp,this.path);
+            if(process.platform!=='win32'){const d=fs.openSync(dirname(this.path),'r');try{fs.fsyncSync(d);}finally{fs.closeSync(d);}}
+        }catch(_){throw Error('credential trial storage write failed');}
+        finally{if(fd!==undefined)try{fs.closeSync(fd);}catch(_){}try{fs.unlinkSync(temp);}catch(_){}}
+    }
+    update(row,add){
+        if(!validTrialCredential(row))throw Error('invalid trial credential metadata');
+        const rows=this.read().filter(r=>!(r.ieeeAddr===row.ieeeAddr&&r.group===row.group&&r.kind===row.kind&&r.slot===row.slot));
+        if(add)rows.push(row);
+        this.write(rows);
+    }
+}
+export {CredentialTrialStore,CREDENTIAL_TRIAL_FILE};

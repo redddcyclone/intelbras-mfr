@@ -317,8 +317,9 @@ const mfr7000PersistenceTrial={key:['mfr7000_persistence_trial_action'],convertS
 }};
 const mfr7000CredentialTrial={key:['mfr7000_credential_trial_action'],convertSet:async(_entity,key,value,meta)=>{
     if(key!=='mfr7000_credential_trial_action'||typeof value!=='object'||value===null||Array.isArray(value)||
-        !['START','CLOSE','DELETE'].includes(value.action)||
-        Object.keys(value).sort().join(',')!==(value.action==='DELETE'?'action,group,kind,slot':'action,group,kind'))
+        !['START','CLOSE','DELETE','ADOPT_TEST','RESET_SESSION'].includes(value.action)||
+        Object.keys(value).sort().join(',')!==({DELETE:'action,group,kind,slot',ADOPT_TEST:'action,confirm,group,kind,slot',
+            RESET_SESSION:'action,confirm,group,kind'}[value.action]||'action,group,kind'))
         throw Error('MFR: invalid credential trial request');
     if(meta?.options?.mfr7000_credential_trial!==true)throw Error('MFR: credential trial disabled');
     const result=await getBridge().mfr7000CredentialTrial({...assertTarget(meta),...value});

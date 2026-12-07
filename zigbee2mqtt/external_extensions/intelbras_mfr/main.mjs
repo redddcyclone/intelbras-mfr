@@ -4,7 +4,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {MFR_MODELS, deviceModelId, normalizedIeee, isMfrDevice, CLUSTER, MAX_PAYLOAD, fail, userId, hexByte, TEMPORARY_TX_LIMIT} from './common.mjs';
 import {codec, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock, MFR7000_AUTH_TRIAL_SECONDS} from './codec.mjs';
 import {resolveTransport} from './transport.mjs';
-import {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh, AuthorizationTrialStore} from './persistence.mjs';
+import {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh, AuthorizationTrialStore, CredentialTrialStore} from './persistence.mjs';
 const AUTO_ZCL_DEFAULT_RESPONSE = true;
 // Bound the number of outstanding default responses.
 const MAX_INFLIGHT_DEFAULT_RESPONSES = 1;
@@ -110,6 +110,7 @@ export default class IntelbrasMFRAPS {
         this.mfr7000CredentialSession=null;
         this.mfr7000CredentialAttempt=null;
         this.mfr7000TrialCredentials=new Map();
+        this.mfr7000CredentialStore=new CredentialTrialStore();
         this.warnedAmbiguous = false;
     }
 
@@ -905,13 +906,44 @@ export default class IntelbrasMFRAPS {
         this.logger.info?.('[MFR7000-CREDENTIAL] '+JSON.stringify(payload));
         this.mqtt?.publish?.('intelbras_mfr/mfr7000_credential_trial',JSON.stringify(payload),{clientOptions:{retain:false}});
     }
-    async mfr7000CredentialTrial({ieeeAddr,networkAddress,action,kind,group,slot}={}) {
+    async mfr7000CredentialTrial({ieeeAddr,networkAddress,action,kind,group,slot,confirm}={}) {
         this.mfr7000CredentialTarget(ieeeAddr,networkAddress);
-        if(!['START','CLOSE','DELETE'].includes(action)||![1,2,3].includes(kind)||
+        const adoption=action==='ADOPT_TEST',reset=action==='RESET_SESSION',hasSlot=action==='DELETE'||adoption;
+        if(!['START','CLOSE','DELETE','ADOPT_TEST','RESET_SESSION'].includes(action)||![1,2,3].includes(kind)||
             !Number.isInteger(group)||group<1||group>=999||
-            (action==='DELETE'?(!Number.isInteger(slot)||slot<1||slot>=999):slot!==undefined))
+            (hasSlot?(!Number.isInteger(slot)||slot<1||slot>=999):slot!==undefined)||
+            (adoption?confirm!=='OWNER_VERIFIED_TEST_CREDENTIAL':reset?confirm!=='OWNER_VERIFIED_IDLE':confirm!==undefined))
             fail('invalid credential trial request');
         const key=JSON.stringify([group,kind,slot]);
+        const row={ieeeAddr,group,kind,slot};
+        const prior=this.mfr7000CredentialAttempt;
+        if(this.mfr7000VolumeInFlight)fail('another trial is in flight');
+        // A terminal lock event is sufficient evidence to release a local session.
+        // The former mandatory CLOSE is now an idempotent local acknowledgement.
+        if(action==='CLOSE'&&!this.mfr7000CredentialSession&&prior?.terminalObserved&&
+            prior.ieeeAddr===ieeeAddr&&prior.networkAddress===networkAddress&&prior.kind===kind&&prior.group===group){
+            this.mfr7000CredentialReport(prior,'already_terminal_no_tx');
+            return {transportAccepted:true,applicationConfirmed:false};
+        }
+        if(reset){
+            const session=this.mfr7000CredentialSession;
+            if(!session||session.ieeeAddr!==ieeeAddr||session.networkAddress!==networkAddress||
+                session.group!==group||session.kind!==kind||!prior||Date.now()-prior.at<45000)
+                fail('reset requires matching stalled session and 45 seconds elapsed');
+            this.mfr7000CredentialSession=null;
+            this.mfr7000CredentialReport(prior,'owner_reviewed_session_reset_no_tx');
+            return {transportAccepted:true,applicationConfirmed:false};
+        }
+        const rows=this.mfr7000CredentialStore.read();
+        this.mfr7000TrialCredentials=new Map(rows.filter(r=>r.ieeeAddr===ieeeAddr).map(r=>[JSON.stringify([r.group,r.kind,r.slot]),true]));
+        if(adoption){
+            if(this.mfr7000CredentialSession||this.mfr7000TrialBusy())fail('wait for idle trial before adopting test credential');
+            // Explicit owner review of a known disposable test credential. No radio TX.
+            this.mfr7000CredentialStore.update(row,true);
+            this.mfr7000TrialCredentials.set(key,true);
+            this.mfr7000CredentialReport({ieeeAddr,kind,group,action,transactionId:null},'owner_adopted_test_credential',{slot_ref:slot});
+            return {transportAccepted:true,applicationConfirmed:false};
+        }
         const check=()=>{
             const session=this.mfr7000CredentialSession;
             if(action==='CLOSE'){
@@ -925,7 +957,7 @@ export default class IntelbrasMFRAPS {
                     fail('MFR 7000 trial: wait 45 seconds between individual probes');
                 }
                 if(action==='DELETE'&&!this.mfr7000TrialCredentials.has(key))
-                    fail('delete restricted to a credential enrolled in this test session');
+                    fail('delete restricted to an observed or explicitly owner-adopted test credential');
             }
         };
         if(this.mfr7000VolumeInFlight)fail('another trial is in flight');
@@ -940,7 +972,8 @@ export default class IntelbrasMFRAPS {
                 if(action==='CLOSE'&&(!existing||existing.group!==group||existing.kind!==kind||
                     existing.ieeeAddr!==ieeeAddr||existing.networkAddress!==networkAddress||existing.closeSent))
                     fail('enrollment changed while queued');
-                if(action==='DELETE'&&!this.mfr7000TrialCredentials.has(key))fail('test credential no longer available');
+                if(action==='DELETE'&&!this.mfr7000CredentialStore.read().some(r=>r.ieeeAddr===ieeeAddr&&r.group===group&&r.kind===kind&&r.slot===slot))
+                    fail('test credential no longer available');
                 const job={ieeeAddr,networkAddress,action,kind,group,slot,at:Date.now(),transactionId:this.transport.nextTransactionId()};
                 this.mfr7000CredentialAttempt=job;
                 if(action==='START')this.mfr7000CredentialSession={ieeeAddr,networkAddress,group,kind,slot:null,terminal:false,closeSent:false,at:job.at};
@@ -967,17 +1000,31 @@ export default class IntelbrasMFRAPS {
                     session.slot=ev.slot_ref;
                 if(ev.stage===0xff&&!session.terminal&&session.slot===ev.slot_ref&&ev.detail===0&&!session.closeSent){
                     const key=JSON.stringify([session.group,session.kind,session.slot]);
-                    this.mfr7000TrialCredentials.set(key,true);
-                    this.mfr7000CredentialReport(job,'test_credential_observed',{slot_ref:session.slot});
-                    session.terminal=true;
+                    try{
+                        this.mfr7000CredentialStore.update({ieeeAddr:session.ieeeAddr,group:session.group,kind:session.kind,slot:session.slot},true);
+                        this.mfr7000TrialCredentials.set(key,true);
+                        this.mfr7000CredentialReport(job,'test_credential_observed',{slot_ref:session.slot});
+                    }catch(_){
+                        this.mfr7000CredentialReport(job,'test_credential_storage_error',{slot_ref:session.slot,detail:'owner cleanup required'});
+                    }
                 }
-                if(ev.stage===0xfd)session.terminal=true;
-                if(ev.stage===0xfe&&session.closeSent&&ev.slot_ref===999&&ev.progress===0&&ev.detail===1)
+                if(ev.stage===0xfd||(ev.stage===0xff&&ev.detail===0&&session.slot===ev.slot_ref)||
+                    (ev.stage===0xfe&&session.closeSent&&ev.slot_ref===999&&ev.progress===0&&ev.detail===1)){
+                    job.terminalObserved=true;
                     this.mfr7000CredentialSession=null;
+                    this.mfr7000CredentialReport(job,'enrollment_terminal',{stage:ev.stage});
+                }
             }
             if(ev.event==='deletion_observation'&&job.action==='DELETE'&&ev.slot_ref===job.slot) {
                 this.mfr7000CredentialReport(job,'deletion_observed',{slot_ref:ev.slot_ref,status:ev.status});
-                if(ev.status===255)this.mfr7000TrialCredentials.delete(JSON.stringify([job.group,job.kind,job.slot]));
+                if(ev.status===255){
+                    try{
+                        this.mfr7000CredentialStore.update({ieeeAddr:job.ieeeAddr,group:job.group,kind:job.kind,slot:job.slot},false);
+                        this.mfr7000TrialCredentials.delete(JSON.stringify([job.group,job.kind,job.slot]));
+                    }catch(_){
+                        this.mfr7000CredentialReport(job,'test_credential_storage_error',{slot_ref:job.slot,detail:'deletion observed; owner review required before retry'});
+                    }
+                }
             }
         }
     }
