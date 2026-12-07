@@ -136,3 +136,40 @@ def adapt_dashboard(template, model_id):
     if not set(cap["ready_views"]) <= seen:
         raise ValueError("Missing dashboard view")
     return "".join(out)
+
+
+def managed_people_projection(data):
+    """Adapt verified local groups and confirmed permanent records for existing cards."""
+    if data.get("model_id") != "LC0001":
+        raise ValueError("Managed inventory required")
+    registry = data["registry"]
+    generation = registry["generation"]
+    users = []
+    by_profile = {}
+    for group in registry["groups"]:
+        if group["generation"] != generation or group["state"] != "local":
+            continue
+        row = {"id": group["group_id"], "profile_id": group["profile_id"],
+               "generation": generation, "name": group["label"], "status": "confirmed",
+               "local_group": True,
+               "ha_account_id": (group.get("ha_account_link") or {}).get("account_id", ""),
+               "credentials": []}
+        users.append(row)
+        by_profile[group["profile_id"]] = row
+    for cred in registry["credentials"]:
+        if (cred["generation"] != generation or cred["state"] != "confirmed"
+                or cred["kind"] not in ("bio", "pin", "rfid")):
+            continue
+        row = by_profile.get(cred["profile_id"])
+        if row is None:
+            raise ValueError("Invalid managed credential owner")
+        row["credentials"].append({"id": cred["slot"], "kind": cred["kind"],
+            "record_id": cred["record_id"], "generation": generation,
+            "label": cred["label"], "status": "confirmed"})
+    for row in users:
+        row["credentials"].sort(key=lambda c: (c["kind"], c["id"]))
+    users.sort(key=lambda u: u["id"])
+    return {"available": True, "state": "native", "transmitted": False,
+            "values": {"model_id": "LC0001", "generation": generation,
+                       "registry_storage": {"status": "verified"},
+                       "display_truncated": False, "users": users}}
