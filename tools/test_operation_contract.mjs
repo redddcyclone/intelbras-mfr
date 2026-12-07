@@ -46,3 +46,10 @@ test('capability evidence and HA admission are independent; unknown limits are n
     assert.throws(()=>lc.volume_levels.push(4),TypeError);
     assert.throws(()=>{lc.credential_limits.rfid=100;},TypeError);
 });
+
+test('automatic renewal may bind the exact existing registration',()=>{
+    const parameters={expected_operation_id:'a'.repeat(32)};
+    const r={...base,operation:'authorization.renew',parameters};
+    assert.deepEqual(parseOperationRequest(JSON.stringify(r),now).parameters,parameters);
+    assert.throws(()=>parseOperationRequest(JSON.stringify({...r,parameters:{expected_operation_id:'wrong'}}),now));
+});

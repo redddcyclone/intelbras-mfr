@@ -110,6 +110,9 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
     elif model_capabilities(model_id)["remote_authorization"] == "registered_code":
         if operation in ("authorization.inspect", "authorization.renew", "remote.lock", "remote.unlock") and not parameters:
             pass
+        elif (operation == "authorization.renew" and set(parameters) == {"expected_operation_id"}
+              and isinstance(parameters["expected_operation_id"], str) and _ID.fullmatch(parameters["expected_operation_id"])):
+            pass
         elif operation == "authorization.register" and parameters == {"confirm": "OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION"}:
             pass
         elif operation == "authorization.adopt" and parameters == {"confirm": "OWNER_VERIFIED_LEGACY_AUTHORIZATION"}:

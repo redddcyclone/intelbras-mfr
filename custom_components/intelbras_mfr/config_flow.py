@@ -163,6 +163,8 @@ class IntelbrasMFROptionsFlow(config_entries.OptionsFlow):
                     raise ValueError("invalid operator")
                 selected[OPTION] = sorted(set(chosen))
                 prior = _validate(current)
+                if current.get("model_id") == "LC0001":
+                    selected["automatic_authorization_renewal"] = user_input.get("automatic_authorization_renewal") is True
             except (ValueError, AttributeError, TypeError):
                 return show({"base": "invalid_input"})
             runtime = self.hass.data.get(DOMAIN, {})
@@ -203,6 +205,9 @@ class IntelbrasMFROptionsFlow(config_entries.OptionsFlow):
             vol.Optional("ieee_addr", default=current.get("ieee_addr", "")): str,
             vol.Required("allow_transmit", default=current.get("allow_transmit", False)): bool,
             vol.Optional(OPTION, default=selected): SelectSelector(SelectSelectorConfig(options=choices, multiple=True, mode=SelectSelectorMode.DROPDOWN))}
+        if current.get("model_id") == "LC0001":
+            fields[vol.Optional("automatic_authorization_renewal",
+                default=current.get("automatic_authorization_renewal") is True)] = bool
         if cleanup:
             fields[vol.Optional(CLEANUP, default=False)] = bool
         return vol.Schema(fields)

@@ -167,6 +167,7 @@ const registryPrefix=(d,fields,h)=>{
       const d=this._data,auth=d.authorization,labels={'authorization.inspect':'Consultar autorização','authorization.register':'Registrar autorização','authorization.adopt':'Adotar autorização anterior','authorization.renew':'Renovar autorização','authorization.recover':'Recuperar autorização','authorization.resume':'Confirmar controle encerrado'};
       const status={unregistered:'Autorização não cadastrada',registered:'Autorização válida',expired:'Autorização expirada',pending:'Revisão necessária',control_pending:'Revisão necessária',review_required:'Revisão necessária'};
       card.append(this._label('p',status[auth?.state]||'Consulte a autorização antes de continuar.'),this._label('p','A autorização experimental tem validade de 30 minutos.'));
+      card.append(el('p',localEnglish(this._hass)?(d.automatic_renewal?'Automatic renewal enabled':'Automatic renewal disabled'):(d.automatic_renewal?'Renovação automática ativada':'Renovação automática desativada')));
       if(auth?.expires_at){const date=new Date(auth.expires_at*1000);card.append(el('p',this._t('Autorização válida até')+' '+date.toLocaleString(localEnglish(this._hass)?'en-GB':'pt-BR')));}
       const select=el('select');select.style.cssText='font:inherit;padding:8px;background:var(--card-background-color);color:var(--primary-text-color)';
       for(const op of d.actions.filter(op=>op.startsWith('authorization.'))){const opt=el('option',this._t(labels[op]));opt.value=op;select.append(opt);}

@@ -78,6 +78,8 @@ export function parseOperationRequest(value,now=Date.now()){
     }else if(modelCapabilities(r.target.model_id).remote_authorization==='registered_code'){
         const p=r.parameters;
         if(['authorization.inspect','authorization.renew','remote.lock','remote.unlock'].includes(r.operation)&&keys(p,''))parameters={};
+        else if(r.operation==='authorization.renew'&&keys(p,'expected_operation_id')&&
+            typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id))parameters={...p};
         else if(r.operation==='authorization.register'&&keys(p,'confirm')&&p.confirm==='OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION')parameters={confirm:p.confirm};
         else if(r.operation==='authorization.adopt'&&keys(p,'confirm')&&p.confirm==='OWNER_VERIFIED_LEGACY_AUTHORIZATION')parameters={confirm:p.confirm};
         else if(r.operation==='authorization.resume'&&keys(p,'confirm,expected_operation_id')&&

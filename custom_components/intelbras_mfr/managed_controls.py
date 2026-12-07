@@ -81,6 +81,8 @@ class ManagedControls:
             valid = state == "unregistered"
         elif operation in ("authorization.renew", "remote.lock", "remote.unlock"):
             valid = state == "registered"
+            if operation == "authorization.renew" and "expected_operation_id" in request["parameters"]:
+                valid = valid and row["registration_operation_id"] == request["parameters"]["expected_operation_id"]
         elif operation == "authorization.resume":
             valid = (state == "control_pending" and row["expires_at"] * 1000 > now
                      and request["parameters"]["expected_operation_id"] == row["control_operation_id"])

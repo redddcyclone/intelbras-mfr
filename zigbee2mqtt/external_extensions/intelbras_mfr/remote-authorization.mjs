@@ -95,7 +95,8 @@ export class RemoteAuthorization {
                     // Legacy pending or confirmed data is not silently adopted.
                     // This command has explicit owner consent to replace it.
                 }else if(operation==='authorization.renew'){
-                    if(!old||old.status!=='confirmed'||old.start>=now||old.end<=now)
+                    if(!old||old.status!=='confirmed'||old.start>=now||old.end<=now||
+                        (request.parameters.expected_operation_id!==undefined&&old.operationId!==request.parameters.expected_operation_id))
                         fail('renewal requires an unexpired confirmed registration and later start time');
                 }else if(operation==='authorization.recover'){
                     if(!old||old.operationId!==request.parameters.expected_operation_id||

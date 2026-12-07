@@ -747,6 +747,67 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await rt.control_request("admin","remote.unlock",{})
 
+    async def test_automatic_authorization_renewal_durable_single_attempt(self):
+        p,g = await self.setup_group()
+        rt,_,sent,receive = await self.managed_runtime(p)
+        now=[1796640000000]
+        rt._now=lambda:now[0]
+        rt._auto_renew=lambda:True
+        await rt._renewal_tick()
+        self.assertEqual(sent,[])
+        now[0]+=30000
+        await rt._renewal_tick()
+        req=sent[-1][1]
+        self.assertEqual(req["operation"],"authorization.inspect")
+        registration="a"*32
+        end=now[0]//1000+240
+        status=self.auth_message(req,now[0],"status",state="registered",expires_at=end,
+                                 registration_operation_id=registration,control_operation_id=None)
+        await receive(rt.topic("remote_authorization_status"),json.dumps(status))
+        now[0]+=30000
+        await rt._renewal_tick()
+        req=sent[-1][1]
+        self.assertEqual(req["operation"],"authorization.renew")
+        self.assertEqual(req["parameters"],{"expected_operation_id":registration})
+        self.assertEqual(p.committed["authorization_renewal_attempt"]["operation_id"],req["operation_id"])
+        await rt.close()
+        q=self.persistence();await q.load()
+        restarted,_,again,receive=await self.managed_runtime(q)
+        restarted._now=lambda:now[0]
+        restarted._auto_renew=lambda:True
+        now[0]+=60000
+        await restarted._renewal_tick()
+        req=again[-1][1]
+        self.assertEqual(req["operation"],"authorization.inspect")
+        await receive(restarted.topic("remote_authorization_status"),json.dumps(
+            self.auth_message(req,now[0],"status",state="registered",expires_at=end,
+                              registration_operation_id=registration,control_operation_id=None)))
+        now[0]+=30000
+        await restarted._renewal_tick()
+        self.assertEqual(len(again),1)
+        self.assertEqual(q.committed["authorization_renewal_attempt"]["registration_id"],registration)
+
+    async def test_automatic_renewal_never_registers_or_interrupts_pending(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000+30000]
+        rt._now=lambda:now[0]
+        await rt._renewal_tick()
+        self.assertEqual(sent,[])
+        rt._auto_renew=lambda:True
+        await rt._renewal_tick()
+        req=sent[-1][1]
+        await receive(rt.topic("remote_authorization_status"),json.dumps(
+            self.auth_message(req,now[0],"status",state="unregistered",expires_at=None,
+                              registration_operation_id=None,control_operation_id=None)))
+        now[0]+=30000
+        await rt._renewal_tick()
+        self.assertEqual(len(sent),1)
+        await rt.reserve_and_send("admin","reserve_enroll",g["profile_id"],"pin","PIN",owner_confirmed=True)
+        now[0]+=180000
+        await rt._renewal_tick()
+        self.assertEqual(len(sent),2)
+
     async def test_managed_control_route_restart_and_volume_clock(self):
         p,g=await self.setup_group()
         rt,_,sent,receive=await self.managed_runtime(p)

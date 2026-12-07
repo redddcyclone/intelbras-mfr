@@ -41,6 +41,7 @@
           "base_topic": "Prefixo MQTT do Zigbee2MQTT",
           "ieee_addr": "Endereço IEEE vinculado",
           "allow_transmit": "Habilitar controle da fechadura",
+          "automatic_authorization_renewal": "Renovar automaticamente a autorização remota",
           "operator_user_ids": "Usuários autorizados a usar a fechadura",
           "disable_redundant_entities": "Desativar entidades duplicadas da fechadura"
         },
@@ -48,6 +49,7 @@
           "base_topic": "Normalmente zigbee2mqtt, sem barra ao final.",
           "ieee_addr": "Identidade física vinculada; não altere para outra fechadura.",
           "allow_transmit": "Permite trancar, destrancar e gerenciar acessos pelo Home Assistant. Deixe desativado para apenas acompanhar a fechadura.",
+          "automatic_authorization_renewal": "Somente MFR 7000. Renova uma autorização válida existente quando o controle está habilitado. Não registra uma nova autorização nem repete tentativas incertas.",
           "operator_user_ids": "Usuários comuns selecionados podem trancar, destrancar e gerenciar todas as senhas temporárias. Pessoas, credenciais permanentes e ajustes continuam exclusivos de administradores.",
           "disable_redundant_entities": "Desativa somente as entidades antigas que possuem substituição nesta integração. O histórico é preservado. Confira antes se suas automações e painéis usam essas entidades antigas. Você pode reativá-las na lista de entidades do Home Assistant."
         }

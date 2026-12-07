@@ -30,7 +30,7 @@ class GroupRegistryState:
             data = {"schema": 2, "model_id": MODEL, "ieee_addr": ieee_addr,
                     "registry": GroupRegistry(ieee_addr).data, "operations": []}
         fields = {"schema", "model_id", "ieee_addr", "registry", "operations"}
-        _require(type(data) is dict and fields <= set(data) <= fields | {"reset_preparation", "inactive_review"}
+        _require(type(data) is dict and fields <= set(data) <= fields | {"reset_preparation", "inactive_review", "authorization_renewal_attempt"}
             and type(data["schema"]) is int and data["schema"] == 2
             and data["model_id"] == MODEL and data["ieee_addr"] == ieee_addr
             and type(data["operations"]) is list, "incompatible registry binding")
@@ -45,6 +45,13 @@ class GroupRegistryState:
                      and prep["generation"] == self.registry.data["generation"]
                      and _epoch(prep["prepared_at"]), "invalid reset preparation")
         self._inactive_review = deepcopy(data.get("inactive_review"))
+        self._renewal_attempt = deepcopy(data.get("authorization_renewal_attempt"))
+        if "authorization_renewal_attempt" in data:
+            r = self._renewal_attempt
+            _require(type(r) is dict and set(r) == {"registration_id", "operation_id", "at"}
+                     and _uuid(r["registration_id"]) and _uuid(r["operation_id"])
+                     and r["registration_id"] != r["operation_id"] and _epoch(r["at"]),
+                     "invalid authorization renewal attempt")
         self._validate()
         if "inactive_review" in data:
             pending = self._inactive_review
@@ -61,7 +68,19 @@ class GroupRegistryState:
             data["reset_preparation"] = deepcopy(self._reset_preparation)
         if self._inactive_review is not None:
             data["inactive_review"] = deepcopy(self._inactive_review)
+        if self._renewal_attempt is not None:
+            data["authorization_renewal_attempt"] = deepcopy(self._renewal_attempt)
         return data
+
+    def reserve_authorization_renewal(self, registration_id, operation_id, *, at):
+        self._idle()
+        _require(_uuid(registration_id) and _uuid(operation_id)
+                 and registration_id != operation_id and _epoch(at)
+                 and (self._renewal_attempt is None or
+                      self._renewal_attempt["registration_id"] != registration_id),
+                 "automatic renewal already attempted")
+        self._renewal_attempt = dict(registration_id=registration_id, operation_id=operation_id, at=at)
+        return deepcopy(self._renewal_attempt)
 
     @property
     def pending(self):

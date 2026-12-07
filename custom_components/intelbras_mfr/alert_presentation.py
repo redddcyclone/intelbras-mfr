@@ -14,7 +14,7 @@ RESOURCES = (
     (KEY, URL, 'alert-preferences-card.js', '0.1.0-model-ui-3'),
     ('intelbras_mfr_pin_crypto_registered', '/intelbras-mfr-pin-browser-crypto.js', 'pin-browser-crypto.js', '1.4.4-1'),
     (CARDS_KEY, CARDS_URL, 'temporary-card-app.js', '0.1.0-model-ui-6'),
-    ('intelbras_mfr_local_forms_registered', '/intelbras-mfr-local-forms.js', 'local-forms.js', '0.1.0-model-ui-9'),
+    ('intelbras_mfr_local_forms_registered', '/intelbras-mfr-local-forms.js', 'local-forms.js', '0.1.0-model-ui-10'),
 )
 
 

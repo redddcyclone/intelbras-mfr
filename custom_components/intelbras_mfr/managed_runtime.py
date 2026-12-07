@@ -48,7 +48,7 @@ class ManagedCredentialRuntime:
     retry, no user-provided evidence or arbitrary v1 command service.
     """
     def __init__(self, hass, persistence, router, *, subscribe, publish,
-                 allow_transmit, now_ms=None, native_authorize=None):
+                 allow_transmit, now_ms=None, native_authorize=None, auto_renew=None):
         if (persistence.model_id != "LC0001" or router.model_id != "LC0001"
                 or router.bound_ieee != persistence.ieee_addr or persistence.fault
                 or persistence.committed is None):
@@ -67,6 +67,9 @@ class ManagedCredentialRuntime:
         self._enrollment = None
         self._pin_job = None
         self.controls = ManagedControls()
+        self._auto_renew = auto_renew
+        self._renewal_task = None
+        self._inspect_after = self._now() + 30000
         import secrets
         self._control_form_secret = secrets.token_bytes(32)
         self.native = ManagedTelemetry(router, lambda: self._now())
@@ -145,6 +148,8 @@ class ManagedCredentialRuntime:
             ):
                 self._unsubs.append(await self._subscribe(channel, handler, qos=1))
             self._started = True
+            if self._auto_renew is not None:
+                self._renewal_task = asyncio.create_task(self._renewal_loop())
         except BaseException:
             await self.close()
             raise
@@ -152,6 +157,10 @@ class ManagedCredentialRuntime:
     async def close(self):
         self._closed = True
         self._started = False
+        task, self._renewal_task = self._renewal_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if self._identity_listeners is not None:
             self._identity_listeners.discard(self._identity_changed)
         for unsubscribe in self._unsubs:
@@ -618,6 +627,63 @@ class ManagedCredentialRuntime:
         if op and (op["state"] not in _LOCAL_ACTION or op.get("mailbox_reconciled") is not True):
             raise ValueError("Previous administrative operation requires reconciliation")
 
+    async def _renewal_loop(self):
+        # Delay startup; never transmit merely from discovery or setup.
+        while not self._closed:
+            await asyncio.sleep(15)
+            try:
+                await self._renewal_tick()
+            except Exception:
+                # A failed publish is not a reason to retry a renewal.
+                _LOGGER.warning("MFR: automatic authorization maintenance deferred")
+
+    async def _renewal_tick(self):
+        if self._auto_renew is None or self._auto_renew() is not True:
+            return
+        async with self._lock:
+            now = self._now()
+            if now < self._inspect_after or self._native_pending is not None or self._pin_job is not None:
+                return
+            try:
+                ticket = self._ticket(transmit=True)
+                self._require_idle_mailbox()
+            except ValueError:
+                return
+            if any(r[0]["expires_at"] > now for r in self._local_requests.values()):
+                return
+            row = self.controls.current_status(ticket, now)
+            if row is None:
+                # Read-only inspection of Z2M storage. Rate-limit even on failure.
+                self._inspect_after = now + 30000
+                request = build_request(model_id="LC0001", ieee_addr=ticket["ieee"],
+                    operation="authorization.inspect", parameters={}, now_ms=now)
+                self.controls.start(request, ticket, now)
+                await self._send(request, ticket)
+                return
+            if row["state"] != "registered":
+                return
+            remaining = row["expires_at"] * 1000 - now
+            if not 60000 < remaining <= 300000:
+                return
+            registration = row["registration_operation_id"]
+            attempt = self.persistence.committed.get("authorization_renewal_attempt")
+            if attempt and attempt["registration_id"] == registration:
+                return
+            request = build_request(model_id="LC0001", ieee_addr=ticket["ieee"],
+                operation="authorization.renew", parameters={"expected_operation_id":registration},
+                now_ms=now)
+            self.controls.require_operation(request, ticket, now)
+            # Commit the attempt before any publish, even across HA restart.
+            await self.persistence.mutate_group("reserve_authorization_renewal", registration,
+                                               request["operation_id"], at=now//1000)
+            current = self._now()
+            if (self._auto_renew() is not True or self._ticket(transmit=True) != ticket
+                    or request["expires_at"] <= current or self._native_pending is not None
+                    or self._pin_job is not None):
+                return
+            self.controls.start(request, ticket, current)
+            await self._send(request, ticket)
+
     async def control_request(self, user_id, operation, parameters, *, expected_ticket=None):
         """Administrative service boundary remains administrator-only."""
         return await self._control_request(operation, parameters, lambda: self._admin(user_id),
@@ -738,6 +804,7 @@ class ManagedCredentialRuntime:
             and level == job["request"]["parameters"]["level"])
         body = {"model_id":"LC0001","reported_volume":level,"volume_at":self.native.volume_at,
                 "volume_confirmed":volume_confirmed,"authorization":auth,"operation":operation,
+                "automatic_renewal": self._auto_renew is not None and self._auto_renew() is True,
                 "actions":actions,"busy":state["busy"],"transmitted":False}
         binding = hmac.new(self._control_form_secret,
             json.dumps([user_id,ticket,self.persistence.committed["registry"]["generation"],body],
@@ -1419,7 +1486,8 @@ async def async_setup_managed_entry(hass, entry, cfg):
             native_authorize=authorize_native,
             subscribe=lambda *a, **kw: mqtt.async_subscribe(hass, *a, **kw),
             publish=lambda *a, **kw: mqtt.async_publish(hass, *a, **kw),
-            allow_transmit=lambda: hass.data.get(DOMAIN) is ctx and cfg.get("allow_transmit") is True)
+            allow_transmit=lambda: hass.data.get(DOMAIN) is ctx and cfg.get("allow_transmit") is True,
+            auto_renew=lambda: cfg.get("automatic_authorization_renewal") is True)
         ctx = runtime.native.data
         ctx.update(entry_id=entry.entry_id, persistence=persistence, managed_runtime=runtime,
                    operator_user_ids=operator_ids(cfg.get("operator_user_ids")))

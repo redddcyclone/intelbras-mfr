@@ -280,7 +280,7 @@ class RegistryPersistence:
                    "review_temporal_inactive", "review_pending_temporal_inactive",
                    "reserve_group_delete", "review_factory_reset", "confirm_reset_reconciliation",
                    "confirm_mailbox_reconciliation", "reserve_enrollment_cancel", "prepare_factory_reset",
-                   "prepare_inactive_review", "complete_inactive_review"}
+                   "prepare_inactive_review", "complete_inactive_review", "reserve_authorization_renewal"}
         async with self._lock:
             if self.model_id != 'LC0001' or self.committed is None or self.fault or method not in allowed:
                 raise RegistryStorageError('Group registry unavailable')

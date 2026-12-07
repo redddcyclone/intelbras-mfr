@@ -41,6 +41,7 @@
           "base_topic": "Zigbee2MQTT MQTT base topic",
           "ieee_addr": "Bound IEEE address",
           "allow_transmit": "Enable lock control",
+          "automatic_authorization_renewal": "Automatically renew remote authorization",
           "operator_user_ids": "Authorized household users",
           "disable_redundant_entities": "Disable duplicate lock entities"
         },
@@ -48,6 +49,7 @@
           "base_topic": "Normally zigbee2mqtt.",
           "ieee_addr": "Bound physical identity; do not change to another lock.",
           "allow_transmit": "Allows locking, unlocking and managing access from Home Assistant. Leave disabled to monitor the lock only.",
+          "automatic_authorization_renewal": "MFR 7000 only. Renews an existing valid authorization when lock control is enabled. Never registers a new authorization or retries uncertain attempts.",
           "operator_user_ids": "Selected non-administrators can lock/unlock and manage all temporary passwords. Permanent access and settings remain administrator-only.",
           "disable_redundant_entities": "Disables only older entities with replacements in this integration. History is preserved. First check whether your automations and dashboards use the old entities. You can enable them again in the Home Assistant entity list."
         }
