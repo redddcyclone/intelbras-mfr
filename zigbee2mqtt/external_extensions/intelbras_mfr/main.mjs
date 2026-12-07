@@ -454,6 +454,9 @@ export default class IntelbrasMFRAPS {
     }
 
     activeOperations(){
+        // Resolve the live device before selecting a service, including the
+        // first poll after startup and changes in the coordinator inventory.
+        if(!this.targetIeee)return null;
         return this.operationServices.get(modelProfile(this.selectedLockModelId)?.operations)??null;
     }
 
