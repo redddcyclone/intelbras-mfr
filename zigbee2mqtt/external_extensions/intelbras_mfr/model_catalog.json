@@ -145,7 +145,13 @@
           "authorization.recover",
           "authorization.resume",
           "remote.lock",
-          "remote.unlock"
+          "remote.unlock",
+          "credential.enroll",
+          "credential.delete",
+          "group.delete",
+          "credential.result",
+          "credential.ack",
+          "credential.review"
         ],
         "documented_capacity": {
           "source": "https://backend.intelbras.com/sites/default/files/2025-01/Manual_instalacao_MFR7000_02-24_site.pdf",

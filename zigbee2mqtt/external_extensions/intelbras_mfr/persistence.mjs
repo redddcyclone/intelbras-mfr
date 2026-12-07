@@ -305,6 +305,22 @@ class RemoteAuthorizationStore extends PrivateAuthorizationRecordStore {
 }
 export {AuthorizationTrialStore, AUTH_TRIAL_FILE,RemoteAuthorizationStore,REMOTE_AUTHORIZATION_FILE};
 
+const MANAGED_CREDENTIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_credential_evidence.json',import.meta.url));
+function validManagedCredential(row){
+    if(!row||Object.keys(row).sort().join(',')!=='action,generation,group_id,ieee_addr,kind,operation_id,slot,started_at,state,version'||
+        row.version!==1||typeof row.ieee_addr!=='string'||normalizedIeee(row.ieee_addr)!==row.ieee_addr||
+        !Number.isSafeInteger(row.generation)||row.generation<0||typeof row.operation_id!=='string'||!/^[a-f0-9]{32}$/.test(row.operation_id)||
+        !Number.isSafeInteger(row.started_at)||row.started_at<1577836800000||!Number.isInteger(row.group_id)||row.group_id<1||row.group_id>998||
+        !['pending','confirmed','acknowledged','reviewed_no_effect'].includes(row.state))return false;
+    if(row.action==='group_delete')return row.kind==='group'&&row.slot===999;
+    if(!['enroll','delete'].includes(row.action)||!['pin','bio','rfid'].includes(row.kind))return false;
+    if(row.action==='enroll'&&['pending','reviewed_no_effect'].includes(row.state))return row.slot===null;
+    return Number.isInteger(row.slot)&&row.slot>=1&&row.slot<=998;
+}
+export class ManagedCredentialStore extends PrivateAuthorizationRecordStore{
+    constructor(path=MANAGED_CREDENTIAL_FILE){super(path,validManagedCredential);}
+}
+
 const CREDENTIAL_TRIAL_FILE=fileURLToPath(new URL('../../intelbras_mfr_credential_trial.json',import.meta.url));
 function validTrialCredential(row){
     return row&&typeof row==='object'&&Object.keys(row).sort().join(',')==='group,ieeeAddr,kind,slot'&&

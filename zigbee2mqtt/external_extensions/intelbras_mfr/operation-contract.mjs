@@ -28,6 +28,20 @@ export function parseOperationRequest(value,now=Date.now()){
     }else if(r.operation==='clock.sync'){
         if(!keys(r.parameters,'time_zone'))fail('invalid v1 clock parameters');
         parameters={time_zone:validatedClockZone(r.parameters.time_zone)};
+    }else if(r.operation.startsWith('credential.')||r.operation==='group.delete'){
+        const p=r.parameters,validGeneration=Number.isSafeInteger(p?.generation)&&p.generation>=0;
+        const group=Number.isInteger(p?.group_id)&&p.group_id>=1&&p.group_id<=998;
+        const kind=['bio','pin','rfid'].includes(p?.kind);
+        if(validGeneration&&r.operation==='credential.enroll'&&keys(p,'generation,group_id,kind')&&group&&kind)parameters={...p};
+        else if(validGeneration&&r.operation==='credential.delete'&&keys(p,'confirm,generation,group_id,kind,slot')&&group&&kind&&
+            Number.isInteger(p.slot)&&p.slot>=1&&p.slot<=998&&p.confirm==='OWNER_APPROVED_CREDENTIAL_DELETE')parameters={...p};
+        else if(validGeneration&&r.operation==='group.delete'&&keys(p,'confirm,generation,group_id')&&group&&
+            p.confirm==='OWNER_VERIFIED_EMPTY_GROUP')parameters={...p};
+        else if(validGeneration&&['credential.result','credential.ack'].includes(r.operation)&&keys(p,'expected_operation_id,generation')&&
+            typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id))parameters={...p};
+        else if(validGeneration&&r.operation==='credential.review'&&keys(p,'confirm,expected_operation_id,generation')&&
+            typeof p.expected_operation_id==='string'&&ID.test(p.expected_operation_id)&&p.confirm==='OWNER_VERIFIED_NO_EFFECT')parameters={...p};
+        else fail('invalid managed credential operation');
     }else if(modelCapabilities(r.target.model_id).remote_authorization==='registered_code'){
         const p=r.parameters;
         if(['authorization.inspect','authorization.renew','remote.lock','remote.unlock'].includes(r.operation)&&keys(p,''))parameters={};
@@ -83,7 +97,7 @@ export class OperationGateway {
             const service=p.activeOperations();
             if(!service?.executeOperation)fail('v1 operation unavailable');
             const receipt=await service.executeOperation(request,{ieeeAddr,networkAddress});
-            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt','authorization.resume'].includes(request.operation)){
+            if(receipt?.localCompleted===true&&['authorization.inspect','authorization.adopt','authorization.resume','credential.result','credential.ack','credential.review'].includes(request.operation)){
                 row.submission='not_sent';row.finished=true;
                 this.#publish(row,'submission',row.submission,null,'local_operation_completed');
                 return receipt;

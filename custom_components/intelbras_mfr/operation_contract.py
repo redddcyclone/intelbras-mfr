@@ -33,6 +33,32 @@ def build_request(*, model_id, ieee_addr, operation, parameters, now_ms, ttl_ms=
             ZoneInfo(zone)
         except (ValueError, ZoneInfoNotFoundError):
             raise ValueError("unknown v1 time zone") from None
+    elif operation.startswith("credential.") or operation == "group.delete":
+        generation, group, kind = (parameters.get(k) for k in ("generation", "group_id", "kind"))
+        valid_gen = type(generation) is int and 0 <= generation <= 9007199254740991
+        valid_group = type(group) is int and 1 <= group <= 998
+        valid_kind = kind in ("bio", "pin", "rfid")
+        expected = parameters.get("expected_operation_id")
+        valid_id = isinstance(expected, str) and _ID.fullmatch(expected)
+        slot = parameters.get("slot")
+        if not valid_gen:
+            raise ValueError("invalid generation")
+        if operation == "credential.enroll" and set(parameters) == {"generation", "group_id", "kind"} and valid_group and valid_kind:
+            pass
+        elif (operation == "credential.delete" and set(parameters) == {"confirm", "generation", "group_id", "kind", "slot"}
+              and valid_group and valid_kind and type(slot) is int and 1 <= slot <= 998
+              and parameters["confirm"] == "OWNER_APPROVED_CREDENTIAL_DELETE"):
+            pass
+        elif (operation == "group.delete" and set(parameters) == {"confirm", "generation", "group_id"} and valid_group
+              and parameters["confirm"] == "OWNER_VERIFIED_EMPTY_GROUP"):
+            pass
+        elif operation in ("credential.result", "credential.ack") and set(parameters) == {"expected_operation_id", "generation"} and valid_id:
+            pass
+        elif (operation == "credential.review" and set(parameters) == {"confirm", "expected_operation_id", "generation"}
+              and valid_id and parameters["confirm"] == "OWNER_VERIFIED_NO_EFFECT"):
+            pass
+        else:
+            raise ValueError("invalid managed credential operation")
     elif model_capabilities(model_id)["remote_authorization"] == "registered_code":
         if operation in ("authorization.inspect", "authorization.renew", "remote.lock", "remote.unlock") and not parameters:
             pass
@@ -74,7 +100,7 @@ def matches_result(result, request):
             and all(result[k] == request[k] for k in ("operation_id", "operation", "target"))
             and result["stage"] in ("submission", "delivery")
             and result["submission"] in ("accepted", "unknown", "not_sent")
-            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume") and result["stage"] == "submission" and result["delivery"] is None))
+            and (result["submission"] != "not_sent" or (result["operation"] in ("authorization.inspect", "authorization.adopt", "authorization.resume", "credential.result", "credential.ack", "credential.review") and result["stage"] == "submission" and result["delivery"] is None))
             and result["delivery"] in (None, "confirmed", "expired", "failed")
             and (result["stage"] != "delivery" or result["delivery"] is not None)
             and result["application_confirmed"] is False and result["physical_confirmed"] is False)

@@ -6,6 +6,7 @@ import {normalizedIeee,fail,CLUSTER,hexByte} from './common.mjs';
 import {validatedClockZone} from './wire.mjs';
 import {MFR7000_AUTH_TRIAL_SECONDS} from './codec-lc0001.mjs';
 import {RemoteAuthorization} from './remote-authorization.mjs';
+import {ManagedCredentials} from './managed-credentials.mjs';
 import {AuthorizationTrialStore,CredentialTrialStore,TemporaryTrialStore,DynamicTrialStore} from './persistence.mjs';
 
 export class LC0001Operations {
@@ -24,6 +25,7 @@ export class LC0001Operations {
         this.credentialAttempt=null;
         this.trialCredentials=new Map();
         this.credentialStore=new CredentialTrialStore();
+        this.managedCredentials=new ManagedCredentials(ports,{busy:()=>this.trialBusy(),legacyStore:this.credentialStore});
         this.temporaryStore=new TemporaryTrialStore();this.temporaryAttempt=null;
         this.dynamicStore=new DynamicTrialStore();this.dynamicAttempt=null;
     }
@@ -39,6 +41,7 @@ export class LC0001Operations {
         this.authorizationAttempt=null;
         this.authorizationRecords.clear();
         this.managedAuthorization.reset();
+        this.managedCredentials.reset();
         this.credentialSession=null;this.credentialAttempt=null;this.trialCredentials.clear();this.temporaryAttempt=null;this.dynamicAttempt=null;
     }
 
@@ -54,6 +57,7 @@ export class LC0001Operations {
     beforeRx(_sourceNwk,_responseSequence){/* No ZCL default response on LC0001. */}
 
     onConfirm({sourceEndpoint,transactionId,outcome,detail}){
+        if(this.managedCredentials.onConfirm({sourceEndpoint,transactionId,outcome}))return true;
         if(this.managedAuthorization.onConfirm({sourceEndpoint,transactionId,outcome}))return true;
         const trial=this.volumeAttempt;
         if(sourceEndpoint===0 && trial?.transactionId===transactionId && this.ports.targetIeee()===trial.ieeeAddr &&
@@ -128,6 +132,7 @@ export class LC0001Operations {
     async executeOperation(request,target){
         if(request.operation==='volume.set')return this.volumeTrial({...target,volume:request.parameters.level,mode:'plaintext',request});
         if(request.operation==='clock.sync')return this.clockTrial({...target,timeZone:request.parameters.time_zone,request});
+        if(request.operation.startsWith('credential.')||request.operation==='group.delete')return this.managedCredentials.execute(request,target);
         return this.managedAuthorization.execute(request,target);
     }
 
@@ -162,7 +167,7 @@ export class LC0001Operations {
     // A single shared guard for both trial kinds. Never queue a second action.
     trialBusy() {
         const now=Date.now();
-        return this.writeInFlight || !!this.credentialSession ||
+        return this.writeInFlight || !!this.credentialSession || this.managedCredentials.busy() ||
             !!(this.clockRequest&&now>=this.clockRequest.at&&now-this.clockRequest.at<15000) ||
             [this.volumeAttempt,this.remoteAttempt,this.clockAttempt,this.authorizationAttempt,this.credentialAttempt,this.temporaryAttempt,this.dynamicAttempt,this.managedAuthorization.attempt]
             .some(job=>job && (now<job.at || now-job.at<(job.automatic?5000:45000)));
@@ -314,7 +319,7 @@ export class LC0001Operations {
             return;
         }
         // Never interrupt an active enrollment or a just-submitted operation.
-        if(this.writeInFlight||this.credentialSession||
+        if(this.writeInFlight||this.credentialSession||this.managedCredentials.busy()||
             [this.volumeAttempt,this.remoteAttempt,this.authorizationAttempt,this.clockAttempt,this.credentialAttempt,this.temporaryAttempt,this.dynamicAttempt,this.managedAuthorization.attempt]
             .some(v=>v&&(now<v.at||now-v.at<10000)))return;
         try{
@@ -468,6 +473,7 @@ export class LC0001Operations {
     }
     async credentialTrial({ieeeAddr,networkAddress,action,kind,group,slot,confirm}={}) {
         this.credentialTarget(ieeeAddr,networkAddress);
+        if(!this.managedCredentials.legacyAllowed(ieeeAddr))fail('legacy credential trial disabled by managed mailbox');
         const adoption=action==='ADOPT_TEST',reset=action==='RESET_SESSION',hasSlot=action==='DELETE'||adoption;
         if(!['START','CLOSE','DELETE','ADOPT_TEST','RESET_SESSION'].includes(action)||![1,2,3].includes(kind)||
             !Number.isInteger(group)||group<1||group>=999||
@@ -526,6 +532,7 @@ export class LC0001Operations {
         return this.ports.transactions.execute({ieeeAddr,networkAddress,deadline,scope:'lc0001',exclusive:true,
             expiredMessage:'credential trial expired while queued'},async lease=>{
                 this.credentialTarget(ieeeAddr,networkAddress);
+                if(!this.managedCredentials.legacyAllowed(ieeeAddr))fail('legacy credential trial disabled by managed mailbox');
                 const existing=this.credentialSession;
                 if(action==='CLOSE'&&(!existing||existing.group!==group||existing.kind!==kind||
                     existing.ieeeAddr!==ieeeAddr||existing.networkAddress!==networkAddress||existing.closeSent))
@@ -623,6 +630,7 @@ export class LC0001Operations {
                 if(old&&old.ieeeAddr!==ieeeAddr)fail('temporary trial store belongs to another lock');
                 let profile=null;
                 if(action==='DELETE_EMPTY_GROUP'){
+                    if(!this.managedCredentials.legacyAllowed(ieeeAddr))fail('legacy group deletion disabled by managed mailbox');
                     if(confirm!=='OWNER_VERIFIED_EMPTY_TEST_GROUP'||!Number.isInteger(group)||group<1||group>=999||
                         this.credentialStore.read().some(r=>r.ieeeAddr===ieeeAddr&&r.group===group))
                         fail('group deletion requires explicitly verified empty test group');
@@ -808,6 +816,7 @@ export class LC0001Operations {
                 tlv_types:decoded.tlvTypes.map(hexByte),events:decoded.events}:{})});
         this.ports.logger.debug?.('[MFR7000-DIAG] RX seq='+aps[0]+' bytes='+aps.length+' '+(decoded?'format='+hexByte(decoded.format)+' events='+decoded.events.map(e=>e.event).join(','):'rejected '+reason));
         if(!decoded)return;
+        this.managedCredentials.onRx(decoded,sourceNwk);
         this.managedAuthorization.onRx(decoded,sourceNwk);
         this.observeCredentialTrial(decoded,sourceNwk);
         this.observeTemporaryTrial(decoded,sourceNwk);

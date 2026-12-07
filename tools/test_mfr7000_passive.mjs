@@ -151,6 +151,7 @@ async function fixture(t){
     ext.lc0001.authorizationStore.path=join(dir,'authorization.json');
     ext.lc0001.managedAuthorization.store.path=join(dir,'managed-authorization.json');
     ext.lc0001.credentialStore.path=join(dir,'credentials.json');
+    ext.lc0001.managedCredentials.store.path=join(dir,'managed-credentials.json');
     ext.lc0001.temporaryStore.path=join(dir,'temporary.json');
     ext.lc0001.dynamicStore.path=join(dir,'dynamic.json');
     t.after(async()=>{await ext.nativePublishTail;await ext.stop();await rm(dir,{recursive:true,force:true})});
@@ -1515,4 +1516,82 @@ test('saved timezone alone cannot authorize temporary or dynamic PIN creation',a
     await assert.rejects(f.packet('mfr7000TemporaryTrial',{ieeeAddr,networkAddress,action:'CREATE',category:0,reference:4,confirm:'OWNER_VERIFIED_UNUSED_REFERENCE'}),/clock initialization/);
     await assert.rejects(f.packet('mfr7000DynamicTrial',{ieeeAddr,networkAddress,action:'CREATE',confirm:'OWNER_VERIFIED_NO_ACTIVE_DYNAMIC_PIN'}),/clock initialization/);
     assert.equal(f.adapter.frames.length,0);
+});
+
+function credentialV1(f,operation,parameters,id='a',flags){
+    const request={version:1,operation_id:id.repeat(32),operation,
+        target:{ieee_addr:ieeeAddr,model_id:'LC0001'},expires_at:Date.now()+10000,parameters};
+    return f.packet('executeOperationV1',{ieeeAddr,networkAddress,value:JSON.stringify(request)},flags);
+}
+test('managed enrollment evidence requires stage 0, matching FF, APS and durable mailbox; restart replays no RF',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    const params={generation:0,group_id:5,kind:'bio'};
+    await assert.rejects(credentialV1(f,'credential.enroll',params),/failed or uncertain/);
+    f.entity.options.mfr7000_managed_credentials=true;
+    await credentialV1(f,'credential.enroll',params,'b');
+    assert.equal(m.store.read().state,'pending');
+    assert.equal(f.adapter.frames.length,1);
+    f.rx('4305000d3600000903ff01000500040300');
+    assert.equal(m.store.read().state,'pending');
+    f.rx('4105000d36000009030001000500040300');
+    f.rx('4405000d3600000903ff01000600040300');
+    f.rx('4505000d3600000903ff01000500040300');
+    assert.equal(m.store.read().state,'pending');
+    managedAck(f);
+    assert.equal(m.store.read().state,'confirmed');
+    const result=f.pub.filter(x=>x.topic==='intelbras_mfr/credential_evidence_v1');
+    assert.equal(result.length,1);
+    assert.equal(result[0].data.operation_id,'b'.repeat(32));
+    assert.equal(result[0].data.slot,4);
+    assert.equal(result[0].data.application_confirmed,true);
+    assert.equal(result[0].options.clientOptions.retain,false);
+    const g=await fixture(t),gm=g.ext.lc0001.managedCredentials;
+    gm.store.path=m.store.path;g.entity.options.mfr7000_managed_credentials=true;
+    await credentialV1(g,'credential.result',{generation:0,expected_operation_id:'b'.repeat(32)},'c');
+    assert.deepEqual(g.pub.find(x=>x.topic==='intelbras_mfr/credential_evidence_v1').data,result[0].data);
+    assert.equal(g.adapter.frames.length,0);
+    await credentialV1(g,'credential.ack',{generation:0,expected_operation_id:'b'.repeat(32)},'d');
+    assert.equal(gm.store.read().state,'acknowledged');
+    gm.store.write({...gm.store.read(),started_at:Date.now()-121000});
+    await credentialV1(g,'credential.delete',{...params,slot:4,confirm:'OWNER_APPROVED_CREDENTIAL_DELETE'},'e');
+    managedAck(g);g.rx('4605000d37000009030001000500040100');
+    assert.equal(gm.store.read().state,'pending');
+    assert.equal(g.pub.filter(x=>x.topic==='intelbras_mfr/credential_evidence_v1').length,1);
+    assert.equal(g.adapter.frames.length,1);
+});
+test('managed delete and group delete exact success and no legacy conflict',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    f.entity.options.mfr7000_managed_credentials=true;
+    f.entity.options.mfr7000_credential_trial=true;
+    await assert.rejects(f.packet('mfr7000CredentialTrial',{ieeeAddr,networkAddress,action:'START',kind:1,group:5}),/legacy credential trial disabled/);
+    await credentialV1(f,'credential.delete',{generation:0,group_id:5,kind:'bio',slot:4,confirm:'OWNER_APPROVED_CREDENTIAL_DELETE'});
+    managedAck(f);
+    f.rx('4605000d370000090300010005000501ff');
+    assert.equal(m.store.read().state,'pending');
+    f.rx('4705000d370000090300010005000401ff');
+    assert.equal(m.store.read().state,'confirmed');
+    await credentialV1(f,'credential.ack',{generation:0,expected_operation_id:'a'.repeat(32)},'b');
+    m.store.write({...m.store.read(),started_at:Date.now()-121000});
+    await credentialV1(f,'group.delete',{generation:0,group_id:5,confirm:'OWNER_VERIFIED_EMPTY_GROUP'},'c');
+    managedAck(f);f.rx('4805000d37000009000001000503e700ff');
+    assert.equal(m.store.read().state,'confirmed');
+    assert.equal(f.pub.filter(x=>x.topic==='intelbras_mfr/credential_evidence_v1').at(-1).data.slot,999);
+});
+test('pending credential mailbox blocks restart, retained messages and premature review',async t=>{
+    const f=await fixture(t),m=f.ext.lc0001.managedCredentials;
+    f.entity.options.mfr7000_managed_credentials=true;
+    const params={generation:0,group_id:5,kind:'pin'};
+    await assert.rejects(credentialV1(f,'credential.enroll',params,'a',{cmd:'publish',retain:true,dup:false}),/fresh non-retained/);
+    assert.equal(m.store.read(),null);
+    await credentialV1(f,'credential.enroll',params,'b');
+    const g=await fixture(t),gm=g.ext.lc0001.managedCredentials;gm.store.path=m.store.path;
+    g.entity.options.mfr7000_managed_credentials=true;
+    await assert.rejects(credentialV1(g,'credential.enroll',params,'c'),/failed or uncertain/);
+    const review={generation:0,expected_operation_id:'b'.repeat(32),confirm:'OWNER_VERIFIED_NO_EFFECT'};
+    await assert.rejects(credentialV1(g,'credential.review',review,'d'),/failed or uncertain/);
+    gm.store.write({...gm.store.read(),started_at:Date.now()-121000});
+    await credentialV1(g,'credential.review',review,'e');
+    assert.equal(gm.store.read().state,'reviewed_no_effect');
+    assert.equal(g.adapter.frames.length,0);
+    await assert.rejects(credentialV1(g,'credential.enroll',{...params,generation:1},'f'),/failed or uncertain/);
 });

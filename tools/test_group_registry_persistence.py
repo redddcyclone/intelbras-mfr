@@ -366,6 +366,38 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.store.fail = False
         self.assertEqual((await self.persistence().load()).pending,op)
 
+    async def test_permanent_v1_bridge_commits_before_ack_and_handles_replay(self):
+        from intelbras_mfr.credential_bridge import reserved_request, commit_evidence, mailbox_request
+        p,g = await self.setup_group()
+        op = await p.mutate_group("reserve_enroll",g["profile_id"],"rfid","Tag")
+        request = reserved_request(p,op["operation_id"],now_ms=1796640000000)
+        self.assertEqual(request["operation_id"],op["operation_id"])
+        self.assertEqual(request["parameters"],{"generation":0,"group_id":5,"kind":"rfid"})
+        with self.assertRaises(ValueError):
+            mailbox_request(p,op["operation_id"],now_ms=1796640000000,action="credential.ack")
+        evidence = self.proof(op) | {"version":1}
+        with self.assertRaises(ValueError):
+            await commit_evidence(p,evidence,trusted_live_message=False,now_ms=1796640000000)
+        with self.assertRaises(ValueError):
+            await commit_evidence(p,evidence | {"slot":True},trusted_live_message=True,now_ms=1796640000000)
+        ack = await commit_evidence(p,evidence,trusted_live_message=True,now_ms=1796640000000)
+        self.assertEqual(ack["operation"],"credential.ack")
+        self.assertEqual(ack["parameters"]["expected_operation_id"],op["operation_id"])
+        self.assertEqual(json.loads(self.path.read_bytes())["data"]["operations"][0]["state"],"confirmed")
+        q=self.persistence();await q.load()
+        await commit_evidence(q,evidence,trusted_live_message=True,now_ms=1796640000000)
+        self.assertEqual(len(q.committed["registry"]["credentials"]),1)
+        with self.assertRaises(ValueError):
+            await commit_evidence(q,evidence | {"slot":2},trusted_live_message=True,now_ms=1796640000000)
+
+    async def test_evidence_storage_failure_no_ack(self):
+        from intelbras_mfr.credential_bridge import commit_evidence
+        p,g=await self.setup_group()
+        op=await p.mutate_group("reserve_enroll",g["profile_id"],"bio","Digital")
+        self.store.fail=True
+        with self.assertRaises(OSError):
+            await commit_evidence(p,self.proof(op) | {"version":1},trusted_live_message=True,now_ms=1796640000000)
+        self.assertEqual(p.committed["operations"][0]["state"],"reserved")
 
 if __name__ == "__main__":
     unittest.main()
