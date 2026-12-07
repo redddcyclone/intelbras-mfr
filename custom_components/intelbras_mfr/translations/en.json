@@ -6,13 +6,7 @@
         "title": "Set up an Intelbras lock",
         "description": "Enter the Zigbee2MQTT base topic to find your lock.",
         "data": {
-          "base_topic": "Zigbee2MQTT base topic",
-          "experimental_mfr7000": "Enable experimental MFR 7000 (validation only)",
-          "experimental_ieee": "Experimental MFR 7000 IEEE"
-        },
-        "data_description": {
-          "experimental_mfr7000": "Use only in a test environment with alternative physical access. Lock control remains disabled on installation.",
-          "experimental_ieee": "Fill only for experimental MFR 7000."
+          "base_topic": "Zigbee2MQTT base topic"
         }
       },
       "confirm": {

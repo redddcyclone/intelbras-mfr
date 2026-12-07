@@ -6,13 +6,7 @@
         "title": "Configurar a fechadura Intelbras",
         "description": "Informe o prefixo MQTT do Zigbee2MQTT para localizar a fechadura.",
         "data": {
-          "base_topic": "Prefixo MQTT do Zigbee2MQTT",
-          "experimental_mfr7000": "Habilitar MFR 7000 experimental (somente homologação)",
-          "experimental_ieee": "IEEE da MFR 7000 experimental"
-        },
-        "data_description": {
-          "experimental_mfr7000": "Use somente em ambiente de testes, com acesso físico alternativo. Nenhum comando de controle será habilitado na instalação.",
-          "experimental_ieee": "Preencha somente para a MFR 7000 experimental."
+          "base_topic": "Prefixo MQTT do Zigbee2MQTT"
         }
       },
       "confirm": {

@@ -61,7 +61,7 @@ def mqtt_base(base_topic=None, legacy_topic=None):
 
 
 class MFRDeviceRouter:
-    def __init__(self, base_topic="zigbee2mqtt", preferred_ieee=None, configured_model_id=None, *, managed_model=False):
+    def __init__(self, base_topic="zigbee2mqtt", preferred_ieee=None, configured_model_id=None, *, managed_model=False, discovery=False):
         if not BASE_RE.fullmatch(base_topic):
             raise ValueError("base_topic MQTT invalido")
         self.base_topic = base_topic
@@ -69,6 +69,17 @@ class MFRDeviceRouter:
         self.bound_ieee = self.preferred_ieee
         self._models = SUPPORTED_MODELS
         self._required_model = None
+        self._discovery_models = None
+        if discovery:
+            from .model_catalog import discovery_models, MODEL_PROFILES
+            if managed_model:
+                raise ValueError("Discovery is not a runtime")
+            self._discovery_models = discovery_models()
+            # Match the managed transport's single-lock restriction even
+            # when another recognized model is not supported by this build.
+            self._models = ({p["id"]: p["name"] for p in MODEL_PROFILES}
+                            if "LC0001" in self._discovery_models else self._discovery_models)
+            self._required_model = configured_model_id
         if managed_model:
             from .model_catalog import MODEL_PROFILES
             if configured_model_id != "LC0001" or not self.preferred_ieee:
@@ -259,6 +270,9 @@ class MFRDeviceRouter:
             return False
         if self.bound_ieee and ieee != self.bound_ieee:
             self._status = "configured_ieee_not_found"
+            return False
+        if self._discovery_models is not None and model_ids[ieee] not in self._discovery_models:
+            self._status = "no_compatible_lock"
             return False
         if self._required_model is not None and model_ids[ieee] != self._required_model:
             self._status = "configured_model_mismatch"

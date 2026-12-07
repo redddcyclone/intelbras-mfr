@@ -91,35 +91,42 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(len(self.r.data["groups"]),2)
 
 class AdmissionTests(unittest.TestCase):
-    def test_experimental_entry_gate(self):
+    def test_build_admission(self):
         from intelbras_mfr import model_catalog as catalog
         from unittest.mock import patch
         self.assertEqual(catalog.admitted_models(), {"4UYLTLTE":"MFR 3000 V"})
-        self.assertTrue(catalog.entry_model_allowed({}))
-        self.assertTrue(catalog.entry_model_allowed({"model_id":"4UYLTLTE"}))
-        for model in ("gfj5esbz","w1ulysrx","unknown","4UYLTLTE"):
-            self.assertFalse(catalog.entry_model_allowed({"model_id":model,catalog.EXPERIMENTAL_OPTION:True}))
-        for flag in (None,False,1,"true"):
-            self.assertFalse(catalog.entry_model_allowed({"model_id":"LC0001",catalog.EXPERIMENTAL_OPTION:flag}))
-        config={"model_id":"LC0001",catalog.EXPERIMENTAL_OPTION:True}
-        with patch.object(catalog,"EXPERIMENTAL_LC0001_BUILD",True):
-            self.assertTrue(catalog.entry_model_allowed(config))
-        with patch.object(catalog,"EXPERIMENTAL_LC0001_BUILD",False):
-            self.assertFalse(catalog.entry_model_allowed(config))
+        for enabled in (False,True):
+            with patch.object(catalog,"EXPERIMENTAL_LC0001_BUILD",enabled):
+                self.assertTrue(catalog.entry_model_allowed({}))
+                self.assertTrue(catalog.entry_model_allowed({"model_id":"4UYLTLTE"}))
+                self.assertEqual(catalog.entry_model_allowed({"model_id":"LC0001"}),enabled)
+                self.assertEqual("LC0001" in catalog.discovery_models(),enabled)
+                for model in ("gfj5esbz","w1ulysrx","unknown"):
+                    self.assertFalse(catalog.entry_model_allowed({"model_id":model}))
 
-    def test_managed_discovery_is_explicit_and_single_lock(self):
+    def test_discovery_and_runtime_routes_remain_separate(self):
         from intelbras_mfr.router import MFRDeviceRouter
+        from intelbras_mfr import model_catalog as catalog
+        from unittest.mock import patch
         row={"model_id":"LC0001","ieee_address":IEEE,"friendly_name":"lock"}
-        default=MFRDeviceRouter()
-        self.assertFalse(default.update([row]))
-        with self.assertRaises(ValueError):
-            MFRDeviceRouter(configured_model_id="LC0001",managed_model=True)
-        managed=MFRDeviceRouter("zigbee2mqtt",IEEE,"LC0001",managed_model=True)
-        self.assertTrue(managed.update([row]))
-        self.assertEqual(managed.model_id,"LC0001")
-        self.assertFalse(managed.update([row,{"model_id":"4UYLTLTE",
-            "ieee_address":"0x0011223344556678","friendly_name":"other"}]))
-        self.assertFalse(managed.update([row | {"model_id":"4UYLTLTE"}]))
+        cbc=row | {"model_id":"4UYLTLTE"}
+        self.assertFalse(MFRDeviceRouter().update([row]))
+        self.assertTrue(MFRDeviceRouter().update([cbc]))
+        with patch.object(catalog,"EXPERIMENTAL_LC0001_BUILD",False):
+            self.assertFalse(MFRDeviceRouter(discovery=True).update([row]))
+        with patch.object(catalog,"EXPERIMENTAL_LC0001_BUILD",True):
+            route=MFRDeviceRouter(discovery=True)
+            self.assertTrue(route.update([row]))
+            self.assertEqual((route.model_id,route.ieee),("LC0001",IEEE))
+            bound=MFRDeviceRouter(preferred_ieee=IEEE,configured_model_id="LC0001",discovery=True)
+            self.assertTrue(bound.update([row]))
+            self.assertFalse(bound.update([cbc]))
+            self.assertEqual(bound.status,"configured_model_mismatch")
+            for other in ("4UYLTLTE","gfj5esbz","LC0001"):
+                self.assertFalse(MFRDeviceRouter(discovery=True).update([row,{"model_id":other,
+                    "ieee_address":"0x0011223344556678","friendly_name":"other"}]))
+            self.assertTrue(MFRDeviceRouter(discovery=True).update([cbc]))
+            self.assertFalse(MFRDeviceRouter(discovery=True).update([row | {"model_id":"gfj5esbz"}]))
 
 class DashboardCapabilityTests(unittest.TestCase):
     def test_shared_dashboard_model_gates(self):

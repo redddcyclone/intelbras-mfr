@@ -24,18 +24,17 @@ _BY_ID = MappingProxyType({profile["id"]: profile for profile in MODEL_PROFILES}
 
 # Branch-only homologation build. Never set this in a public release.
 EXPERIMENTAL_LC0001_BUILD = True
-EXPERIMENTAL_OPTION = "experimental_mfr7000"
-
-
 def entry_model_allowed(config):
     model = config.get("model_id", LEGACY_HA_MODEL_ID)
     profile = model_profile(model)
-    if profile is None:
-        return False
-    if profile["ha_admitted"]:
-        return config.get(EXPERIMENTAL_OPTION) is not True
-    return (EXPERIMENTAL_LC0001_BUILD and model == "LC0001"
-            and config.get(EXPERIMENTAL_OPTION) is True)
+    return bool(profile and (profile["ha_admitted"] or
+                (EXPERIMENTAL_LC0001_BUILD and model == "LC0001")))
+
+
+def discovery_models():
+    """Models supported by this build, without modifying public admission."""
+    return {p["id"]: p["name"] for p in MODEL_PROFILES
+            if entry_model_allowed({"model_id":p["id"]})}
 
 
 def model_profile(model_id):
