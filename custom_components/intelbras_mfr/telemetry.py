@@ -143,6 +143,12 @@ class ManagedTelemetry:
                 if set(payload) != fields | {"method"}:
                     return
                 ref = None
+            elif method == "remote":
+                import re
+                ref = payload.get("remote_operation_id")
+                if (set(payload) != fields | {"method", "remote_operation_id"}
+                        or not isinstance(ref, str) or not re.fullmatch(r"[a-f0-9]{32}", ref)):
+                    return
             elif method in ("fingerprint", "pin", "rfid", "temporary_pin", "dynamic_pin"):
                 ref = payload.get("access_ref_be32")
                 if (set(payload) != fields | {"method", "access_ref_be32"}
@@ -150,11 +156,11 @@ class ManagedTelemetry:
                         or method in ("temporary_pin", "dynamic_pin") and ref != 1):
                     return
             else:
-                # Remote and unverified methods are not accepted.
+                # Unverified methods are not accepted.
                 return
             now = self.now_ms()
             self.seen_access = {k:v for k,v in self.seen_access.items() if now-v <= 32000}
-            key = (stamp, method, ref)
+            key = (method, ref) if method == "remote" else (stamp, method, ref)
             if key in self.seen_access or len(self.seen_access) >= 256:
                 return
             self.seen_access[key] = now

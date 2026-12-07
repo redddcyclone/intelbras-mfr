@@ -1356,5 +1356,35 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before,p.committed)
         self.assertEqual(sent,[])
 
+    async def test_managed_remote_access_journal_dedup_by_operation(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[rt._now()+3000];rt._now=lambda:now[0]
+        ctx=rt.native.data;self.hass.data={DOMAIN:ctx}
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+        history=AccessHistory(self.hass,ctx,Path(self.tmp.name)/"history.sqlite3")
+        await history.load();ctx["access_history"]=history
+        live=[];ctx["access_event_listeners"].add(live.append)
+        raw=dict(ieee_addr=IEEE,event="access",method="remote",
+                 remote_operation_id="a"*32,observed_at=datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat())
+        topic=rt.topic("events")
+        for bad in (raw | {"remote_operation_id":"bad"},raw | {"event":"access_candidate"},
+                    raw | {"operation":"remote.lock"},raw | {"access_ref_be32":1}):
+            await receive(topic,json.dumps(bad))
+        await receive(topic,json.dumps(raw),True)
+        self.assertEqual(live,[])
+        await receive(topic,json.dumps(raw))
+        now[0]+=1000
+        await receive(topic,json.dumps(raw | {"observed_at":datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat()}))
+        self.assertEqual(live,["remote"])
+        row=(await rt.history_snapshot("admin"))["rows"][0]
+        self.assertEqual(row["description"],"Abertura remota")
+        self.assertEqual(row["identification"],"not_applicable")
+        self.assertEqual(row["person"],"")
+        self.assertEqual(sent,[])
+
 if __name__ == "__main__":
     unittest.main()

@@ -369,7 +369,10 @@ export default class IntelbrasMFRAPS {
                         (this.selectedLockModelId==='LC0001' && ['rfid','dynamic_pin'].includes(evt.method)))) {
                 const attribution=this.activeOperations()?.onAccess?.(evt);
                 if(attribution?.suppress)continue;
-                if(attribution?.remoteOperationId)published.remote_operation_id=attribution.remoteOperationId;
+                if(this.selectedLockModelId==='LC0001'&&evt.method==='remote'){
+                    if(typeof evt.remote_operation_id!=='string'||!/^[a-f0-9]{32}$/.test(evt.remote_operation_id))continue;
+                    published.remote_operation_id=evt.remote_operation_id;
+                }else if(attribution?.remoteOperationId)published.remote_operation_id=attribution.remoteOperationId;
                 this.haReadModel.last_access_method=evt.method;
                 // Only the low credential reference has been verified; do not treat it as a user ID.
                 this.haReadModel.last_access_ref_be32=Number.isInteger(evt.access_ref_be32) ? evt.access_ref_be32 : null;

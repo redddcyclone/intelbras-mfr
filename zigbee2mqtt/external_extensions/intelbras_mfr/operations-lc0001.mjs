@@ -834,7 +834,7 @@ export class LC0001Operations {
         this.ports.logger.debug?.('[MFR7000-DIAG] RX seq='+aps[0]+' bytes='+aps.length+' '+(decoded?'format='+hexByte(decoded.format)+' events='+decoded.events.map(e=>e.event).join(','):'rejected '+reason));
         if(!decoded)return;
         this.managedCredentials.onRx(decoded,sourceNwk);
-        this.managedAuthorization.onRx(decoded,sourceNwk);
+        this.managedAuthorization.onRx(decoded,sourceNwk,observedAt);
         this.observeCredentialTrial(decoded,sourceNwk);
         this.observeTemporaryTrial(decoded,sourceNwk);
         this.observeDynamicTrial(decoded,sourceNwk);

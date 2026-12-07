@@ -7,6 +7,9 @@ import {MFR7000_AUTH_TRIAL_SECONDS} from './codec-lc0001.mjs';
 
 const REPLY_WINDOW_MS=45000;
 const REPLY_NOTICE_MS=10000;
+// Captured DP29 follows successful RX31, then DP08. Limit correlation
+// conservatively; the 45 s administrative guard is not an access window.
+const ACCESS_WINDOW_MS=10000;
 const OPTION='mfr7000_managed_remote';
 
 export class RemoteAuthorization {
@@ -147,18 +150,46 @@ export class RemoteAuthorization {
         return true;
     }
 
-    onRx(decoded,sourceNwk){
+    onRx(decoded,sourceNwk,observedAt){
         const job=this.attempt;
         if(!this.current(job)||job.networkAddress!==sourceNwk)return;
         for(const event of decoded.events){
+            if(job.operation==='remote.unlock'){
+                // An intervening independent access, or conflicting actuator
+                // observation, prevents claiming this as the remote access.
+                if(event.event==='access')job.accessConflict=true;
+                if(event.event==='access_candidate'&&event.method==='remote'&&event.access_ref_be32===1&&
+                    job.reply===0&&job.replyAt!==undefined&&Date.now()-job.replyAt<ACCESS_WINDOW_MS&&
+                    !job.accessAt)job.accessAt=Date.now();
+                if(event.event==='lock_state'&&job.accessAt!==undefined){
+                    if(event.lock_state!=='unlocked')job.accessConflict=true;
+                    else if(event.lock_source==='dp08'&&!job.positionAt&&
+                        Date.now()-job.accessAt<ACCESS_WINDOW_MS){
+                        job.positionAt=observedAt;
+                    }
+                }
+            }
             if(event.event!=='remote_reply_observation'||event.opcode!==(job.registration?0x30:0x31)||job.reply!==null)continue;
             // RX30 decoder admits only the exact 3-byte known envelope.
             // RX31 success/refusal shapes are explicitly classified by codec.
             if(!job.registration&&!event.known_success_shape&&!event.known_refusal_shape)continue;
             job.reply=event.status;
+            job.replyAt=Date.now();
             this.report(job,'application_reply_observed',{status:event.status});
             this.finish(job);
         }
+        this.publishRemoteAccess(job);
+    }
+
+    publishRemoteAccess(job){
+        if(!this.current(job)||job.operation!=='remote.unlock'||job.remoteAccessPublished||
+            !job.remoteAccepted||job.accessConflict||job.accessAt===undefined||!job.positionAt||
+            Date.now()<job.replyAt||Date.now()-job.replyAt>=ACCESS_WINDOW_MS)return;
+        // One event per accepted, durably reconciled unlock. The position
+        // is a bolt report, not proof of a door contact or personal identity.
+        job.remoteAccessPublished=true;
+        this.ports.publishHaEvents({events:[{event:'access',method:'remote',
+            remote_operation_id:job.operationId}]},job.positionAt);
     }
 
     finish(job){
@@ -177,7 +208,11 @@ export class RemoteAuthorization {
                     fail('control evidence does not match pending record');
                 this.store.write({...row,status:job.reply===0?'confirmed':'review_required',updatedAt:Math.floor(Date.now()/1000)});
                 if(job.reply!==0)this.report(job,'remote_refused_requires_review',this.status(job.ieeeAddr));
-                else this.report(job,'remote_application_accepted',{physical_confirmed:false});
+                else {
+                    job.remoteAccepted=true;
+                    this.report(job,'remote_application_accepted',{physical_confirmed:false});
+                    this.publishRemoteAccess(job);
+                }
             }
         }catch{
             // Block subsequent managed writes in this process if evidence

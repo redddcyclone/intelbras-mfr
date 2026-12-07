@@ -1902,3 +1902,43 @@ test('physically corroborated temporal methods are live access, not credential i
     assert.equal(decode('1123000d00000000002902000400000001').decoded.events[0].event,'access_candidate');
     assert.equal(f.adapter.frames.length,0);
 });
+
+
+test('managed remote access requires accepted unlock, DP29 and DP08, never lock',async t=>{
+    const scenarios=[
+        {op:'remote.unlock',reply:'00',ack:true,dp:true,position:'01',expected:1},
+        {op:'remote.lock',reply:'00',ack:true,dp:true,position:'00',expected:0},
+        {op:'remote.unlock',reply:'03',ack:true,dp:true,position:'01',expected:0},
+        {op:'remote.unlock',reply:'00',ack:false,dp:true,position:'01',expected:0},
+        {op:'remote.unlock',reply:'00',ack:true,dp:false,position:'01',expected:0},
+        {op:'remote.unlock',reply:'00',ack:true,dp:true,position:'00',expected:0},
+        {op:'remote.unlock',reply:'00',ack:true,dp:true,position:'01',conflict:true,expected:0},
+        {op:'remote.unlock',reply:'00',ack:true,dp:true,position:'01',late:true,expected:0},
+        {op:'remote.unlock',reply:'00',ack:true,dp:true,position:'01',ackLast:true,expected:1},
+    ];
+    for(const scenario of scenarios){
+        const f=await fixture(t),m=f.ext.lc0001.managedAuthorization,now=Math.floor(Date.now()/1000);
+        m.store.write({version:2,model:'LC0001',ieeeAddr,code:'12345678',start:now-60,end:now+1740,
+            operationId:'a'.repeat(32),controlOperationId:null,updatedAt:now-60,status:'confirmed'});
+        f.entity.options.mfr7000_managed_remote=true;
+        await managedRequest(f,scenario.op,{},'b');
+        if(scenario.ack&&!scenario.ackLast)managedAck(f);
+        f.rx('4105000731000003'+scenario.reply+'0001');
+        if(scenario.dp)f.rx('4223000d00000000002902000400000001');
+        if(scenario.conflict)f.rx('4323000d00000000000202000400000002');
+        if(scenario.late)m.attempt.replyAt-=11000;
+        f.rx('4423000a000000000008010001'+scenario.position);
+        if(scenario.ackLast)managedAck(f);
+        f.rx('4523000d00000000002902000400000001');
+        f.rx('4623000a000000000008010001'+scenario.position);
+        const access=f.pub.filter(x=>x.topic==='intelbras_mfr/events'&&x.data.event==='access'&&x.data.method==='remote');
+        assert.equal(access.length,scenario.expected,JSON.stringify(scenario));
+        for(const x of access){
+            assert.equal(x.data.remote_operation_id,'b'.repeat(32));
+            assert.equal(x.options.clientOptions.retain,false);
+            assert.ok(!Object.hasOwn(x.data,'access_ref_be32'));
+            assert.ok(!JSON.stringify(x.data).includes('12345678'));
+        }
+        assert.equal(f.adapter.frames.length,1);
+    }
+});

@@ -159,7 +159,8 @@ class NotificationAudit:
         """Live verified method only; no PIN or speculative temporal identity."""
         label = {"fingerprint": "Digital", "pin": "Senha pessoal",
                  "rfid": "Tag RFID", "inside": "Porta aberta por dentro",
-                 "temporary_pin": "Senha temporária", "dynamic_pin": "Senha dinâmica"}.get(method)
+                 "temporary_pin": "Senha temporária", "dynamic_pin": "Senha dinâmica",
+                 "remote": "Abertura remota"}.get(method)
         if label is None:
             return
         async with self._io:
