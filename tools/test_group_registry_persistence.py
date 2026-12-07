@@ -1239,5 +1239,85 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(path.exists())
         self.assertEqual(sent,[])
 
+    async def test_managed_access_identity_kind_slot_and_reuse(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_history import AccessHistory
+        from intelbras_mfr.const import DOMAIN
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640000000];rt._now=lambda:now[0]
+        ctx=rt.native.data
+        self.hass.data={DOMAIN:ctx}
+        self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+        history=AccessHistory(self.hass,ctx,Path(self.tmp.name)/"history.sqlite3")
+        await history.load();ctx["access_history"]=history
+        async def enrolled(group,kind,slot,label):
+            op=await p.mutate_group("reserve_enroll",group["profile_id"],kind,label)
+            confirmed=await p.mutate_group("confirm",self.proof(op,slot=slot))
+            await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+            return confirmed
+        async def access(method,ref,offset=0):
+            stamp=datetime.fromtimestamp((now[0]+offset)/1000,timezone.utc).isoformat()
+            await receive(rt.topic("events"),json.dumps(dict(ieee_addr=IEEE,event="access",
+                method=method,access_ref_be32=ref,observed_at=stamp)))
+        pin=await enrolled(g,"pin",1,"Pessoal")
+        other=await p.mutate_group("create_group",6,"Visitante")
+        await enrolled(other,"rfid",1,"Tag")
+        await enrolled(g,"bio",4,"Indicador")
+        now[0]+=3000
+        await access("pin",1)
+        await access("rfid",1)
+        await access("fingerprint",4)
+        await access("pin",0x10001)
+        page=await rt.history_snapshot("admin")
+        self.assertEqual([(x["method"],x["person"]) for x in page["rows"]],
+                         [("pin",""),("fingerprint","Morador"),("rfid","Visitante"),("pin","Morador")])
+        # Deletion and reuse across users. The old row is immutable; a
+        # delayed report preceding the latest commit is kept anonymous.
+        now[0]+=1000
+        deletion=await p.mutate_group("reserve_delete",pin["record_id"])
+        await p.mutate_group("confirm",self.proof(deletion,slot=1))
+        await p.mutate_group("confirm_mailbox_reconciliation",deletion["operation_id"],generation=0)
+        await enrolled(other,"pin",1,"Novo")
+        now[0]+=3000
+        await access("pin",1,-4000)
+        await access("pin",1)
+        page=await rt.history_snapshot("admin")
+        self.assertEqual(page["rows"][0]["person"],"Visitante")
+        # Same-time dedup can retain the original historic attribution but
+        # never replace it with the new one.
+        self.assertEqual([x["person"] for x in page["rows"] if x["method"]=="pin" and "Pessoal" in x["description"]],["Morador"])
+        now[0]+=1000
+        await p.mutate_group("rename_group",other["profile_id"],"Novo nome")
+        now[0]+=1000
+        await access("pin",1)
+        self.assertEqual((await rt.history_snapshot("admin"))["rows"][0]["person"],"")
+        now[0]+=2000
+        await access("pin",1)
+        self.assertEqual((await rt.history_snapshot("admin"))["rows"][0]["person"],"Novo nome")
+        self.assertEqual(sent,[])
+
+    async def test_managed_access_ambiguous_or_pending_identity(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_classifier import managed_access_projection
+        p,g=await self.setup_group()
+        other=await p.mutate_group("create_group",6,"Visitante")
+        for group in (g,other):
+            op=await p.mutate_group("reserve_enroll",group["profile_id"],"rfid","Tag")
+            await p.mutate_group("confirm",self.proof(op,slot=2))
+            await p.mutate_group("confirm_mailbox_reconciliation",op["operation_id"],generation=0)
+        at=datetime.fromtimestamp(1796640000,timezone.utc)
+        raw=dict(ieee_addr=IEEE,event="access",method="rfid",access_ref_be32=2,observed_at=at.isoformat())
+        _,event=managed_access_projection(raw,IEEE,now=at,inventory=p.committed)
+        self.assertEqual(event["credential_match_status"],"ambiguous")
+        self.assertEqual(event["person"],"")
+        rt,_,sent,receive=await self.managed_runtime(p)
+        now=[1796640003000];rt._now=lambda:now[0]
+        self.assertIsNotNone(rt._identity_inventory(datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat(),now[0]))
+        await p.mutate_group("reserve_enroll",g["profile_id"],"pin","Pendente")
+        now[0]+=3000
+        self.assertIsNone(rt._identity_inventory(datetime.fromtimestamp(now[0]/1000,timezone.utc).isoformat(),now[0]))
+        self.assertEqual(sent,[])
+
 if __name__ == "__main__":
     unittest.main()

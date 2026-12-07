@@ -112,11 +112,11 @@ MANAGED_METHODS = {"fingerprint": "Digital", "pin": "PIN",
                    "rfid": "Tag RFID", "inside": "Porta aberta por dentro"}
 
 
-def managed_access_projection(payload, ieee, *, now):
-    """LC0001 live access projection; no speculative group/slot matching.
+def managed_access_projection(payload, ieee, *, now, inventory=None):
+    """LC0001 live access projection, using captured method/slot correlation.
 
-    Only confirmed method reports accepted by the managed MQTT adapter are
-    eligible. The opaque reference distinguishes receipts, not people.
+    The caller must supply a stable, verified current inventory or None.
+    Never interpret the reference as a group ID or truncate high bits.
     """
     if (type(payload) is not dict or payload.get("ieee_addr") != ieee
             or not ieee or payload.get("event") != "access"
@@ -145,4 +145,34 @@ def managed_access_projection(payload, ieee, *, now):
                  method=method, display_snapshot=desc,
                  credential_match_status="not_applicable" if method == "inside" else "unmatched",
                  emergency_credential=False, user_id=None, person="")
+    if method == "inside" or inventory is None or not 1 <= ref <= 998:
+        return key, event
+    if (inventory.get("model_id") != "LC0001" or inventory.get("ieee_addr") != ieee
+            or inventory.get("reset_preparation") is not None):
+        return key, event
+    registry = inventory["registry"]
+    gen = registry["generation"]
+    kind = {"fingerprint": "bio", "pin": "pin", "rfid": "rfid"}[method]
+    groups = {g["profile_id"]:g for g in registry["groups"]
+              if g["generation"] == gen and g["state"] == "local"}
+    matches = [(row, groups.get(row["profile_id"])) for row in registry["credentials"]
+               if row["generation"] == gen and row["state"] == "confirmed"
+               and row["kind"] == kind and row["slot"] == ref]
+    # The access report does not include a group. Even if our local registry
+    # supports grouped identities, never select one of multiple matching slots.
+    if len(matches) > 1:
+        event.update(credential_match_status="ambiguous",
+                     display_snapshot=MANAGED_METHODS[method] + " · Identidade ambígua (ID compartilhado)")
+    elif len(matches) == 1:
+        row, group = matches[0]
+        proof = [op for op in inventory["operations"] if
+                 op["operation_id"] == row["operation_id"] and op["action"] == "enroll"
+                 and op["state"] == "confirmed" and op["generation"] == gen
+                 and op.get("mailbox_reconciled") is True
+                 and op["record_id"] == row["record_id"] and op["kind"] == kind
+                 and op["slot"] == ref and op["profile_id"] == row["profile_id"]]
+        if group and len(proof) == 1 and proof[0]["group_id"] == group["group_id"]:
+            event.update(credential_match_status="identified", user_id=group["profile_id"],
+                         person=group["label"], credential_kind=kind, credential_match_count=1,
+                         display_snapshot=f'{MANAGED_METHODS[method]} #{ref} · {row["label"]}')
     return key, event

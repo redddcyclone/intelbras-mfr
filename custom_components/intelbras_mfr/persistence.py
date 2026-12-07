@@ -226,6 +226,7 @@ class RegistryPersistence:
         self.backup = self.path.with_name(self.path.name + '.backup')
         self.committed = None
         self.fault = False
+        self.group_commit_listeners = set()
 
     async def _io(self, fn, *args):
         return await self.hass.async_add_executor_job(fn, *args)
@@ -291,6 +292,13 @@ class RegistryPersistence:
             candidate = GroupRegistryState(self.ieee_addr, self.committed)
             result = getattr(candidate, method)(*args, **kwargs)
             await self._save(candidate.data)
+            # Synchronous observation of the durable commit on the HA loop.
+            # Observers cannot affect the committed mutation or publish radio I/O.
+            for listener in tuple(self.group_commit_listeners):
+                try:
+                    listener()
+                except Exception:
+                    self.group_commit_listeners.discard(listener)
             return result
 
     async def save(self, data):

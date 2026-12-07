@@ -88,3 +88,17 @@ The next isolated test adds optional RX24 response and application reply timeout
 The [dynamic PIN physical trial passed](https://github.com/redddcyclone/intelbras-mfr/issues/4#issuecomment-7477611233), including creation, repeat access, local duplicate rejection, physical expiry, and local cleanup. All experimental options disabled afterward.
 
 The first integration refactor preserves the exact experimentally validated contracts and separates wire families. Model recognition and physical validation are catalogued independently; HA admission is deliberately unchanged. See docs/architecture.md. No new production writer, no change in permissions, no automatic provisioning and no changes to the HA registry in this step.
+
+
+## Permanent access identity correlation (HA history)
+
+[Session A summary](https://github.com/redddcyclone/intelbras-mfr/issues/4#issuecomment-7443931726), [full timeline](https://github.com/redddcyclone/intelbras-mfr/issues/4#issuecomment-7443964453), [session B correction and timeline](https://github.com/redddcyclone/intelbras-mfr/issues/4#issuecomment-7444269262):
+
+| Method | FF group | FF slot | Subsequent DP | Full reference | Capture times (local) |
+|---|---:|---:|---:|---:|---|
+| PIN | 5 | 1 | 02 | 1 | 15:55:19 / 15:56:22 |
+| Fingerprint | 5 | 4 | 01 | 4 | 16:02:57 / 16:04:19 |
+| RFID | 5 | 2 | 05 | 2 | 16:09:40 / 16:10:40 |
+| Fingerprint (second enrollment of same finger) | 5 | 5 | 01 | 5 | 16:08:07 / 16:30:20 (session B, after slot 4 deleted) |
+
+Session B also shows group 6 with both PIN and RFID slot 2 and reuse of PIN slot 1 across group IDs. No group ID is present in those access references. Current evidence supports an exact kind+slot lookup with unique local registry match, not a group encoding or truncation of the 32-bit value. Simultaneous duplicate same-kind slots across different groups were not established physically; HA nevertheless refuses attribution if the local registry contains such ambiguity. DP03/04/29 need separate classification.

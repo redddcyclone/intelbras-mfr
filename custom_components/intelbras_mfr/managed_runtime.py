@@ -68,6 +68,11 @@ class ManagedCredentialRuntime:
         self._pin_job = None
         self.controls = ManagedControls()
         self.native = ManagedTelemetry(router, lambda: self._now())
+        self._identity_snapshot = persistence.committed
+        self._identity_since = self._now()
+        self._identity_listeners = getattr(persistence, "group_commit_listeners", None)
+        if self._identity_listeners is not None:
+            self._identity_listeners.add(self._identity_changed)
         self._alert_lock = asyncio.Lock()
         self._inventory_lock = asyncio.Lock()
         self._state_unsub = None
@@ -77,6 +82,33 @@ class ManagedCredentialRuntime:
         self._unsubs = []
         self._started = False
         self._closed = False
+
+    def _identity_changed(self):
+        self._identity_snapshot = self.persistence.committed
+        self._identity_since = self._now()
+
+    def _identity_inventory(self, observed_at, now):
+        # No attribution across uncertain registry mutations, reset, or a
+        # delayed event older than the current committed snapshot.
+        from .access_classifier import parse_time
+        data = self.persistence.committed
+        if data is not self._identity_snapshot:
+            # Also fail closed if the listener was absent or failed.
+            self._identity_changed()
+            return None
+        at = parse_time(observed_at)
+        if (self.persistence.fault or at is None
+                or int(at.timestamp()*1000) <= max(self._identity_since, self.native.live_since) + 2000):
+            return None
+        try:
+            require_reconciled(data, now)
+        except ValueError:
+            return None
+        op = self._latest_operation()
+        if (data.get("inactive_review") is not None or
+                op and (op["state"] not in _LOCAL_ACTION or op.get("mailbox_reconciled") is not True)):
+            return None
+        return data
 
     def topic(self, channel):
         return f"{self.router.base_topic}/intelbras_mfr/{channel}"
@@ -108,6 +140,8 @@ class ManagedCredentialRuntime:
     async def close(self):
         self._closed = True
         self._started = False
+        if self._identity_listeners is not None:
+            self._identity_listeners.discard(self._identity_changed)
         for unsubscribe in self._unsubs:
             unsubscribe()
         self._unsubs.clear()
@@ -213,8 +247,14 @@ class ManagedCredentialRuntime:
                 from datetime import datetime, timezone
                 from .access_classifier import managed_access_projection
                 generation = self.router.transport_generation
-                received = datetime.fromtimestamp(self._now()/1000, timezone.utc)
-                key, event = managed_access_projection(payload, self.router.ieee, now=received)
+                now = self._now()
+                received = datetime.fromtimestamp(now/1000, timezone.utc)
+                async with self._lock:
+                    if not self.native_available() or self.router.transport_generation != generation:
+                        return
+                    inventory = self._identity_inventory(payload["observed_at"], now)
+                    key, event = managed_access_projection(payload, self.router.ieee, now=received,
+                                                           inventory=inventory)
                 async with self._alert_lock:
                     if not self.native_available() or self.router.transport_generation != generation:
                         return
