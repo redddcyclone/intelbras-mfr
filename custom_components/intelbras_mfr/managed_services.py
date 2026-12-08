@@ -111,6 +111,12 @@ def register_managed_services(hass, runtime):
                 expected_owner=(d["generation"],d["group_id"],d["expected_name"])))
         add("access_history_snapshot", {vol.Optional("before_id"): vol.All(int,vol.Range(min=1,max=2**63-1))},
             lambda u,d: runtime.history_snapshot(u,d.get("before_id")))
+        add("access_assignment_set", {vol.Required("row_id"): vol.All(int,vol.Range(min=1,max=2**63-1)),
+            vol.Required("token"): vol.Match(r"^[a-f0-9]{64}$"),
+            vol.Required("profile_id"): vol.Any("",ID), vol.Required("label"): vol.All(str,vol.Length(max=80))},
+            lambda u,d: runtime.history_assignment(u,**d))
+        add("access_assignment_remove", {vol.Required("assignment_id"): ID},
+            lambda u,d: runtime.history_assignment(u,**d))
         add("dashboard_history_clear", {vol.Required("kind"): vol.In(["access"])},
             lambda u,d: runtime.history_clear(u))
         from types import SimpleNamespace

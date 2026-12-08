@@ -537,6 +537,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
         return await history.snapshot(call.data.get('before_id'))
 
 
+    async def access_assignment(call: ServiceCall):
+        async with ctx["lock"]:
+            ensure_storage()
+            if any(o.get("state") in ACTIVE for o in repo.data["operations"]):
+                raise HomeAssistantError("Aguarde a operação em andamento")
+            return await ctx["access_history"].change_assignment(**call.data)
+
     async def dashboard_access(call: ServiceCall):
         caller_role = await role(hass, ctx, call.context)
         result = {"role": caller_role}
@@ -691,6 +698,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
     register("access_history_snapshot", access_history_snapshot,
              schema=vol.Schema({vol.Optional('before_id'): vol.All(int, vol.Range(min=1, max=2**63-1))}),
              supports_response=SupportsResponse.ONLY)
+    register("access_assignment_set", access_assignment,
+             schema=vol.Schema({vol.Required("row_id"): vol.All(int,vol.Range(min=1,max=2**63-1)),
+                vol.Required("token"): vol.Match(r"^[a-f0-9]{64}$"),
+                vol.Required("profile_id"): vol.Any("",vol.Match(r"^[a-f0-9]{32}$")),
+                vol.Required("label"): vol.All(str,vol.Length(max=80))}), supports_response=SupportsResponse.ONLY)
+    register("access_assignment_remove", access_assignment,
+             schema=vol.Schema({vol.Required("assignment_id"): vol.Match(r"^[a-f0-9]{32}$")}), supports_response=SupportsResponse.ONLY)
     register("dashboard_access", dashboard_access, schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
     register("temporary_access_snapshot", temporary_access_snapshot, schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
     register("registry_projection_snapshot", registry_projection_snapshot,

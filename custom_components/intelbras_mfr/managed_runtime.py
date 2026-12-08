@@ -294,7 +294,8 @@ class ManagedCredentialRuntime:
                         return
                     history = self.native.data.get("access_history")
                     if history is not None:
-                        inserted = await history.append_once(event, key, account_name=account_name)
+                        inserted = await history.append_once(event, key, account_name=account_name,
+                                                             allow_assignment=inventory is not None)
                         if inserted is False:
                             return
                     if not self.native_available() or self.router.transport_generation != generation:
@@ -1256,6 +1257,15 @@ class ManagedCredentialRuntime:
         if self._closed or history is None:
             raise ValueError("History unavailable")
         return await history.snapshot(before_id)
+
+    async def history_assignment(self, user_id, **data):
+        async with self._lock:
+            await self._admin(user_id)
+            history = self.native.data.get("access_history")
+            if self._closed or history is None:
+                raise ValueError("History unavailable")
+            self._require_idle_mailbox()
+            return await history.change_assignment(**data)
 
     async def history_clear(self, user_id):
         async with self._alert_lock:

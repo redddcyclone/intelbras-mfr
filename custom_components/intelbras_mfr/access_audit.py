@@ -63,7 +63,7 @@ class AccessAudit:
             if history is not None:
                 # A journal failure must not suppress Logbook, notifications or access events.
                 try:
-                    await history.append(event, decision['key'], account_name)
+                    await history.append(event, decision['key'], account_name, allow_assignment=inventory is not None)
                 except Exception:
                     _LOGGER.exception('MFR: access journal failed; continuing legacy audit')
             # Private in-process listeners only: no arbitrary bus event can

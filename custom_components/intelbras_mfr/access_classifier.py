@@ -155,6 +155,8 @@ def managed_access_projection(payload, ieee, *, now, inventory=None, recovery=Fa
                  method=method, display_snapshot=desc,
                  credential_match_status="not_applicable" if method in ("inside", "remote", "administrator_pin") else "unmatched",
                  emergency_credential=False, user_id=None, person="")
+    if method in ("fingerprint", "pin", "rfid") and type(ref) is int and 1 <= ref <= 998:
+        event["credential_id"] = ref
     # DP03 and DP04 value 1 does not distinguish creation identity, even
     # when exactly one managed temporal credential happens to be active.
     # This path never consumes, expires, reveals or deletes a PIN.
