@@ -157,3 +157,24 @@ test('enrollment unavailable sentinel is absent from valid model dropdowns and r
         if(model_id==='4UYLTLTE'){apply('RFID');assert.equal(select.value,'');}
     }
 });
+
+
+test('managed temporal and enrollment notices distinguish disabled, disconnected and pending gates in both languages',()=>{
+    for(const [file,anchor] of [['temporary-card-app.js','  class IntelbrasMFRTemporaryCard extends HTMLElement {'],
+        ['local-forms.js','  class EnrollmentModeCard extends HTMLElement {']]){
+        const code=readFileSync(new URL('../custom_components/intelbras_mfr/'+file,import.meta.url),'utf8');
+        assert.equal(code.split(anchor).length,2);
+        const context={window:{},HTMLElement:class {},customElements:{get(){},define(){}}};
+        vm.runInNewContext(code.replace(anchor,'  window.notice=managedReadinessNotice;\n'+anchor),context);
+        const notice=context.window.notice;
+        for(const [reason,pt,en] of [
+            ['transmission_disabled','Controle da fechadura desativado.','Lock control is disabled.'],
+            ['communication_unavailable','Comunicação indisponível. Confira a conexão.','Communication unavailable. Check the connection.'],
+            ['operation_pending','Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.'],
+            [undefined,'Operação indisponível no momento.','Operation currently unavailable.'],
+            ['unknown','Operação indisponível no momento.','Operation currently unavailable.']]){
+            assert.equal(notice(reason,(pt,en)=>pt),pt);
+            assert.equal(notice(reason,(pt,en)=>en),en);
+        }
+    }
+});

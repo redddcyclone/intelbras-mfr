@@ -236,6 +236,14 @@
     if (text !== undefined) x.textContent = String(text);
     return x;
   }
+  const managedReadinessNotice=(reason,tr)=>{
+    switch(reason){
+      case 'transmission_disabled':return tr('Controle da fechadura desativado.','Lock control is disabled.');
+      case 'communication_unavailable':return tr('Comunicação indisponível. Confira a conexão.','Communication unavailable. Check the connection.');
+      case 'operation_pending':return tr('Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.');
+      default:return tr('Operação indisponível no momento.','Operation currently unavailable.');
+    }
+  };
   class IntelbrasMFRTemporaryCard extends HTMLElement {
     constructor() {
       super();
@@ -564,7 +572,7 @@
       this._managedSubmit.disabled=!ready||(!secure&&!editing)||!this._managedName.value.trim()||
         (this._managedKind.value==='dynamic'?!d?.dynamic_available:!Number.isInteger(reference)||reference<1||reference>255)||
         (scheduled&&!this._scheduleManagedData());
-      this._route.textContent=!d?this._t('Senhas indisponíveis.'):scheduled&&!d.schedule_time_zone?tr('Sincronize o relógio no mesmo fuso do HA antes de programar.','Synchronize the lock clock in the HA time zone before scheduling.'):!secure?tr('Consulta de PIN indisponível. Verifique o carregamento dos recursos locais e a fonte de aleatoriedade do navegador.','PIN reveal unavailable. Check local resources and browser secure random support.'):!d.ready?tr('Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.'):'';
+      this._route.textContent=!d?this._t('Senhas indisponíveis.'):!d.ready?managedReadinessNotice(d.readiness,tr):!secure?tr('Consulta de PIN indisponível. Verifique o carregamento dos recursos locais e a fonte de aleatoriedade do navegador.','PIN reveal unavailable. Check local resources and browser secure random support.'):scheduled&&!d.schedule_time_zone?tr('Sincronize o relógio no mesmo fuso do HA antes de programar.','Synchronize the lock clock in the HA time zone before scheduling.'):'';
       const op=d?.operation;
       if(this._noticeOverride?.message===this._t('Aguarde a conclusão da operação…')&&op?.state==='confirmed'&&op.mailbox_reconciled)this._noticeOverride=null;
       this._status.textContent=this._noticeOverride?.message||(d?.inactive_review?this._t('Salvando revisão…'):op?tr('Última operação: ','Last operation: ')+op.label+' · '+({confirmed:tr('Confirmada','Confirmed'),uncertain:tr('Não confirmada','Unconfirmed'),reserved:tr('Reservada','Reserved'),reviewed_no_effect:tr('Revisada sem efeito','Reviewed no effect'),reviewed_inactive:tr('Inatividade verificada','Inactivity verified')}[op.state]||op.state):'');

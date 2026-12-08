@@ -125,6 +125,31 @@ class RuntimeRevealTests(unittest.IsolatedAsyncioTestCase):
         from intelbras_mfr.const import DOMAIN
         self.hass.data[DOMAIN]={"managed_runtime":self.runtime}
 
+    async def test_write_readiness_projection_is_read_only_and_distinguishes_gates(self):
+        r = self.runtime
+        initial = await r.temporal_dashboard_snapshot("admin")
+        self.assertTrue(initial["ready"])
+        self.assertEqual(initial["readiness"], "ready")
+        r._allow_transmit = lambda: False
+        disabled = await r.temporal_dashboard_snapshot("admin")
+        self.assertFalse(disabled["ready"])
+        self.assertEqual(disabled["readiness"], "transmission_disabled")
+        self.assertFalse(disabled["transmitted"])
+        self.assertEqual(disabled["rows"][0]["can_reveal"], False)
+        r._allow_transmit = lambda: True
+        r.broker_state(False)
+        offline = await r.temporal_dashboard_snapshot("admin")
+        self.assertFalse(offline["ready"])
+        self.assertEqual(offline["readiness"], "communication_unavailable")
+        r.broker_state(True)
+        r.router.update_bridge_state("online")
+        r._require_idle_mailbox = lambda: (_ for _ in ()).throw(ValueError("private internal reason"))
+        pending = await r.temporal_dashboard_snapshot("admin")
+        self.assertFalse(pending["ready"])
+        self.assertEqual(pending["readiness"], "operation_pending")
+        self.assertNotIn("private internal reason", json.dumps(pending))
+        self.assertEqual(self.sent, [])
+
     def sealed(self):
         request=self.sent[-1]
         return RevealTests().seal(SimpleNamespace(request=request))

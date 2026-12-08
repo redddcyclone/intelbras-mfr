@@ -631,6 +631,24 @@ class ManagedCredentialRuntime:
         if op and (op["state"] not in _LOCAL_ACTION or op.get("mailbox_reconciled") is not True):
             raise ValueError("Previous administrative operation requires reconciliation")
 
+    def _write_readiness(self):
+        """Read-only projection of the existing transmission/mailbox gates.
+
+        Do not use this projection to authorize a write: actions revalidate
+        their own tickets and interlocks. Never expose raw exception text.
+        """
+        try:
+            self._ticket(transmit=True)
+        except ValueError:
+            if self._allow_transmit() is not True:
+                return "transmission_disabled"
+            return "communication_unavailable"
+        try:
+            self._require_idle_mailbox()
+        except ValueError:
+            return "operation_pending"
+        return "ready"
+
     async def _renewal_loop(self):
         # Delay startup; never transmit merely from discovery or setup.
         while not self._closed:
@@ -1035,19 +1053,15 @@ class ManagedCredentialRuntime:
             if self._closed or not self._started or self.persistence.fault:
                 raise ValueError("Registry unavailable")
             group = self._bound_person(profile_id, generation, group_id, expected_name)
-            can_start = True
-            try:
-                self._ticket(transmit=True)
-                self._require_idle_mailbox()
-            except ValueError:
-                can_start = False
+            readiness = self._write_readiness()
+            can_start = readiness == "ready"
             op = self._latest_operation()
             status = None
             if op and op["action"] == "enroll" and op["profile_id"] == profile_id:
                 status = self._enrollment_snapshot(op)
                 status["record_id"] = op["record_id"] if op["state"] == "confirmed" else None
             return {"profile_id": profile_id, "generation": generation, "group_id": group_id,
-                    "name": group["label"], "can_start": can_start, "enrollment": status,
+                    "name": group["label"], "can_start": can_start, "readiness": readiness, "enrollment": status,
                     "transmitted": False}
 
     def _temporal_schedule_zone(self):
@@ -1081,12 +1095,8 @@ class ManagedCredentialRuntime:
             gen = registry["generation"]
             state = GroupRegistryState(self.persistence.ieee_addr, data)
             now = self._now() // 1000
-            ready = True
-            try:
-                self._ticket(transmit=True)
-                self._require_idle_mailbox()
-            except ValueError:
-                ready = False
+            readiness = self._write_readiness()
+            ready = readiness == "ready"
             zone = self._temporal_schedule_zone()
             rows = []
             for row in registry["credentials"]:
@@ -1113,7 +1123,7 @@ class ManagedCredentialRuntime:
             if op and op["action"] in ("temporal_create", "temporal_edit", "temporal_delete"):
                 operation = {k: op[k] for k in ("operation_id", "action", "state", "kind", "label", "record_id")}
                 operation["mailbox_reconciled"] = op.get("mailbox_reconciled") is True
-            return {"model_id": "LC0001", "generation": gen, "now": now, "ready": ready,
+            return {"model_id": "LC0001", "generation": gen, "now": now, "ready": ready, "readiness": readiness,
                     "suggested_reference": next((n for n in range(1,256) if n not in used), None),
                     "suggested_schedule_reference": next((n for n in range(1,256) if n not in scheduled_used), None),
                     "schedule_time_zone": zone,

@@ -342,6 +342,14 @@ const registryPrefix=(d,fields,h)=>{
   const TAG='intelbras-mfr-enrollment-mode-card', domain='intelbras_mfr';
   if(customElements.get(TAG))return;
   const valid=m=>['Digital','PIN'].includes(m);
+  const managedReadinessNotice=(reason,tr)=>{
+    switch(reason){
+      case 'transmission_disabled':return tr('Controle da fechadura desativado.','Lock control is disabled.');
+      case 'communication_unavailable':return tr('Comunicação indisponível. Confira a conexão.','Communication unavailable. Check the connection.');
+      case 'operation_pending':return tr('Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.');
+      default:return tr('Operação indisponível no momento.','Operation currently unavailable.');
+    }
+  };
   class EnrollmentModeCard extends HTMLElement {
     constructor(){super();this.attachShadow({mode:'open'});this._epoch=0;this._seq=0;this._saving=false;this._data=null;this._error='';}
     setConfig(c){this._config=c;this._build();this._sync();}
@@ -407,7 +415,7 @@ const epoch=this._epoch,conn=this._h.connection;
       if(this._managedInput)this._managedInput.disabled=!enabled;
       if(this._startButton)this._startButton.disabled=!enabled||!this._managedLabel?.trim();
       const english=enrollmentEnglish(this._h),msg=(pt,en)=>english?en:pt;
-      this._notice.textContent=this._error||(!d?msg('Cadastro indisponível.','Enrollment unavailable.'):!d.can_start?msg('Aguarde a conclusão ou revisão da operação pendente.','Wait for completion or review of the pending operation.'):'');
+      this._notice.textContent=this._error||(!d?msg('Cadastro indisponível.','Enrollment unavailable.'):!d.can_start?managedReadinessNotice(d.readiness,msg):'');
       let progress='';
       if(e){
         const total=e.expected_readings,n=e.observed_readings;
