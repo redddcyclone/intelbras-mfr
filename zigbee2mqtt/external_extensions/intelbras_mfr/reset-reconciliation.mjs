@@ -24,7 +24,7 @@ export class ResetReconciliation {
     target(ieeeAddr,networkAddress){
         const p=this.ports;
         if(!p.isLive()||p.targetIeee()!==normalizedIeee(ieeeAddr)||p.modelId()!=='LC0001'||
-            p.transport()?.name!=='Ember (experimental)'||!p.acceptsSource(networkAddress)||
+            p.transport()?.capabilities?.acknowledgedEp0!==true||!p.acceptsSource(networkAddress)||
             p.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_managed_credentials!==true||
             !p.mqttGuardReady()||p.mqttContext.getStore()?.blocked!==false)
             fail('reset reconciliation requires enabled managed credentials and fresh MQTT for active lock');

@@ -1,3 +1,4 @@
+import {sendMfr7000CredentialTrial,sendMfr7000TemporaryTrial,sendMfr7000DynamicTrial} from './lc0001-link.mjs';
 // Credential application evidence and private temporal PIN material.
 // HA owns user metadata. Mailbox and PIN vault are committed atomically.
 import {fail,normalizedIeee} from './common.mjs';
@@ -30,9 +31,9 @@ export class ManagedCredentials {
     target(ieeeAddr,networkAddress){
         const p=this.ports;
         if(!p.isLive()||p.targetIeee()!==normalizedIeee(ieeeAddr)||p.modelId()!=='LC0001'||
-            p.transport()?.name!=='Ember (experimental)'||!p.acceptsSource(networkAddress)||
+            p.transport()?.capabilities?.acknowledgedEp0!==true||!p.acceptsSource(networkAddress)||
             !this.enabled(ieeeAddr)||!p.mqttGuardReady()||p.mqttContext.getStore()?.blocked!==false)
-            fail('managed credentials require enabled option, active Ember target and fresh MQTT');
+            fail('managed credentials require enabled option, active raw EP0 target and fresh MQTT');
     }
     publish(row){
         const result={version:1,operation_id:row.operation_id,model_id:'LC0001',ieee_addr:row.ieee_addr,
@@ -70,7 +71,7 @@ export class ManagedCredentials {
             this.progress(j,'cancel_submitting',{cancel_id:row.cancel_id});
             try{
                 const receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId,operation:'credential.cancel'},
-                    ()=>this.ports.transport().sendMfr7000CredentialTrial({destination:networkAddress,transactionId,
+                    ()=>sendMfr7000CredentialTrial(this.ports.transport(),{destination:networkAddress,transactionId,
                         ieeeAddr,action:'CLOSE',kind:KIND[row.kind],group:row.group_id}));
                 j.cancel.accepted=receipt?.accepted===true;
                 if(!j.cancel.accepted)fail('cancel not accepted');
@@ -228,13 +229,13 @@ export class ManagedCredentials {
             const destination=networkAddress,transactionId=job.transactionId;
             try{
                 const receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId,operation:op},
-                    ()=>temporal?(p.kind==='dynamic'?this.ports.transport().sendMfr7000DynamicTrial({
+                    ()=>temporal?(p.kind==='dynamic'?sendMfr7000DynamicTrial(this.ports.transport(),{
                         destination,transactionId,ieeeAddr,record:{...p.profile,pin:secret}
-                    }):this.ports.transport().sendMfr7000TemporaryTrial({destination,transactionId,ieeeAddr,
+                    }):sendMfr7000TemporaryTrial(this.ports.transport(),{destination,transactionId,ieeeAddr,
                         action:action.slice(9).toUpperCase(),profile:{...p.profile,pin:secret,slot:row.slot??0}
-                    })):action==='group_delete'?this.ports.transport().sendMfr7000TemporaryTrial({
+                    })):action==='group_delete'?sendMfr7000TemporaryTrial(this.ports.transport(),{
                         destination,transactionId,ieeeAddr,action:'DELETE_EMPTY_GROUP',group:row.group_id
-                    }):this.ports.transport().sendMfr7000CredentialTrial({destination,transactionId,ieeeAddr,
+                    }):sendMfr7000CredentialTrial(this.ports.transport(),{destination,transactionId,ieeeAddr,
                         action:action==='enroll'?'START':'DELETE',kind:KIND[row.kind],group:row.group_id,
                         ...(action==='delete'?{slot:row.slot}:{})}));
                 job.accepted=receipt?.accepted===true;

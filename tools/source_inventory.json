@@ -120,6 +120,7 @@
   "zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/common.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/ember.mjs",
+  "zigbee2mqtt/external_extensions/intelbras_mfr/lc0001-link.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/managed-credentials.mjs",
   "zigbee2mqtt/external_extensions/intelbras_mfr/model_catalog.json",

@@ -22,3 +22,8 @@ Não envie PINs, chaves, payloads, backups, logs de depuração integrais, ender
 ## Referência técnica
 
 Consulte [Protocolo proprietário: trailer RX da MFR 3000 V](protocolo.md) para o formato de mensagens e os limites da evidência das capturas históricas.
+
+
+## Testes experimentais cruzados de transporte (branch MFR 7000)
+
+A implementação do protocolo é compartilhada entre ZStack e Ember. MFR 7000 + ZStack e MFR 3000 V + Ember são combinações de hardware experimentais; testes simulados não comprovam a entrega ou recepção física. Verifique primeiro os eventos espontâneos e informe firmware, adaptador e versões do Z2M/herdsman. O Ember ainda depende da exposição dos frames ZDO não suportados pelo NCP; a extensão apenas lê a flag e não a modifica. Não comece por operações administrativas.

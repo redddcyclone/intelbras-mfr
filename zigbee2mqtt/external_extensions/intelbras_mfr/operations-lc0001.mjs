@@ -1,3 +1,4 @@
+import {sendMfr7000Volume,sendMfr7000RemoteTrial,sendMfr7000ClockTrial,sendMfr7000AuthorizationTrial,sendMfr7000CredentialTrial,sendMfr7000TemporaryTrial,sendMfr7000DynamicTrial} from './lc0001-link.mjs';
 // Model-specific operational service for the LC0001 plaintext protocol.
 // The extension injects explicit runtime ports; no inheritance, global lookup,
 // adapter internals, or access to the CBC operation state.
@@ -56,7 +57,7 @@ export class LC0001Operations {
         void this.pumpClockRequest();
     }
 
-    acceptsRx(source,responseSequence){return source==='EMBER_ZDO_RAW'&&responseSequence!==null;}
+    acceptsRx(_source,responseSequence){return Number.isInteger(responseSequence);}
     beforeRx(_sourceNwk,_responseSequence){/* No ZCL default response on LC0001. */}
 
     onConfirm({sourceEndpoint,transactionId,outcome,detail}){
@@ -119,10 +120,10 @@ export class LC0001Operations {
     trialTarget(ieeeAddr,networkAddress) {
         this.resetReconciliation.require(normalizedIeee(ieeeAddr),false);
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
-            this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
+            this.ports.transport()?.capabilities?.acknowledgedEp0!==true || !this.ports.acceptsSource(networkAddress) ||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_volume_trial!==true ||
             !this.ports.mqttGuardReady() || this.ports.mqttContext.getStore()?.blocked)
-            fail('MFR 7000 volume trial requires enabled option, active Ember target and fresh MQTT request');
+            fail('MFR 7000 volume trial requires enabled option, active raw EP0 target and fresh MQTT request');
     }
 
     trialReport(job,event,extra={}) {
@@ -158,7 +159,7 @@ export class LC0001Operations {
                 let receipt;
                 try {
                     receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'volumeTrial'},
-                        ()=>this.ports.transport().sendMfr7000Volume({destination:networkAddress,
+                        ()=>sendMfr7000Volume(this.ports.transport(),{destination:networkAddress,
                         transactionId:job.transactionId,ieeeAddr,volume,mode}));
                 } catch(error) {
                     this.trialReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
@@ -183,10 +184,10 @@ export class LC0001Operations {
         this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.managedAuthorization.legacyAllowed(ieeeAddr))fail('legacy remote trial disabled by managed authorization');
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
-            this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
+            this.ports.transport()?.capabilities?.acknowledgedEp0!==true || !this.ports.acceptsSource(networkAddress) ||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_remote_trial!==true ||
             !this.ports.mqttGuardReady() || this.ports.mqttContext.getStore()?.blocked!==false)
-            fail('MFR 7000 remote trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+            fail('MFR 7000 remote trial requires enabled option, active raw EP0 target and fresh non-retained MQTT publish');
     }
 
     remoteReport(job,event,extra={}) {
@@ -211,7 +212,7 @@ export class LC0001Operations {
                 let receipt;
                 try {
                     receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'remoteTrial'},
-                        ()=>this.ports.transport().sendMfr7000RemoteTrial({destination:networkAddress,
+                        ()=>sendMfr7000RemoteTrial(this.ports.transport(),{destination:networkAddress,
                         transactionId:job.transactionId,ieeeAddr,value}));
                 } catch(error) {
                     this.remoteReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
@@ -248,10 +249,10 @@ export class LC0001Operations {
     clockTarget(ieeeAddr,networkAddress) {
         this.resetReconciliation.require(normalizedIeee(ieeeAddr),false);
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
-            this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
+            this.ports.transport()?.capabilities?.acknowledgedEp0!==true || !this.ports.acceptsSource(networkAddress) ||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_clock_trial!==true ||
             !this.ports.mqttGuardReady() || this.ports.mqttContext.getStore()?.blocked!==false)
-            fail('MFR 7000 clock trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+            fail('MFR 7000 clock trial requires enabled option, active raw EP0 target and fresh non-retained MQTT publish');
     }
 
     clockReport(job,event,extra={}) {
@@ -277,7 +278,7 @@ export class LC0001Operations {
                 let receipt;
                 try {
                     receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'clockTrial'},
-                        ()=>this.ports.transport().sendMfr7000ClockTrial({destination:networkAddress,
+                        ()=>sendMfr7000ClockTrial(this.ports.transport(),{destination:networkAddress,
                         transactionId:job.transactionId,ieeeAddr,timeZone:zone}));
                 } catch(error) {
                     this.clockReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
@@ -294,7 +295,7 @@ export class LC0001Operations {
     clockRequestEnabled(ieeeAddr,networkAddress) {
         try{if(!this.resetReconciliation.allowed(ieeeAddr))return false;}catch{return false;}
         return this.ports.isLive()&&this.ports.targetIeee()===ieeeAddr&&this.ports.modelId()==='LC0001'&&
-            this.ports.transport()?.name==='Ember (experimental)'&&this.ports.acceptsSource(networkAddress)&&
+            this.ports.transport()?.capabilities?.acknowledgedEp0===true&&this.ports.acceptsSource(networkAddress)&&
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_auto_clock_trial===true;
     }
 
@@ -346,7 +347,7 @@ export class LC0001Operations {
                 this.clockAttempt=job;
                 this.clockReport(job,'automatic_clock_submitting');
                 const receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'requestedClock'},
-                    ()=>this.ports.transport().sendMfr7000ClockTrial({destination:job.networkAddress,
+                    ()=>sendMfr7000ClockTrial(this.ports.transport(),{destination:job.networkAddress,
                         transactionId:job.transactionId,ieeeAddr:job.ieeeAddr,timeZone:job.timeZone}));
                 this.clockReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
                 if(receipt.accepted)this.clockInitializedZone=job.timeZone;
@@ -362,10 +363,10 @@ export class LC0001Operations {
         this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.managedAuthorization.legacyAllowed(ieeeAddr))fail('legacy authorization trial disabled by managed authorization');
         if(!this.ports.isLive() || this.ports.targetIeee()!==normalizedIeee(ieeeAddr) || this.ports.modelId()!=='LC0001' ||
-            this.ports.transport()?.name!=='Ember (experimental)' || !this.ports.acceptsSource(networkAddress) ||
+            this.ports.transport()?.capabilities?.acknowledgedEp0!==true || !this.ports.acceptsSource(networkAddress) ||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.[persistent?'mfr7000_persistence_trial':'mfr7000_authorization_trial']!==true ||
             !this.ports.mqttGuardReady() || this.ports.mqttContext.getStore()?.blocked!==false)
-            fail('MFR 7000 authorization trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+            fail('MFR 7000 authorization trial requires enabled option, active raw EP0 target and fresh non-retained MQTT publish');
     }
 
     authorizationReport(job,event,extra={}) {
@@ -434,7 +435,7 @@ export class LC0001Operations {
                 let receipt;
                 try {
                     receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'authorizationTrial'},
-                        ()=>this.ports.transport().sendMfr7000AuthorizationTrial({destination:networkAddress,
+                        ()=>sendMfr7000AuthorizationTrial(this.ports.transport(),{destination:networkAddress,
                         transactionId:job.transactionId,ieeeAddr,record,value}));
                 } catch {
                     this.authorizationReport(job,'submit_error',{detail:'outcome uncertain; no retry'});
@@ -470,10 +471,10 @@ export class LC0001Operations {
     credentialTarget(ieeeAddr,networkAddress) {
         this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.ports.isLive()||this.ports.targetIeee()!==normalizedIeee(ieeeAddr)||this.ports.modelId()!=='LC0001'||
-            this.ports.transport()?.name!=='Ember (experimental)'||!this.ports.acceptsSource(networkAddress)||
+            this.ports.transport()?.capabilities?.acknowledgedEp0!==true||!this.ports.acceptsSource(networkAddress)||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_credential_trial!==true||
             !this.ports.mqttGuardReady()||this.ports.mqttContext.getStore()?.blocked!==false)
-            fail('MFR 7000 credential trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+            fail('MFR 7000 credential trial requires enabled option, active raw EP0 target and fresh non-retained MQTT publish');
     }
     credentialReport(job,event,extra={}) {
         const payload={model_id:'LC0001',ieee_addr:job.ieeeAddr,observed_at:new Date().toISOString(),
@@ -557,7 +558,7 @@ export class LC0001Operations {
                 this.credentialReport(job,'submitting');
                 let receipt;
                 try {receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'credentialTrial'},
-                        ()=>this.ports.transport().sendMfr7000CredentialTrial({destination:networkAddress,
+                        ()=>sendMfr7000CredentialTrial(this.ports.transport(),{destination:networkAddress,
                     transactionId:job.transactionId,ieeeAddr,action,kind,group,slot}));}
                 catch(_) {this.credentialReport(job,'submit_error',{detail:'uncertain; stop trial and review physically'});fail('credential trial submission uncertain');}
                 this.credentialReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});
@@ -619,10 +620,10 @@ export class LC0001Operations {
     temporaryTarget(ieeeAddr,networkAddress) {
         this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.ports.isLive()||this.ports.targetIeee()!==normalizedIeee(ieeeAddr)||this.ports.modelId()!=='LC0001'||
-            this.ports.transport()?.name!=='Ember (experimental)'||!this.ports.acceptsSource(networkAddress)||
+            this.ports.transport()?.capabilities?.acknowledgedEp0!==true||!this.ports.acceptsSource(networkAddress)||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_temporary_trial!==true||
             !this.ports.mqttGuardReady()||this.ports.mqttContext.getStore()?.blocked!==false)
-            fail('MFR 7000 temporary trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+            fail('MFR 7000 temporary trial requires enabled option, active raw EP0 target and fresh non-retained MQTT publish');
     }
     temporaryReport(job,event,extra={}) {
         const payload={model_id:'LC0001',ieee_addr:job.ieeeAddr,observed_at:new Date().toISOString(),transaction_id:job.transactionId,
@@ -692,7 +693,7 @@ export class LC0001Operations {
                 this.temporaryReport(job,'submitting',profile?{start:profile.start,end:profile.end,slot_ref:profile.slot}:{});
                 let receipt;
                 try{receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'temporaryTrial'},
-                        ()=>this.ports.transport().sendMfr7000TemporaryTrial({destination:networkAddress,
+                        ()=>sendMfr7000TemporaryTrial(this.ports.transport(),{destination:networkAddress,
                     transactionId:job.transactionId,ieeeAddr,action,profile,group}));}
                 catch(_){this.temporaryReport(job,'submit_error',{detail:'outcome unknown; no retry'});fail('temporary trial submission uncertain');}
                 job.accepted=receipt.accepted;
@@ -742,10 +743,10 @@ export class LC0001Operations {
     dynamicTarget(ieeeAddr,networkAddress) {
         this.resetReconciliation.require(normalizedIeee(ieeeAddr),true);
         if(!this.ports.isLive()||this.ports.targetIeee()!==normalizedIeee(ieeeAddr)||this.ports.modelId()!=='LC0001'||
-            this.ports.transport()?.name!=='Ember (experimental)'||!this.ports.acceptsSource(networkAddress)||
+            this.ports.transport()?.capabilities?.acknowledgedEp0!==true||!this.ports.acceptsSource(networkAddress)||
             this.ports.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr7000_dynamic_trial!==true||
             !this.ports.mqttGuardReady()||this.ports.mqttContext.getStore()?.blocked!==false)
-            fail('MFR 7000 dynamic trial requires enabled option, active Ember target and fresh non-retained MQTT publish');
+            fail('MFR 7000 dynamic trial requires enabled option, active raw EP0 target and fresh non-retained MQTT publish');
     }
     dynamicReport(job,event,extra={}){
         const payload={model_id:'LC0001',ieee_addr:job.ieeeAddr,observed_at:new Date().toISOString(),
@@ -782,7 +783,7 @@ export class LC0001Operations {
                 this.dynamicReport(job,'submitting');
                 let receipt;
                 try{receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation:'dynamicTrial'},
-                        ()=>this.ports.transport().sendMfr7000DynamicTrial({destination:networkAddress,transactionId:job.transactionId,ieeeAddr,record}));}
+                        ()=>sendMfr7000DynamicTrial(this.ports.transport(),{destination:networkAddress,transactionId:job.transactionId,ieeeAddr,record}));}
                 catch(_){this.dynamicReport(job,'submit_error',{detail:'outcome unknown; wait for expiry; no retry'});fail('dynamic trial submission uncertain');}
                 job.accepted=receipt.accepted;
                 this.dynamicReport(job,receipt.accepted?'transport_accepted':'transport_rejected',{detail:receipt.detail});

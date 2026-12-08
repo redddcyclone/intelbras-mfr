@@ -60,6 +60,11 @@ class ZStackTransport {
     nextTransactionId() { return this.adapter.nextTransactionID(); }
 
     async sendFrame({destination, sourceEndpoint, transactionId, data, requestAck = false}) {
+        if(!this.isLive()||!this.acceptsSource(destination)||!Number.isInteger(destination)||
+            destination<=0||destination>0xfff7||![0,1].includes(sourceEndpoint)||
+            !Number.isSafeInteger(transactionId)||transactionId<0||transactionId>255||
+            typeof requestAck!=='boolean'||!Buffer.isBuffer(data)||data.length<1||data.length>MAX_PAYLOAD)
+            fail('invalid ZStack frame or inactive target');
         const response = await this.adapter.znp.request(AF, 'dataRequest', {
             dstaddr:destination, destendpoint:0, srcendpoint:sourceEndpoint,
             clusterid:CLUSTER, transid:transactionId, options:requestAck ? AF_ACK_REQUEST : 0,
@@ -119,14 +124,12 @@ class ZStackTransport {
         const sourceNwk = payload.readUInt16LE(0);
         if (!this.acceptsSource(sourceNwk)) return;
         // The adapter delivers the sequence separately from the message data.
-        const ciphertext = payload.subarray(9);
-        if (ciphertext.length < 16 || ciphertext.length > MAX_PAYLOAD - 1 ||
-            ciphertext.length % 16 !== 0) return;
-        const aps = Buffer.concat([Buffer.from([payload[6]]), ciphertext]);
+        const message = payload.subarray(9);
+        if (message.length < 3 || message.length > MAX_PAYLOAD - 1) return;
+        const aps = Buffer.concat([Buffer.from([payload[6]]), message]);
         this.onRx({source:'ZDO_MSG_CB_INCOMING_RAW', sourceNwk, aps, responseSequence:payload[6], metadata:{
             zdo_sequence: payload[6],
             zdo_security_use: payload[5],
-            zdo_ciphertext_bytes: ciphertext.length,
         }});
     }
 

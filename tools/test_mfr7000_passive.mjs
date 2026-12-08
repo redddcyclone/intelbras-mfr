@@ -136,9 +136,37 @@ class EmberAdapter {
     }
     checkInterpanLock(){}
 }
+const useZStack=process.env.MFR_TEST_TRANSPORT==='zstack';
+class ZStackAdapter {
+    constructor(){
+        this.frames=[];this.id=0;this.znp=new EventEmitter();this.znp.transport=new EventEmitter();
+        this.queue={execute:fn=>Promise.resolve().then(fn)};
+        this.znp.request=async(subsystem,command,p)=>{
+            if(command==='dataRequest'){
+                assert.equal(subsystem,4);assert.equal(p.destendpoint,0);assert.equal(p.len,p.data.length);
+                assert.equal(p.clusterid,0xfa0);assert.equal(p.srcendpoint,0);assert.equal(p.options,0x10);
+                this.frames.push([0,p.dstaddr,{profileId:0,clusterId:p.clusterid,sourceEndpoint:p.srcendpoint,
+                    destinationEndpoint:p.destendpoint,options:0x40},p.transid,p.data]);
+            }
+            return {payload:{status:0}};
+        };
+    }
+    nextTransactionID(){return this.id=(this.id+1)&255;}
+    checkInterpanLock(){}
+}
+function znpRx(adapter,hex,overrides,sender){
+    // ZNP ZDO_MSG_CB_INCOMING: source, broadcast, cluster, security,
+    // sequence, MAC destination, then message contents without sequence.
+    const aps=Buffer.from(hex,'hex'),p=Buffer.alloc(9+aps.length-1);
+    p.writeUInt16LE(sender,0);p.writeUInt16LE(overrides.clusterId??0xfa0,3);p[6]=aps[0];aps.subarray(1).copy(p,9);
+    const frame=Buffer.concat([Buffer.from([0xfe,p.length,0x45,0xff]),p,Buffer.alloc(1)]);
+    for(let i=1;i<frame.length-1;i++)frame[frame.length-1]^=frame[i];
+    adapter.znp.transport.emit('data',frame.subarray(0,3));
+    adapter.znp.transport.emit('data',frame.subarray(3));
+}
 async function fixture(t){
     const dir=await mkdtemp(join(tmpdir(),'mfr7000-passive-'));
-    const adapter=new EmberAdapter(),dev={ieeeAddr,networkAddress,modelID:modelId,manufacturerName:'REXENSE'};
+    const adapter=useZStack?new ZStackAdapter():new EmberAdapter(),dev={ieeeAddr,networkAddress,modelID:modelId,manufacturerName:'REXENSE'};
     const entity={options:{mfr_basic_controls:true}},client=new EventEmitter(),pub=[],native=[];
     const controller={adapter,getDevices:()=>[dev],getDeviceByIeeeAddr:a=>a===ieeeAddr?dev:null};
     let lastRequest;
@@ -158,14 +186,27 @@ async function fixture(t){
     t.after(async()=>{await ext.nativePublishTail;await ext.stop();await rm(dir,{recursive:true,force:true})});
     await ext.start();
     const frame={profileId:0,clusterId:0xfa0,sourceEndpoint:0,destinationEndpoint:0,options:0};
-    const rx=(hex,overrides={},sender=networkAddress)=>adapter.ezsp.emit('zdoResponse',{...frame,...overrides},sender,Buffer.from(hex,'hex'));
+    const rx=(hex,overrides={},sender=networkAddress)=>{
+        if(useZStack){
+            // ZNP raw callback does not expose APS fragmentation flags.
+            if(overrides.options)return;
+            znpRx(adapter,hex,overrides,sender);
+        }else adapter.ezsp.emit('zdoResponse',{...frame,...overrides},sender,Buffer.from(hex,'hex'));
+    };
+    const confirm=(status,type,destination,frame,tag)=>{
+        if(useZStack){
+            assert.equal(type,0);assert.equal(destination,networkAddress);
+            adapter.znp.emit('received',{subsystem:4,command:{name:'dataConfirm'},
+                payload:{endpoint:frame.sourceEndpoint,transid:tag,status:status===0x41?0xf0:status}});
+        }else adapter.ezsp.emit('messageSent',status,type,destination,frame,tag);
+    };
     const packet=(method,args,flags={cmd:'publish',retain:false,dup:false})=>{
         client.emit('message','trial/lock/set',Buffer.from(JSON.stringify({method,args})),flags);
         return lastRequest;
     };
-    return {ext,adapter,rx,pub,native,dev,entity,packet};
+    return {ext,adapter,rx,confirm,pub,native,dev,entity,packet};
 }
-test('real extension + Ember callback: 78 frames, heartbeat, dedup, no radio TX or false alarm/battery/RTC',async t=>{
+test('real extension + selected coordinator callback: 78 frames, heartbeat, dedup, no radio TX or false alarm/battery/RTC',async t=>{
     const f=await fixture(t);
     for(const hex of samples)f.rx(hex);
     f.rx(samples[0]); // identical repeat inside dedup window
@@ -217,11 +258,11 @@ for(const mode of ['plaintext']) {
         assert.equal(type,0);assert.equal(destination,networkAddress);
         assert.equal(frame.sourceEndpoint,0);assert.equal(frame.destinationEndpoint,0);
         assert.equal(frame.profileId,0);assert.equal(frame.clusterId,0xfa0);
-        assert.ok(tag>=128&&tag<=255);assert.equal(data.length,9);
+        assert.ok(tag>=(useZStack?0:128)&&tag<=255);assert.equal(data.length,9);
         assert.equal(data.subarray(1).toString('hex'),'0400051304000103');
         assert.equal(frame.options&0x0040,0x0040);
         assert.equal(f.native.length,0);
-        f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+        f.confirm(0,type,destination,{...frame,sequence:1},tag);
         f.rx('44050005d304000103'); // obsolete opcode must not count as an echo
         f.rx('450500051304000103');
         await f.ext.nativePublishTail;
@@ -795,7 +836,7 @@ for(const value of [0,1]){
         assert.equal(frame.sourceEndpoint,0);assert.equal(frame.destinationEndpoint,0);
         assert.equal(frame.options&0x40,0x40);assert.equal(destination,networkAddress);
         assert.equal(f.native.length,0);
-        f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+        f.confirm(0,type,destination,{...frame,sequence:1},tag);
         f.rx('4405000730000003000001'); // other opcode is not a 31 reply
         f.rx('4505000731000003030001');
         f.rx('4605000731000003000001');
@@ -862,7 +903,7 @@ test('clock trial rejects stale MQTT and invalid zones, observes UTC without cla
     assert.equal(data.readUInt32BE(4)-data.readUInt32BE(8),10800);
     assert.equal(frame.options&0x40,0x40);assert.equal(frame.profileId,0);
     assert.equal(frame.sourceEndpoint,0);assert.equal(frame.destinationEndpoint,0);
-    f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+    f.confirm(0,type,destination,{...frame,sequence:1},tag);
     const event=Buffer.from('6b23000a00000000000801000101','hex');
     event.writeUInt32BE(Math.floor(Date.now()/1000),5);
     f.rx(event.toString('hex'));
@@ -895,7 +936,7 @@ test('authorization trial isolates two generated records, requires registration 
         assert.equal(frame.options&0x40,0x40);
         const code=data.subarray(21).toString('ascii');
         assert.match(code,/^\d{8}$/);
-        f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+        f.confirm(0,type,destination,{...frame,sequence:1},tag);
         f.rx((slot==='A'?'51':'52')+'05000730000003000001');
         f.ext.lc0001.authorizationAttempt.at-=46000; // simulate elapsed guard
         return code;
@@ -927,7 +968,7 @@ test('persistent authorization trial recovers only a confirmed owner-approved re
     const send=(fixture,action)=>fixture.packet('mfr7000AuthorizationTrial',{...args,action});
     const confirm=(fixture,seq)=>{
         const [type,destination,frame,tag]=fixture.adapter.frames.at(-1);
-        fixture.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+        fixture.confirm(0,type,destination,{...frame,sequence:1},tag);
         fixture.rx(seq+'05000730000003000001');
     };
     await send(f,'REGISTER_P');
@@ -1123,7 +1164,7 @@ test('temporary trial: captured OTP/create/delete and scheduled edit envelopes, 
     const confirm=(hex)=>{
         const [type,destination,frame,tag]=f.adapter.frames.at(-1);
         assert.equal(frame.options&0x40,0x40);
-        f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+        f.confirm(0,type,destination,{...frame,sequence:1},tag);
         f.rx(hex);f.ext.lc0001.temporaryAttempt.at-=46000;
     };
     await assert.rejects(send('CREATE',{category:0,reference:4}),/requires/);
@@ -1210,7 +1251,7 @@ test('dynamic PIN C1 trial: fixed 5 minute expiry, no duplicate creation or dele
     assert.equal((await stat(f.ext.lc0001.dynamicStore.path)).mode&0o777,0o600);
     f.rx('51c1000100');
     assert.equal(f.ext.lc0001.dynamicStore.read().status,'pending');
-    f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+    f.confirm(0,type,destination,{...frame,sequence:1},tag);
     assert.equal(f.ext.lc0001.dynamicStore.read().status,'confirmed');
     assert.ok(f.pub.some(x=>x.data.event==='dynamic_pin_saved'));
     f.ext.lc0001.dynamicAttempt.at-=46000;
@@ -1322,7 +1363,7 @@ test('LC0001 uses common transport evidence and rejects duplicate delivery',asyn
     assert.equal(record.operation,'volumeTrial');
     assert.equal(record.local,'accepted');
     assert.equal(record.delivery,null);
-    f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+    f.confirm(0,type,destination,{...frame,sequence:1},tag);
     [record]=f.ext.transactions.snapshot();
     assert.equal(record.delivery,'confirmed');
     assert.equal(f.ext.transactions.acceptConfirmation({sourceEndpoint:0,transactionId:record.transactionId,outcome:'confirmed'}),false);
@@ -1342,7 +1383,7 @@ test('v1 LC0001 volume preserves trial opt-in and publishes only transport evide
     assert.equal((await f.packet('executeOperationV1',args)).transportAccepted,true);
     assert.equal(f.adapter.frames.length,1);
     const [type,destination,frame,tag]=f.adapter.frames.at(-1);
-    f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+    f.confirm(0,type,destination,{...frame,sequence:1},tag);
     const rows=f.pub.filter(x=>x.topic==='intelbras_mfr/operation_result_v1').map(x=>x.data);
     assert.equal(rows.at(-2).submission,'accepted');
     assert.equal(rows.at(-1).delivery,'confirmed');
@@ -1359,7 +1400,7 @@ function managedRequest(f,operation,parameters={},id='a'){
 }
 function managedAck(f){
     const [type,destination,frame,tag]=f.adapter.frames.at(-1);
-    f.adapter.ezsp.emit('messageSent',0,type,destination,{...frame,sequence:1},tag);
+    f.confirm(0,type,destination,{...frame,sequence:1},tag);
 }
 const replaceConsent={confirm:'OWNER_APPROVED_REPLACE_REMOTE_AUTHORIZATION'};
 test('managed authorization persists pending before confirmation, survives restart, renews same code and handles refusal',async t=>{

@@ -42,9 +42,24 @@ class ZStackAdapter {
     resume(){const gate=this.gate;this.gate=null;gate?.resolve();}
 }
 
+const useEmber=process.env.MFR_TEST_TRANSPORT==='ember';
+class EmberAdapter extends ZStackAdapter {
+    constructor(){
+        super();this.ezsp=new EventEmitter();
+        this.ezsp.nextSendSequence=()=>this.nextTransactionID();
+        this.ezsp.ezspGetConfigurationValue=async()=>[0,2];
+        this.ezsp.ezspSendUnicast=async(type,dstaddr,frame,tag,data)=>{
+            assert.equal(type,0);assert.equal(frame.clusterId,0xfa0);
+            assert.equal(frame.sourceEndpoint,0);assert.equal(frame.destinationEndpoint,0);
+            assert.equal(frame.profileId,0);assert.equal(frame.options&0x40,0);
+            this.frames.push({dstaddr,data,transid:tag,srcendpoint:frame.sourceEndpoint});
+            return [0,tag];
+        };
+    }
+}
 async function fixture(t) {
     const dir=await mkdtemp(join(tmpdir(),'mfr-guard-test-'));
-    const adapter=new ZStackAdapter(), client=new EventEmitter();
+    const adapter=useEmber?new EmberAdapter():new ZStackAdapter(), client=new EventEmitter();
     const dev={ieeeAddr,networkAddress,modelID:'4UYLTLTE',manufacturerName:'REXENSE'};
     const entity={options:{mfr_basic_controls:true}};
     let devices=[dev], ext, lastRequest;

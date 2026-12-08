@@ -1,3 +1,4 @@
+import {sendMfr7000AuthorizationTrial} from './lc0001-link.mjs';
 // LC0001 managed remote authorization. The store is the durable authority;
 // a successful local send or delivery alone is never registration evidence.
 import {randomInt} from 'node:crypto';
@@ -31,10 +32,10 @@ export class RemoteAuthorization {
     target(ieeeAddr,networkAddress){
         const p=this.ports;
         if(!p.isLive()||p.targetIeee()!==normalizedIeee(ieeeAddr)||p.modelId()!=='LC0001'||
-            p.transport()?.name!=='Ember (experimental)'||!p.acceptsSource(networkAddress)||
+            p.transport()?.capabilities?.acknowledgedEp0!==true||!p.acceptsSource(networkAddress)||
             p.zigbee?.resolveEntity?.(ieeeAddr)?.options?.[OPTION]!==true||
             !p.mqttGuardReady()||p.mqttContext.getStore()?.blocked!==false)
-            fail('managed remote authorization requires explicit option, active Ember target and fresh MQTT request');
+            fail('managed remote authorization requires explicit option, active raw EP0 target and fresh MQTT request');
     }
 
     report(job,event,extra={}){
@@ -120,7 +121,7 @@ export class RemoteAuthorization {
             this.report(job,'submitting',{expires_at:record.end});
             try{
                 const receipt=await this.ports.transactions.submit(lease,{sourceEndpoint:0,transactionId:job.transactionId,operation},
-                    ()=>this.ports.transport().sendMfr7000AuthorizationTrial({destination:networkAddress,transactionId:job.transactionId,ieeeAddr,record,value}));
+                    ()=>sendMfr7000AuthorizationTrial(this.ports.transport(),{destination:networkAddress,transactionId:job.transactionId,ieeeAddr,record,value}));
                 job.accepted=receipt?.accepted===true;
                 if(!job.accepted)fail('local submission not accepted');
                 this.report(job,'local_transport_accepted');

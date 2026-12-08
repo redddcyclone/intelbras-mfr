@@ -22,3 +22,8 @@ Do not share PINs, keys, payloads, backups, complete debug logs, IEEE addresses 
 ## Technical reference
 
 See [Proprietary protocol: MFR 3000 V RX trailer](protocol.md) for message framing and the limitations of historical capture evidence.
+
+
+## Experimental cross-transport testing (MFR 7000 branch)
+
+The protocol implementation is shared across ZStack and Ember. MFR 7000 + ZStack and MFR 3000 V + Ember are experimental hardware combinations; synthetic transport tests do not establish real delivery or receive support. First verify spontaneous events and report coordinator firmware, adapter and Z2M/herdsman versions. Ember still requires its NCP to expose unsupported ZDO frames; the extension only reads the flag and does not modify it. Never begin with administrative writes.

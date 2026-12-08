@@ -33,6 +33,10 @@ jobs:
       - run: python tools/test_managed_service_boundary.py
       - run: python tools/test_pin_reveal.py
       - run: node --test tools/test_pin_browser_crypto.mjs tools/test_remote_access_events.mjs tools/test_page_readiness.mjs tools/test_native_mqtt_guard.mjs tools/test_mfr7000_passive.mjs tools/test_transaction_coordinator.mjs tools/test_operation_contract.mjs
+      - name: Cross-check LC0001 on ZStack
+        run: MFR_TEST_TRANSPORT=zstack node --test tools/test_mfr7000_passive.mjs
+      - name: Cross-check CBC on Ember
+        run: MFR_TEST_TRANSPORT=ember node --test tools/test_native_mqtt_guard.mjs
       - run: python tools/package.py --build
       - name: Generate checksums
         working-directory: dist

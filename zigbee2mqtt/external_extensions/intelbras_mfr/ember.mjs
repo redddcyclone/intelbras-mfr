@@ -1,5 +1,4 @@
 import {CLUSTER, MAX_PAYLOAD, fail} from './common.mjs';
-import {encodeMfr7000DynamicTrial, MFR7000_DYNAMIC_SECONDS, encodeMfr7000TemporaryTrial, encodeMfr7000CredentialTrial, encodeMfr7000Volume, encodeMfr7000RemoteTrial, encodeMfr7000ClockTrial, encodeMfr7000AuthorizationTrial, encodeMfr7000ManagedAuthorization, encodeMfr7000AuthorizedControl, validateMfr7000Outbound} from './codec-lc0001.mjs';
 
 const DIRECT = 0;
 const PROFILE_ZDO = 0x0000;
@@ -13,15 +12,13 @@ const STATUS_OK = 0;
 const STATUS_MAC_INDIRECT_TIMEOUT = 0x0041;
 const TAG_MAX_AGE_MS = 60000;
 const validNwk = n => Number.isInteger(n) && n > 0 && n <= 0xfff7;
-const validPayload = data => Buffer.isBuffer(data) && data.length >= 17 &&
-    data.length <= MAX_PAYLOAD && (data.length - 1) % 16 === 0;
 const statusText = status => Number.isInteger(status) ? `0x${status.toString(16).padStart(4, '0')}` : 'unknown';
 
 /** Experimental Ember transport. The existing EZSP callbacks expose complete
  * APS payloads; no second serial connection or runtime adapter patches.
  */
 export class EmberTransport {
-    constructor(adapter, logger, {isLive, acceptsSource, modelForSource=()=>null, onRx, onConfirm}) {
+    constructor(adapter, logger, {isLive, acceptsSource, onRx, onConfirm}) {
         if (adapter?.constructor?.name !== 'EmberAdapter' ||
             typeof adapter.queue?.execute !== 'function' || typeof adapter.checkInterpanLock !== 'function' ||
             typeof adapter.ezsp?.on !== 'function' || typeof adapter.ezsp?.removeListener !== 'function' ||
@@ -34,13 +31,12 @@ export class EmberTransport {
         this.logger = logger;
         this.isLive = isLive;
         this.acceptsSource = acceptsSource;
-        this.modelForSource = modelForSource;
         this.onRx = onRx;
         this.onConfirm = onConfirm;
         this.running = false;
         this.transaction = 0;
         this.pending = new Map();
-        this.trialTag=0x7f;
+        this.applicationTag=0x7f;
         this.zdoListener = (frame, sender, data) => this.receive(frame, sender, data, true);
         this.apsListener = (type, frame, _lqi, sender, data) => {
             if (type === 0 || type === 1) this.receive(frame, sender, data, false);
@@ -92,13 +88,12 @@ export class EmberTransport {
             frame.destinationEndpoint !== (zdo ? 0 : 1) ||
             frame.profileId !== (zdo ? PROFILE_ZDO : PROFILE_HA) ||
             (frame.options & APS_FRAGMENT) || !this.acceptsSource(sender)) return;
-        const trial=this.modelForSource(sender)==='LC0001';
-        if(trial ? (!zdo || !Buffer.isBuffer(data) || data.length<4 || data.length>MAX_PAYLOAD) : !validPayload(data))return;
+        if(!Buffer.isBuffer(data)||data.length<(zdo?4:1)||data.length>MAX_PAYLOAD)return;
         try {
             if (zdo) {
                 // EZSP includes the sequence byte in messageContents already.
                 this.onRx({source:'EMBER_ZDO_RAW', sourceNwk:sender, aps:Buffer.from(data),
-                    responseSequence:data[0], metadata:{zdo_sequence:data[0], ...(trial?{zdo_plaintext_bytes:data.length-1}:{zdo_ciphertext_bytes:data.length-1})}});
+                    responseSequence:data[0], metadata:{zdo_sequence:data[0]}});
             } else {
                 // Preserve the non-ZDO passive path, without synthesizing an ACK.
                 this.onRx({source:'EMBER_APS_RAW', sourceNwk:sender, aps:Buffer.from(data)});
@@ -108,71 +103,11 @@ export class EmberTransport {
         }
     }
 
-    async sendFrame({destination, sourceEndpoint, transactionId, data, requestAck = false}) {
-        if(this.modelForSource(destination)==='LC0001')fail('MFR 7000 generic transport is receive-only');
-        return this.#submit({destination,sourceEndpoint,transactionId,data,requestAck,trial:false});
-    }
-
-    async sendMfr7000Volume({destination,transactionId,ieeeAddr,volume,mode}) {
-        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 volume trial requires selected LC0001');
-        const data=encodeMfr7000Volume({ieeeAddr,volume,mode});
-        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:true});
-    }
-
-    async sendMfr7000RemoteTrial({destination,transactionId,ieeeAddr,value}) {
-        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 remote trial requires selected LC0001');
-        const data=encodeMfr7000RemoteTrial({ieeeAddr,value});
-        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'remote'});
-    }
-
-    async sendMfr7000ClockTrial({destination,transactionId,ieeeAddr,timeZone}) {
-        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 clock trial requires selected LC0001');
-        const data=encodeMfr7000ClockTrial({ieeeAddr,timeZone});
-        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'clock'});
-    }
-
-    async sendMfr7000AuthorizationTrial({destination,transactionId,ieeeAddr,record,value}) {
-        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 authorization trial requires selected LC0001');
-        const now=Math.floor(Date.now()/1000);
-        if(!record||record.start>now||record.end<=now)fail('authorization trial record unavailable or expired');
-        const register=value===null;
-        const managed=record.version===2;
-        const data=register ? (managed?encodeMfr7000ManagedAuthorization({ieeeAddr,...record}):
-            encodeMfr7000AuthorizationTrial({ieeeAddr,...record})) :
-            encodeMfr7000AuthorizedControl({ieeeAddr,code:record.code,value});
-        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,
-            trial:register?(managed?'auth_managed_register':'auth_register'):'auth_control'});
-    }
-
-    async sendMfr7000CredentialTrial({destination,transactionId,ieeeAddr,action,kind,group,slot}) {
-        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 credential trial requires selected LC0001');
-        const data=encodeMfr7000CredentialTrial({ieeeAddr,action,kind,group,slot});
-        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'credential'});
-    }
-
-    async sendMfr7000TemporaryTrial({destination,transactionId,ieeeAddr,action,profile,group}) {
-        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 temporary trial requires selected LC0001');
-        const data=encodeMfr7000TemporaryTrial({ieeeAddr,action,profile,group});
-        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'temporary'});
-    }
-
-    async sendMfr7000DynamicTrial({destination,transactionId,ieeeAddr,record}) {
-        if(this.modelForSource(destination)!=='LC0001')fail('MFR 7000 dynamic trial requires selected LC0001');
-        const now=Math.floor(Date.now()/1000);
-        if(!record||record.start>now||record.end<=now||record.end-now>MFR7000_DYNAMIC_SECONDS)
-            fail('dynamic PIN trial record outside its validity');
-        const data=encodeMfr7000DynamicTrial({ieeeAddr,...record});
-        return this.#submit({destination,sourceEndpoint:0,transactionId,data,requestAck:true,trial:'dynamic'});
-    }
-
-    async #submit({destination,sourceEndpoint,transactionId,data,requestAck,trial}) {
+    async sendFrame({destination,sourceEndpoint,transactionId,data,requestAck=false}) {
         if (!this.running || !this.isLive() || !validNwk(destination) || !this.acceptsSource(destination) ||
             !Number.isSafeInteger(transactionId) ||
-            !(trial ? (sourceEndpoint===0 && requestAck && Buffer.isBuffer(data) &&
-                validateMfr7000Outbound(trial,data)) :
-                ((sourceEndpoint === 0 && !requestAck && validPayload(data)) ||
-                 (sourceEndpoint === 1 && requestAck && Buffer.isBuffer(data) && data.length === 5 &&
-                  data[0] === 0x18 && data[2] === 0x0b && data[3] === 0 && data[4] === 0)))) {
+            ![0,1].includes(sourceEndpoint) || typeof requestAck!=='boolean' ||
+            !Buffer.isBuffer(data)||data.length<1||data.length>MAX_PAYLOAD) {
             fail('invalid Ember frame or inactive target');
         }
         this.checkReady();
@@ -182,8 +117,11 @@ export class EmberTransport {
         // ZDO has a separate native allocator; callbacks also match the full
         // APS tuple, target and stack-assigned sequence, not just the tag.
         // herdsman 11.2.0 reserves 0..127 for native EZSP and ZDO tags.
-        // Allocate only from the application range for this isolated volume trial.
-        const tag = trial ? (this.trialTag=0x80|((this.trialTag+1)&0x7f)) : this.ezsp.nextSendSequence();
+        // Acknowledged EP0 application frames use the dedicated application
+        // tag range; legacy unacknowledged EP0 and EP1 responses retain the
+        // native allocator. The choice depends on transport flags, not model.
+        const tag = sourceEndpoint===0&&requestAck ?
+            (this.applicationTag=0x80|((this.applicationTag+1)&0x7f)) : this.ezsp.nextSendSequence();
         if (!Number.isInteger(tag) || tag < 0 || tag > 0xffff || this.pending.has(tag)) {
             return {accepted:false, evidence:null, detail:'EZSP message tag unavailable'};
         }
