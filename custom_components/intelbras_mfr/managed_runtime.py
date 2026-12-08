@@ -277,6 +277,8 @@ class ManagedCredentialRuntime:
                     inventory = self._identity_inventory(payload["observed_at"], now)
                     key, event = managed_access_projection(payload, self.router.ieee, now=received,
                                                            inventory=inventory)
+                    from .access_history import assignment_context
+                    assignment_snapshot = assignment_context(self.native.data) if inventory is not None else None
                     from .account_link import managed_linked_account, eligible
                     from .remote_access import actor_for
                     account_id = (actor_for(self.native.data, payload, now=received)
@@ -295,7 +297,7 @@ class ManagedCredentialRuntime:
                     history = self.native.data.get("access_history")
                     if history is not None:
                         inserted = await history.append_once(event, key, account_name=account_name,
-                                                             allow_assignment=inventory is not None)
+                                                             assignment_snapshot=assignment_snapshot)
                         if inserted is False:
                             return
                     if not self.native_available() or self.router.transport_generation != generation:

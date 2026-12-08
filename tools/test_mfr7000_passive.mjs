@@ -105,7 +105,7 @@ test('all 78 issue #4 messages decode with verified event counts and no canonica
         const k=ev.event==='access'?ev.method:ev.event==='lock_state'?ev.lock_source:ev.event;
         counts[k]=(counts[k]||0)+1;
     }
-    assert.deepEqual(counts,{fingerprint:2,dp08:17,state_correlation:17,state2f:17,battery_candidate:17,inside:4,pin:2,incorrect_pin:1,rfid:1});
+    assert.deepEqual(counts,{fingerprint:2,dp08:17,state_correlation:17,state2f:17,battery_candidate:17,inside:4,administrator_pin:2,incorrect_pin:1,rfid:1});
     assert.equal(decode('43240000').decoded.events[0].event,'heartbeat');
 });
 test('different fingerprint references remain opaque; RFID is distinct',()=>{

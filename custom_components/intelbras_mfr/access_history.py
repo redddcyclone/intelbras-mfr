@@ -46,7 +46,12 @@ def assignment_context(ctx):
             or not isinstance(entry, str) or not entry or not router.ieee):
         return None
     model, ieee = router.model_id, router.ieee
-    if model == "LC0001":
+    from .model_catalog import model_capabilities
+    capabilities = model_capabilities(model)
+    if not capabilities:
+        return None
+    allowed = set(capabilities["credential_kinds"]) & set(ASSIGNMENT_LABELS)
+    if capabilities["credential_identity"] == "group_kind_slot":
         data = persistence.committed
         if (not isinstance(data, dict) or data.get("model_id") != model
                 or data.get("ieee_addr") != ieee or data.get("reset_preparation")
@@ -62,9 +67,9 @@ def assignment_context(ctx):
         people = {g["profile_id"]: g["label"] for g in groups
                   if g["state"] == "local" and g["generation"] == registry["generation"]}
         slot_key, max_slot = "slot", 998
-    elif model == "4UYLTLTE":
+    elif capabilities["credential_identity"] == "user_and_credential":
         from .enrollment_confirmation import committed_registry
-        registry = committed_registry(ctx["registry"], persistence)
+        registry = committed_registry(ctx["registry"], persistence) if "registry" in ctx else None
         if registry is None:
             return None
         people = {g["profile_id"]:g["name"] for g in registry["users"].values()
@@ -80,16 +85,16 @@ def assignment_context(ctx):
                 if c["generation"] == generation}
     scope = hashlib.sha256(json.dumps([entry,model,ieee,generation],
                          separators=(",", ":")).encode()).hexdigest()
-    return scope, people, occupied, max_slot
+    return scope, people, occupied, max_slot, allowed
 
 
 def assignment_identity(event, context):
     if context is None or event.get("credential_match_status") != "unmatched":
         return None
-    scope, _, occupied, maximum = context
+    scope, _, occupied, maximum, allowed = context
     kind = ASSIGNMENT_KINDS.get(event.get("method"))
     slot = event.get("credential_id")
-    if kind is None or type(slot) is not int or not 1 <= slot <= maximum or (kind, slot) in occupied:
+    if kind not in allowed or type(slot) is not int or not 1 <= slot <= maximum or (kind, slot) in occupied:
         return None
     return scope, kind, slot
 
@@ -214,10 +219,12 @@ class AccessHistory:
             _LOGGER.exception('MFR: access receipt lookup failed')
             return None
 
-    async def append(self, event, key, account_name="", *, allow_assignment=False):
+    async def append(self, event, key, account_name="", *, assignment_snapshot=None):
         if not self.active() or not self.ready or self.fault:
             return False
-        context = assignment_context(self.ctx) if allow_assignment else None
+        context = assignment_context(self.ctx) if assignment_snapshot is not None else None
+        if context != assignment_snapshot:
+            context = None
         try:
             await self.hass.async_add_executor_job(self._insert, project(event, key, account_name),
                 assignment_identity(event, context), context[1] if context else None)
@@ -233,7 +240,7 @@ class AccessHistory:
                 except Exception:
                     _LOGGER.exception('MFR: journal refresh failed')
 
-    async def append_once(self, event, key, account_name="", *, allow_assignment=False):
+    async def append_once(self, event, key, account_name="", *, assignment_snapshot=None):
         """True: new row; False: duplicate; None: unavailable or failed.
 
         Receipt and row are committed by the same SQLite transaction. Legacy
@@ -241,7 +248,9 @@ class AccessHistory:
         """
         if not self.active() or not self.ready or self.fault:
             return None
-        context = assignment_context(self.ctx) if allow_assignment else None
+        context = assignment_context(self.ctx) if assignment_snapshot is not None else None
+        if context != assignment_snapshot:
+            context = None
         try:
             inserted = await self.hass.async_add_executor_job(self._insert, project(event, key, account_name),
                 assignment_identity(event, context), context[1] if context else None)
@@ -289,7 +298,7 @@ class AccessHistory:
             kind = row.pop("assignment_kind")
             slot = row.pop("assignment_slot")
             if (context and scope == context[0] and row["identification"] == "unmatched"
-                    and kind in ASSIGNMENT_LABELS and type(slot) is int and 1 <= slot <= context[3]
+                    and kind in context[4] and type(slot) is int and 1 <= slot <= context[3]
                     and (kind,slot) not in occupied and (kind,slot) not in mapped):
                 row["assignment_token"] = token
                 row["assignment_slot"] = slot
@@ -305,7 +314,7 @@ class AccessHistory:
                     assignments=mappings, assignment_people=[{"id":k,"name":v} for k,v in people.items()])
 
     def _assign(self, row_id, token, profile_id, label, context):
-        scope, people, occupied, maximum = context
+        scope, people, occupied, maximum, allowed = context
         if profile_id:
             if profile_id not in people:
                 raise ValueError("Person changed")
@@ -317,7 +326,7 @@ class AccessHistory:
             source = con.execute("""SELECT assignment_kind,assignment_slot FROM access_history
                 WHERE id=? AND event_key=? AND assignment_scope=? AND identification='unmatched'""",
                 (row_id,token,scope)).fetchone()
-            if (source is None or source[0] not in ASSIGNMENT_LABELS or type(source[1]) is not int
+            if (source is None or source[0] not in allowed or type(source[1]) is not int
                     or not 1 <= source[1] <= maximum or tuple(source) in occupied):
                 raise ValueError("Access no longer assignable")
             if con.execute("SELECT 1 FROM access_assignments WHERE scope=? AND kind=? AND slot=?",

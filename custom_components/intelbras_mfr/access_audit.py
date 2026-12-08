@@ -42,6 +42,8 @@ class AccessAudit:
                 decision, event, stamp = classify(data['payload_json'], router.ieee, inventory,
                     data.get('temporary_match') if inventory is not None else None, zone=self.zone())
                 account_id = linked_account(inventory, event)
+                from .access_history import assignment_context
+                assignment_snapshot = assignment_context(self.ctx) if inventory is not None else None
             result = await self.ctx['access_audit_storage'].record(**decision)
             if not result.get('accepted') or not self.active():
                 return False
@@ -63,7 +65,7 @@ class AccessAudit:
             if history is not None:
                 # A journal failure must not suppress Logbook, notifications or access events.
                 try:
-                    await history.append(event, decision['key'], account_name, allow_assignment=inventory is not None)
+                    await history.append(event, decision['key'], account_name, assignment_snapshot=assignment_snapshot)
                 except Exception:
                     _LOGGER.exception('MFR: access journal failed; continuing legacy audit')
             # Private in-process listeners only: no arbitrary bus event can

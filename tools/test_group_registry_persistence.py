@@ -1744,6 +1744,73 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await rt.history_snapshot("admin"))["rows"],rows)
         self.assertEqual(sent,[])
 
+    async def test_shared_assignment_journal_both_model_layouts(self):
+        from datetime import datetime, timezone, timedelta
+        from intelbras_mfr.access_history import AccessHistory, assignment_context
+        from intelbras_mfr.const import DOMAIN
+        for model in ("4UYLTLTE","LC0001"):
+            with self.subTest(model=model):
+                if model == "LC0001":
+                    state=GroupRegistryState(IEEE)
+                    person=state.create_group(5,"Morador")
+                    data=state.data
+                    repo=None
+                else:
+                    repo=Registry()
+                    data=deepcopy(repo.data)
+                    person=None
+                router=SimpleNamespace(model_id=model,ieee=IEEE)
+                persistence=SimpleNamespace(committed=data,fault=False)
+                ctx=dict(router=router,persistence=persistence,entry_id="synthetic-entry",registry=repo)
+                self.hass.data={DOMAIN:ctx}
+                self.hass.is_running=True
+                self.hass.bus=SimpleNamespace(async_fire=lambda *a:None)
+                path=Path(self.tmp.name)/(model+".sqlite3")
+                history=AccessHistory(self.hass,ctx,path)
+                await history.load()
+                self.assertTrue(history.ready)
+                binding=assignment_context(ctx)
+                self.assertIsNotNone(binding)
+                at=datetime.now(timezone.utc)
+                event=dict(observed_at=at.isoformat(),received_at=at.isoformat(),method="pin",
+                           credential_id=7,display_snapshot="PIN",credential_match_status="unmatched")
+                self.assertTrue(await history.append_once(event,"first",assignment_snapshot=binding))
+                row=(await history.snapshot())["rows"][0]
+                self.assertIn("assignment_token",row)
+                args=dict(row_id=row["id"],token=row["assignment_token"],profile_id="",label="Morador")
+                with self.assertRaises(ValueError):
+                    await history.change_assignment(**(args|{"token":"0"*64}))
+                with self.assertRaises(ValueError):
+                    await history.change_assignment(**(args|{"label":"123456"}))
+                result=await history.change_assignment(**args)
+                self.assertEqual(result,{"saved":True,"transmitted":False})
+                with self.assertRaises(ValueError):
+                    await history.change_assignment(**args)
+                future=event|{"observed_at":(at+timedelta(seconds=10)).isoformat()}
+                self.assertTrue(await history.append_once(future,"later",assignment_snapshot=binding))
+                page=await history.snapshot()
+                self.assertEqual(page["rows"][0]["identification"],"assigned")
+                self.assertEqual(page["rows"][0]["person"],"Morador")
+                self.assertFalse(page["rows"][0]["emergency"])
+                self.assertEqual(page["rows"][1]["identification"],"unmatched")
+                self.assertEqual(page["rows"][1]["person"],"")
+                self.assertNotIn("assignment_token",page["rows"][1])
+                self.assertEqual(len(page["assignments"]),1)
+                # Explicitly no naming of delayed/recovered or ambiguous events.
+                await history.append_once(future,"recovered")
+                await history.append_once(future|{"credential_match_status":"ambiguous"},"ambiguous",assignment_snapshot=binding)
+                self.assertTrue(all(r["identification"]!="assigned" for r in (await history.snapshot())["rows"][:2]))
+                restarted=AccessHistory(self.hass,ctx,path)
+                await restarted.load()
+                self.assertEqual(len((await restarted.snapshot())["assignments"]),1)
+                # Changing physical identity/entry cannot reuse the attribution.
+                ctx["entry_id"]="another-entry"
+                self.assertEqual((await restarted.snapshot())["assignments"],[])
+                ctx["entry_id"]="synthetic-entry"
+                self.assertEqual((await restarted.change_assignment(assignment_id=page["assignments"][0]["id"]))["removed"],True)
+                self.assertEqual((await restarted.snapshot())["assignments"],[])
+                self.assertEqual((await restarted.snapshot())["rows"][-1]["identification"],"unmatched")
+
     async def test_history_audit_pagination_and_clear_receipts(self):
         from datetime import datetime, timezone, timedelta
         from intelbras_mfr.access_history import AccessHistory
