@@ -140,6 +140,9 @@ class IntelbrasMFRDiagnosticSensor(SensorEntity):
         if not valid:
             for key in ("drift_seconds", "within_15_seconds"):
                 values.pop(key, None)
+        delivery = self._ctx["diagnostics"].get("clock_delivery")
+        if self.available and self._key == "clock_observation" and delivery:
+            values["last_automatic_sync_delivery_at"] = delivery["observed_at"]
         return {"diagnostic_kind": self._key, **values,
                 "expected_time_zone": self._reference_zone(),
                 "reference_valid": valid, "rtc_confirmed": False}

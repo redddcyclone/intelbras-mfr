@@ -858,12 +858,15 @@ class ManagedCredentialRuntime:
         import hmac
         now = self._now()
         state = self.controls.snapshot(ticket, now)
-        ready = False
-        try:
-            ready = self._ticket(transmit=True) == ticket
-            self._require_idle_mailbox()
-        except ValueError:
-            ready = False
+        readiness = self._write_readiness()
+        ready = readiness == "ready"
+        if ready:
+            try:
+                ready = self._ticket(transmit=True) == ticket
+            except ValueError:
+                ready = False
+            if not ready:
+                readiness = "communication_unavailable"
         auth = state["authorization"]
         actions = []
         if ready:
@@ -891,7 +894,7 @@ class ManagedCredentialRuntime:
         body = {"model_id":"LC0001","reported_volume":level,"volume_at":self.native.volume_at,
                 "volume_confirmed":volume_confirmed,"authorization":auth,"operation":operation,
                 "automatic_renewal": self._auto_renew is not None and self._auto_renew() is True,
-                "actions":actions,"busy":state["busy"],"transmitted":False}
+                "actions":actions,"busy":state["busy"],"readiness":readiness,"transmitted":False}
         binding = hmac.new(self._control_form_secret,
             json.dumps([user_id,ticket,self.persistence.committed["registry"]["generation"],body],
                        sort_keys=True,separators=(",",":")).encode(),hashlib.sha256).hexdigest()
@@ -1022,7 +1025,9 @@ class ManagedCredentialRuntime:
                 raise ValueError("Registry unavailable")
             data = self.persistence.committed["registry"]
             used = {g["group_id"] for g in data["groups"] if g["state"] == "local"}
-            suggested = next((n for n in range(1,999) if n not in used), None)
+            suggested = max(used, default=0) + 1
+            if suggested > 998:
+                suggested = next((n for n in range(1,999) if n not in used), None)
             ready = True
             try:
                 self._require_idle_mailbox()

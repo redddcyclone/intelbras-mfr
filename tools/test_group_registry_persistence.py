@@ -1121,6 +1121,17 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await receive(topic,json.dumps(message))
         self.assertEqual(data["clock_observation"]["drift_seconds"],-9)
         self.assertEqual(data["clock_observation"]["reference"],"utc")
+        delivery={k:message[k] for k in ("ieee_addr","model_id","observed_at","transaction_id","time_zone","application_confirmed")}
+        delivery.update(event="delivery_callback",automatic=True,outcome="confirmed",detail="transport",aps_ack_requested=True)
+        for bad in (delivery|{"outcome":"failed"},delivery|{"automatic":False},delivery|{"application_confirmed":True}):
+            await receive(topic,json.dumps(bad))
+        self.assertNotIn("clock_delivery",data)
+        await receive(topic,json.dumps(delivery),True)
+        self.assertNotIn("clock_delivery",data)
+        await receive(topic,json.dumps(delivery))
+        self.assertEqual(data["clock_delivery"]["delivery"],"confirmed")
+        self.assertFalse(data["clock_delivery"]["application_confirmed"])
+        self.assertEqual(data["clock_observation"]["drift_seconds"],-9)
         now[0]+=1000
         await receive(topic,json.dumps(message | {"clock_utc_epoch":now[0]//1000-2,"drift_seconds":-1}))
         self.assertEqual(data["clock_observation"]["drift_seconds"],-9)

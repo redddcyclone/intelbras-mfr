@@ -453,6 +453,12 @@ views:
           {{ 'Adiantado' if n > 0 else 'Atrasado' if n < 0 else 'Sem desvio' }}{% if n != 0 %}: **{{ n | abs }} s**{% endif %}.
           {% set at = state_attr(id,'observed_at') %}{% if at and as_datetime(at, default=none) is not none %}Última leitura: {{ as_local(as_datetime(at)).strftime('%d/%m/%Y às %H:%M:%S') }}.{% endif %}
           {% else %}Desvio ainda não disponível.{% endif %}
+          {% if ns.ids | count == 1 %}
+          {% set sent = state_attr(ns.ids[0], 'last_automatic_sync_delivery_at') %}
+          {% if sent and as_datetime(sent, default=none) is not none %}
+          Última sincronização automática enviada: {{ as_local(as_datetime(sent)).strftime('%d/%m/%Y às %H:%M:%S') }}.
+          Entrega confirmada; relógio não verificado.
+          {% endif %}{% endif %}
         grid_options:
           columns: 12
 - title: Operações pendentes

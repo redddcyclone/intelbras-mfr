@@ -89,3 +89,69 @@ def managed_clock_observation(payload, previous=None):
             "expected_utc_epoch": payload["expected_utc_epoch"], "drift_seconds": drift,
             "within_15_seconds": abs(drift) <= 15, "time_zone": payload["time_zone"],
             "reference": "utc", "automatic": payload.get("automatic", False)}
+
+
+def managed_clock_delivery(payload, previous=None):
+    """Confirmed APS delivery, not a measured RTC or application ACK."""
+    from .time_zone import require_zone
+    fields = {"ieee_addr","model_id","observed_at","transaction_id","time_zone",
+              "event","application_confirmed","automatic","outcome","detail","aps_ack_requested"}
+    if (type(payload) is not dict or set(payload) != fields
+            or payload["model_id"] != "LC0001" or payload["event"] != "delivery_callback"
+            or payload["automatic"] is not True or payload["outcome"] != "confirmed"
+            or payload["aps_ack_requested"] is not True or payload["application_confirmed"] is not False
+            or not _integer(payload,"transaction_id",0,255)):
+        return None
+    try:
+        require_zone(payload["time_zone"])
+        at = datetime.fromisoformat(payload["observed_at"].replace("Z","+00:00"))
+        if at.tzinfo is None or previous and at <= datetime.fromisoformat(previous["observed_at"]):
+            return None
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError,OSError):
+        return None
+    return {"observed_at":at.isoformat(),"delivery":"confirmed","application_confirmed":False}
+
+
+def redacted_snapshot(ctx):
+    """Allowlist only: never serialize a config entry, router or registry."""
+    from .model_catalog import model_profile
+    router = ctx.get("router")
+    if router is None:
+        return {"available":False}
+    profile = model_profile(router.model_id)
+    route = router.snapshot()
+    runtime = ctx.get("managed_runtime")
+    persistence = ctx.get("persistence")
+    history = ctx.get("access_history")
+    diagnostics = ctx.get("diagnostics", {})
+    status = route.get("status")
+    bridge = route.get("bridge_state")
+    return {
+        "available":True,
+        "model":profile["name"] if profile else "unknown",
+        "routing":{"status":status if status in ("ready","awaiting_inventory","configured_ieee_not_found",
+            "no_compatible_lock","multiple_compatible_locks","invalid_inventory","configured_model_mismatch") else "unknown",
+            "bridge_state":bridge if bridge in ("online","offline","unknown") else "unknown",
+            "broker_connected":route.get("broker_connected") is True},
+        "options":{"allow_transmit":runtime._allow_transmit() is True if runtime else ctx.get("allow_transmit") is True,
+                   "automatic_authorization_renewal":bool(runtime and runtime._auto_renew and runtime._auto_renew() is True)},
+        "storage":{"registry_fault":bool(persistence and persistence.fault),
+                   "history_ready":bool(history and history.ready and not history.fault)},
+        "observations":{"clock_drift_received":"clock_observation" in diagnostics,
+                        "automatic_clock_delivery_received":"clock_delivery" in diagnostics},
+    }
+
+
+async def async_get_config_entry_diagnostics(hass, entry):
+    """HA Download diagnostics hook. No identifiers, MQTT topics or raw data."""
+    from homeassistant.const import __version__ as ha_version
+    from .const import DOMAIN
+    import json
+    from pathlib import Path
+    def version():
+        return json.loads(Path(__file__).with_name("manifest.json").read_text(encoding="utf-8"))["version"]
+    ctx = hass.data.get(DOMAIN, {})
+    if ctx.get("entry_id") != entry.entry_id:
+        ctx = {}
+    return {"versions":{"home_assistant":ha_version,"integration":await hass.async_add_executor_job(version)},
+            "integration":redacted_snapshot(ctx)}

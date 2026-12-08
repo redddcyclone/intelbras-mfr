@@ -26,8 +26,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class IntelbrasMFRLock(LockEntity):
-    _attr_has_entity_name = False
-    _attr_translation_key = "lock"
+    _attr_has_entity_name = True
     _attr_should_poll = False
     _attr_icon = "mdi:door-closed-lock"
     _attr_suggested_object_id = "intelbras_mfr"
@@ -36,7 +35,7 @@ class IntelbrasMFRLock(LockEntity):
         self.hass = hass
         router = ctx.get("router")
         self._attr_device_info = device_info(entry_id, router)
-        self._attr_name = model_name(router)
+        self._attr_name = None
         url = picture_url(router)
         if url and url in hass.data.get(PICTURE_READY, set()):
             self._attr_entity_picture = url
@@ -89,7 +88,8 @@ class IntelbrasMFRLock(LockEntity):
         route = self._ctx["router"].snapshot()
         return {
             "mfr_routing_status": route["status"],
-            "mfr_ieee_address": route["ieee_address"],
+            "mfr_control_enabled": self._ctx["managed_runtime"]._allow_transmit() is True
+                if self._ctx.get("managed_runtime") is not None else self._ctx.get("allow_transmit") is True,
             "mfr_friendly_name": route["friendly_name"],
             "mfr_state_source": self._ctx["lock_state_source"],
             "mfr_last_known_state": self._ctx["lock_state"],

@@ -169,8 +169,14 @@ class ManagedTelemetry:
             return method
 
     def clock(self, payload):
-        from .diagnostics import managed_clock_observation
+        from .diagnostics import managed_clock_observation, managed_clock_delivery
         if self._timestamp(payload) is None:
+            return
+        if payload.get("event") == "delivery_callback":
+            record = managed_clock_delivery(payload, self.data["diagnostics"].get("clock_delivery"))
+            if record is not None:
+                self.data["diagnostics"]["clock_delivery"] = record
+                self.notify_diagnostics()
             return
         record = managed_clock_observation(payload, self.data["diagnostics"].get("clock_observation"))
         if record is not None:
