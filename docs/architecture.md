@@ -384,3 +384,8 @@ Only this homologation branch enables EXPERIMENTAL_LC0001_BUILD. The public mode
 ## Twelfth migration, part 12b: normal discovery on the homologation branch
 
 Supersedes the special checkbox/IEEE path in 12a. The branch build flag alone admits LC0001 to ordinary MQTT discovery and manual UI setup; public catalogue and release gate remain unchanged. Discovery is a separate router mode, never broadening the legacy CBC runtime's target set. Confirmation and options changes revalidate the model as well as IEEE; initial transmission remains disabled. Existing CBC entries retain their data and options. The experimental flag cannot be merged/published while enabled. CI run 47948452705 passed functional tests but failed packaging due to a malformed Python string in the release check; corrected using an exact source line check. Real HA upgrade on MFR 3000 V and physical LC0001 homologation are still pending.
+
+
+## Twelfth migration, part 12c: installed CBC regression and enrollment selector polish
+
+On 2026-12-07 the owner reported the existing MFR 3000 V installation working as expected after updating to the experimental branch; all 12 items of the first regression checklist were marked complete. This is owner-reported physical regression, not a clean-install or LC0001 physical sign-off. The screenshot showed the disabled unavailable sentinel as a dropdown item alongside Digital and PIN. The shared enrollment card now physically removes that sentinel when a known mode is selected and restores it only when the mode is unavailable; LC0001 retains RFID and shows the sentinel when its form is unavailable. Administrative interlocks are unchanged. Resource cache version bumped, regression test added. No Z2M changes.

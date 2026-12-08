@@ -128,3 +128,32 @@ test('managed pages require matching server model and role even for administrato
     d.role='viewer';
     assert.equal((await guard('home')).allowed,false);
 });
+
+test('enrollment unavailable sentinel is absent from valid model dropdowns and restored on lost state',()=>{
+    const code=readFileSync(new URL('../custom_components/intelbras_mfr/local-forms.js',import.meta.url),'utf8');
+    const defined=new Map();
+    vm.runInNewContext(code,{window:{},HTMLElement:class {},customElements:{get:n=>defined.get(n),define:(n,c)=>defined.set(n,c)}});
+    const Card=defined.get('intelbras-mfr-enrollment-mode-card');
+    for(const model_id of ['4UYLTLTE','LC0001']){
+        const values=['Digital','PIN',...(model_id==='LC0001'?['RFID']:[])];
+        const select={options:values.map(value=>({value})),value:null,prepend(option){this.options.unshift(option);option.parentNode=this;}};
+        const placeholder={value:'',disabled:true,parentNode:null,remove(){if(this.parentNode){this.parentNode.options=this.parentNode.options.filter(o=>o!==this);this.parentNode=null;}}};
+        const fake={_config:{model_id},_select:select,_unavailableOption:placeholder};
+        const apply=mode=>Card.prototype._setModeOption.call(fake,mode);
+        apply('');
+        assert.deepEqual(select.options.map(o=>o.value),['',...values]);
+        assert.equal(select.value,'');
+        assert.equal(placeholder.disabled,true);
+        for(const mode of values){
+            apply(mode);
+            assert.deepEqual(select.options.map(o=>o.value),values);
+            assert.equal(select.value,mode);
+        }
+        apply(null);apply(null);
+        assert.deepEqual(select.options.map(o=>o.value),['',...values]);
+        apply('PIN');
+        assert.deepEqual(select.options.map(o=>o.value),values);
+        assert.equal(select.value,'PIN');
+        if(model_id==='4UYLTLTE'){apply('RFID');assert.equal(select.value,'');}
+    }
+});
