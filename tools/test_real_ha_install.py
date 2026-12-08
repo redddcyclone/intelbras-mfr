@@ -31,7 +31,10 @@ def request(method, path, data=None, *, form=False):
     kwargs = {"data" if form else "json": data} if data is not None else {}
     response = session.request(method, BASE + path, timeout=35, **kwargs)
     if not response.ok:
-        raise RuntimeError(f"{method} {path}: HTTP {response.status_code}")
+        # Do not log authentication responses or tokens. Config-flow errors
+        # may include useful validation details from the synthetic form.
+        detail = response.text[:500] if path.startswith(FLOW + "/") else ""
+        raise RuntimeError(f"{method} {path}: HTTP {response.status_code} {detail}")
     return response.json()
 
 
@@ -191,7 +194,11 @@ try:
     wait("authenticated HA API ready", lambda: request("GET", "/api/"))
     flow = request("POST", FLOW, {"handler": "mqtt"})
     assert flow["type"] == "form" and flow["step_id"] == "broker"
-    result = flow_step(flow, {"broker": "mfr-mqtt", "port": 1883})
+    # HA 2026.11.3 requires the complete broker section, even for plain TCP.
+    # This broker is isolated, synthetic and deliberately has no TLS.
+    result = flow_step(flow, {"broker": "mfr-mqtt", "port": 1883, "protocol": "5",
+        "other_settings": {"set_client_cert": False, "set_ca_cert": "off",
+                           "transport": "tcp"}})
     assert result["type"] == "create_entry", result.get("type")
     wait("MQTT integration loaded", lambda: loaded("mqtt"))
     # Require genuine MQTT discovery; never fall back to a hand-written entry.

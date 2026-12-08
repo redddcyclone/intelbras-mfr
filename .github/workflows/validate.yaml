@@ -3,6 +3,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      clean_install:
+        description: Run the real HA clean-install matrix (experimental/mfr7000)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -57,7 +62,10 @@ jobs:
           comment: false
 
   clean-install:
-    if: github.ref == 'refs/heads/experimental/mfr7000'
+    if: >-
+      github.ref == 'refs/heads/experimental/mfr7000' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.clean_install == true) ||
+       (github.event_name == 'push' && contains(github.event.head_commit.message, '[clean-install]')))
     needs: local
     runs-on: ubuntu-latest
     timeout-minutes: 20
