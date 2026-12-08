@@ -55,12 +55,12 @@
     return true;
   }
   const delay=()=>new Promise(resolve=>setTimeout(resolve,25));
-  function tileConfig(c,h){if(!c.name_from_entity)return c;const {name_from_entity,...out}=c;const entity=h?.entities?.[c.entity],state=h?.states?.[c.entity];const raw=typeof entity?.name==='string'&&entity.name.trim()?entity.name:null;let name=raw||state?.attributes?.friendly_name;if(!raw&&name==='Intelbras MFR 3000 V MFR 3000 V')name='MFR 3000 V';if(name)out.name=name;return out;}
+  function tileConfig(c,h){if(!c.name_from_entity)return c;const {name_from_entity,...out}=c;const entity=h?.entities?.[c.entity],state=h?.states?.[c.entity];const raw=typeof entity?.name==='string'&&entity.name.trim()?entity.name:null;let name=raw||state?.attributes?.friendly_name;if(!raw&&typeof name==='string')name=name.replace(/^(Intelbras )?(MFR [0-9]+(?: V)?) \2$/,'$2');if(name)out.name=name;if(state?.attributes?.mfr_control_enabled!==true){delete out.features;if(out.grid_options)out.grid_options={...out.grid_options,rows:1};}return out;}
 
   // Keep the native Settings cards in the same language as the custom cards.
   // Only translate fixed presentation strings, never entity IDs or Jinja logic.
-  const settingsNames=[['Intensidade do sinal','Signal strength'],['Qualidade do sinal','Signal quality']];
-  const clockText=[['**Relógio da fechadura**','**Lock clock**'],["'Adiantado' if n > 0 else 'Atrasado' if n < 0 else 'Sem desvio'","'Ahead' if n > 0 else 'Behind' if n < 0 else 'No offset'"],['Última leitura:','Last reading:'],['%d/%m/%Y às %H:%M:%S','%d/%m/%Y at %H:%M:%S'],['Desvio ainda não disponível.','Clock offset not yet available.']];
+  const settingsNames=[['Sinal (RSSI)','Signal (RSSI)'],['Intensidade do sinal','Signal strength'],['Qualidade do sinal','Signal quality']];
+  const clockText=[['**Relógio da fechadura**','**Lock clock**'],["'Adiantado' if n > 0 else 'Atrasado' if n < 0 else 'Sem desvio'","'Ahead' if n > 0 else 'Behind' if n < 0 else 'No offset'"],['Última leitura:','Last reading:'],['%d/%m/%Y às %H:%M:%S','%d/%m/%Y at %H:%M:%S'],['Última sincronização automática enviada:','Last automatic sync sent:'],['Entrega confirmada; relógio não verificado.','Delivery confirmed; lock clock not verified.'],['Desvio ainda não disponível.','Clock offset not yet available.']];
   const settingsLanguage=h=>/^pt(?:[-_]|$)/i.test(h?.locale?.language||h?.language||'pt-BR')?0:1;
   function settingsConfig(c,h){
     const lang=settingsLanguage(h);
@@ -211,7 +211,7 @@
     getGridOptions(){return {columns:12,rows:'auto'};}
     set hass(h){const old=this._hass;this._hass=h;
       if(!old||old.connection!==h.connection||old.connected!==h.connected||old.user?.id!==h.user?.id||old.user?.is_admin!==h.user?.is_admin){this._start();return;}
-      for(const [i,c] of this._cards.entries()){const config=this._activeConfigs[i];if(config.name_from_entity){const next=tileConfig(config,h);if(c._mfrTileName!==next.name){c._mfrTileName=next.name;c.setConfig(next);}}else if(this._config.route_guard==='admin'&&settingsLanguage(old)!==settingsLanguage(h)){const next=settingsConfig(config,h),previous=settingsConfig(config,old);if(next.name!==previous.name||next.content!==previous.content)c.setConfig(next);}c.hass=h;}
+      for(const [i,c] of this._cards.entries()){const config=this._activeConfigs[i];if(config.name_from_entity){const next=tileConfig(config,h);const signature=JSON.stringify(next);if(c._mfrTileName!==signature){c._mfrTileName=signature;c.setConfig(next);}}else if(this._config.route_guard==='admin'&&settingsLanguage(old)!==settingsLanguage(h)){const next=settingsConfig(config,h),previous=settingsConfig(config,old);if(next.name!==previous.name||next.content!==previous.content)c.setConfig(next);}c.hass=h;}
     }
     connectedCallback(){this._routeChanged=()=>{if(this._config?.route_guard&&this._routePath===location.pathname&&this._routeSearch!==location.search)this._start();};window.addEventListener('location-changed',this._routeChanged);window.addEventListener('popstate',this._routeChanged);this._start();}
     disconnectedCallback(){window.removeEventListener('location-changed',this._routeChanged);window.removeEventListener('popstate',this._routeChanged);this._dispose();}
@@ -269,7 +269,7 @@
         const host=document.createElement('div');host.className='page loading';host.inert=true;host.setAttribute('aria-hidden','true');
         this._cards=cards;
         for(const [i,c] of cards.entries()){
-          const grid=this._activeConfigs[i].grid_options||{};if(this._activeConfigs[i].name_from_entity)c._mfrTileName=tileConfig(this._activeConfigs[i],this._hass).name;
+          const grid=this._activeConfigs[i].grid_options||{};if(this._activeConfigs[i].name_from_entity)c._mfrTileName=JSON.stringify(tileConfig(this._activeConfigs[i],this._hass));
           if(this._config.route_guard==='admin'){const next=settingsConfig(this._activeConfigs[i],this._hass);if(next.name!==childConfigs[i].name||next.content!==childConfigs[i].content)c.setConfig(next);}
           c.style.gridColumn=`span ${Number.isInteger(grid.columns)?Math.max(1,Math.min(12,grid.columns)):12}`;
           if(Number.isInteger(grid.rows)&&grid.rows>0)c.style.minHeight=`calc(${grid.rows} * var(--row-height,56px) + ${grid.rows-1} * var(--ha-space-2,8px))`;

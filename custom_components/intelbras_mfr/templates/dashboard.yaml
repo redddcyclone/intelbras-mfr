@@ -431,7 +431,7 @@ views:
         entity: sensor.intelbras_mfr_volume_confirmado
       - type: tile
         entity: sensor.intelbras_mfr_rssi
-        name: Intensidade do sinal
+        name: Sinal (RSSI)
         icon: mdi:signal
         grid_options:
           columns: 6

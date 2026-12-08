@@ -85,9 +85,9 @@
       try {
         const helpers = await window.loadCardHelpers();
         if (revision !== this._revision) return;
-        const card = await helpers.createCardElement({type:'entities', title:alertsT(this._hass,'Notificações'), show_header_toggle:false, entities:ids.map((entity,i) => {const key=selectedSpecs(this._config)[i][1];return {entity,name:alertsT(this._hass,this._config?.preference_keys&&key==='repeated_failures'?'Tentativa de acesso incorreta':LABELS[key])};})});
+        const card = await helpers.createCardElement({type:'entities', show_header_toggle:false, entities:ids.map((entity,i) => {const key=selectedSpecs(this._config)[i][1];return {entity,name:alertsT(this._hass,this._config?.preference_keys&&key==='repeated_failures'?'Tentativa de acesso incorreta':LABELS[key])};})});
         if (revision !== this._revision) return;
-        this._card = card; forwardHass(this, ids); this.shadowRoot.replaceChildren(card);this._initialReady=true;
+        this._card = card; forwardHass(this, ids); const heading=document.createElement('h3');heading.textContent=alertsT(this._hass,'Notificações');heading.style.cssText='font-size:16px;font-weight:600;margin:0;padding:16px 16px 0';const wrapper=document.createElement('div');wrapper.style.cssText='background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:var(--ha-card-border-radius,12px);overflow:hidden;--ha-card-border-width:0px;--ha-card-box-shadow:none';wrapper.append(heading,card);this.shadowRoot.replaceChildren(wrapper);this._initialReady=true;
       } catch (error) {
         if (revision !== this._revision) return;
         this._message('Não foi possível carregar o cartão. Os controles continuam disponíveis na página da integração.');
