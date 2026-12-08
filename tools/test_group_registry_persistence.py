@@ -1796,10 +1796,44 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(page["rows"][1]["person"],"")
                 self.assertNotIn("assignment_token",page["rows"][1])
                 self.assertEqual(len(page["assignments"]),1)
+                record=page["assignments"][0]["id"]
+                physical={"available":True,"values":{"generation":0,"users":[]}}
+                if person:
+                    physical["values"]["users"].append(dict(id=5,profile_id=person["profile_id"],
+                        generation=0,name="Morador físico",status="confirmed",credentials=[]))
+                projection=await history.merge_people(physical)
+                local=next(u for u in projection["values"]["users"] if u.get("local_only"))
+                c=local["credentials"][0]
+                self.assertEqual(c["record_id"],record)
+                self.assertTrue(c["imported"])
+                self.assertEqual(c["label"],"PIN 7")
+                self.assertFalse(c["emergency"])
+                self.assertEqual(len(physical["values"]["users"]),int(bool(person)))
+                self.assertTrue(await history.change_assignment(assignment_id=record,action="rename",expected_label="PIN 7",label="Porta") )
+                with self.assertRaises(ValueError):
+                    await history.change_assignment(assignment_id=record,action="rename",expected_label="PIN 7",label="Outro")
+                await history.change_assignment(assignment_id=record,action="rename_person",expected_label="Morador",label="Maria")
+                await history.change_assignment(assignment_id=record,action="emergency",expected_enabled=False,enabled=True)
+                updated=await history.merge_people(physical)
+                updated_local=next(u for u in updated["values"]["users"] if u.get("local_only"))
+                self.assertEqual(updated_local["profile_id"],local["profile_id"])
+                self.assertEqual(updated_local["name"],"Maria")
+                self.assertEqual(updated_local["credentials"][0]["label"],"Porta")
+                self.assertTrue(updated_local["credentials"][0]["emergency"])
+                emergency=event|{"observed_at":(at+timedelta(seconds=20)).isoformat()}
+                self.assertTrue(await history.append_once(emergency,"emergency",assignment_snapshot=binding))
+                self.assertTrue(emergency["emergency_credential"])
+                self.assertEqual(emergency["assignment_id"],record)
+                self.assertEqual(emergency["person"],"Maria")
+                self.assertEqual((await history.snapshot())["rows"][0]["description"],"PIN #7 · Porta")
+                self.assertFalse((await history.snapshot())["rows"][1]["emergency"])
+                await history.change_assignment(assignment_id=record,action="emergency",expected_enabled=True,enabled=False)
                 # Explicitly no naming of delayed/recovered or ambiguous events.
-                await history.append_once(future,"recovered")
-                await history.append_once(future|{"credential_match_status":"ambiguous"},"ambiguous",assignment_snapshot=binding)
+                later=event|{"observed_at":(at+timedelta(seconds=30)).isoformat()}
+                await history.append_once(later.copy(),"recovered")
+                await history.append_once(later|{"credential_match_status":"ambiguous"},"ambiguous",assignment_snapshot=binding)
                 self.assertTrue(all(r["identification"]!="assigned" for r in (await history.snapshot())["rows"][:2]))
+                self.assertFalse(any(r["emergency"] for r in (await history.snapshot())["rows"][:2]))
                 restarted=AccessHistory(self.hass,ctx,path)
                 await restarted.load()
                 self.assertEqual(len((await restarted.snapshot())["assignments"]),1)
@@ -1809,7 +1843,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 ctx["entry_id"]="synthetic-entry"
                 self.assertEqual((await restarted.change_assignment(assignment_id=page["assignments"][0]["id"]))["removed"],True)
                 self.assertEqual((await restarted.snapshot())["assignments"],[])
-                self.assertEqual((await restarted.snapshot())["rows"][-1]["identification"],"unmatched")
+                original=(await restarted.snapshot())["rows"][-1]
+                self.assertEqual(original["identification"],"unmatched")
+                self.assertNotIn("assignment_token",original)
+                self.assertEqual((await restarted.merge_people(physical)),physical)
 
     async def test_history_audit_pagination_and_clear_receipts(self):
         from datetime import datetime, timezone, timedelta

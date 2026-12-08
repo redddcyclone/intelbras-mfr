@@ -180,6 +180,11 @@ class AccessHistory:
                     for scope, label in con.execute("SELECT DISTINCT scope,label FROM access_assignments WHERE profile_id='' AND local_profile_id=''").fetchall():
                         con.execute("UPDATE access_assignments SET local_profile_id=? WHERE scope=? AND label=? AND profile_id='' AND local_profile_id=''",
                                     (uuid4().hex,scope,label))
+                    # A migrated mapping also consumes its historical source links.
+                    con.execute("""UPDATE access_history SET assignment_scope=NULL,assignment_kind=NULL,assignment_slot=NULL
+                        WHERE identification='unmatched' AND EXISTS (SELECT 1 FROM access_assignments a
+                        WHERE a.scope=access_history.assignment_scope AND a.kind=access_history.assignment_kind
+                        AND a.slot=access_history.assignment_slot)""")
                     con.execute(RECEIPTS)
             return
         os.close(fd)
@@ -431,7 +436,7 @@ class AccessHistory:
                 if not key:
                     continue
                 owner = dict(id=int(key[:4],16)%65535+1,profile_id=key,generation=generation,
-                             name=label,status="confirmed",local_only=True,credentials=[])
+                             name=label,status="confirmed",local_only=True,local_name_editable=not bool(profile),credentials=[])
                 by_profile[key] = owner
                 users.append(owner)
             available = (kind,slot) not in context[2] and (not profile or profile in context[1])
