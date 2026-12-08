@@ -296,7 +296,7 @@ async def _async_start_runtime(hass: HomeAssistant, cfg: dict, origin: str) -> b
         "cached_lock_state": cached_state,
         "lock_state_io_lock": asyncio.Lock(),
         "lock": asyncio.Lock(), "router": router,
-        "allow_transmit": cfg.get("allow_transmit") is True,
+        "allow_transmit": cfg.get("allow_transmit") is True and router.model_id != "gfj5esbz",
         # A UI options update should not reset the live device state unless
         # the MQTT base or selected physical device actually changes.
         "runtime_routing_config": (router.base_topic, router.preferred_ieee),
@@ -1583,7 +1583,7 @@ async def _async_entry_updated(hass: HomeAssistant, entry) -> None:
                 selected = operator_ids(cfg.get(OPTION))
                 if selected != ctx.get(OPTION):
                     ctx[OPTION] = selected
-                enabled = cfg.get("allow_transmit") is True
+                enabled = cfg.get("allow_transmit") is True and ctx["router"].model_id != "gfj5esbz"
                 if enabled != ctx["allow_transmit"]:
                     ctx["allow_transmit"] = enabled
                     _LOGGER.info("MFR command transmission %s via UI options",

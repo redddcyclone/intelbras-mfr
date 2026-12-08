@@ -55,7 +55,7 @@ def inspect():
         'external_extensions/intelbras_mfr-aps.mjs',
         'device_icons/mfr3000v.png',
         *(f'external_extensions/intelbras_mfr/{module}.mjs' for module in
-          ('main', 'common', 'codec', 'persistence', 'transport', 'zstack', 'ember')),
+          ('main', 'common', 'codec', 'codec-lc0001', 'wire', 'persistence', 'transport', 'zstack', 'ember')),
     }
     assert set(z2m) == {Z2M_ROOT + name for name in required}, 'Z2M inventory mismatch'
     actual = {p.relative_to(ROOT).as_posix() for p in (ROOT / Z2M_ROOT).rglob('*') if p.is_file()}

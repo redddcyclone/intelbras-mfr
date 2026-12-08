@@ -1,5 +1,6 @@
 import {createHash, createCipheriv, createDecipheriv, randomBytes} from 'node:crypto';
 import {MFR_MODELS, normalizedIeee, fail} from './common.mjs';
+import {encodeMfr7000Volume,validateMfr7000Outbound,decodeMfr7000} from './codec-lc0001.mjs';
 // Fixed-width control field validated on the MFR 3000 V; its meaning and compatibility with other firmware remain unverified.
 const CONTROL_FIELD = Buffer.alloc(8);
 
@@ -31,6 +32,22 @@ function encrypt({ieeeAddr, modelId, clear, sequence}) {
     const n = sequence === undefined ? (seq = (seq + 1) & 255) : sequence;
     if (!Number.isInteger(n) || n < 0 || n > 255) throw new RangeError('sequence');
     return Buffer.concat([Buffer.from([n]),cipher.update(clear),cipher.final()]);
+}
+// Hypothesis only: reuse the LC0001 application grammar under the existing
+// MFR1001 CBC envelope. No generic raw writer or administrative trial.
+function encodeMfr1001VolumeProbe({ieeeAddr,volume}) {
+    const packet=encodeMfr7000Volume({ieeeAddr,volume,mode:'plaintext'});
+    if(!validateMfr7000Outbound(true,packet))fail('invalid conventional volume frame');
+    return encrypt({ieeeAddr,modelId:'gfj5esbz',clear:packet.subarray(1)});
+}
+export {encodeMfr1001VolumeProbe};
+function conventionalObservation(sequence,clear) {
+    const {decoded}=decodeMfr7000(Buffer.concat([Buffer.from([sequence]),clear]));
+    if(!decoded)return null;
+    // Only structural candidates, never secret content or credential identity.
+    return {format:decoded.format,type:decoded.type,
+        ...(decoded.format===0x24&&decoded.bodyLength===0?{clock_request_candidate:true}:{}),
+        ...(decoded.volumeReported!=null?{volume_candidate:decoded.volumeReported}:{})};
 }
 function createUserClear(id, profile=null) {
     if (profile !== null) return frame(0xcd,0,policyBody(id,profile));
@@ -192,6 +209,7 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     } catch {
         return {decoded: null, reason: 'cbc_padding_invalid'};
     }
+    const familyObservation=modelId==='gfj5esbz'?conventionalObservation(data[0],clear):null;
     if (clear.length < 7) {
         // Experimental MFR 1001 only. Never return the short plaintext itself.
         const diagnostic = modelId === 'gfj5esbz' ? {
@@ -199,6 +217,7 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
             // Report a candidate protocol header only if its length is self-consistent.
             header_candidate:clear.length >= 3 && clear.readUInt16BE(1) === clear.length-3
                 ? clear[0] : null,
+            ...(familyObservation?{family_candidate:familyObservation}:{}),
         } : undefined;
         return {decoded: null, reason: 'clear_frame_too_short', ...(diagnostic ? {diagnostic} : {})};
     }
@@ -227,14 +246,14 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
                 events.push({event: 'lock_state', lock_state: value[0] ? 'unlocked' : 'locked', lock_state_raw: value[0], lock_source:'dp08'});
             }
             // Fingerprint and personal PIN credential references are method-scoped; unknown bits must not be interpreted as a user ID.
-            if ((dp === 0x01 || dp === 0x02) && n === 4) {
+            if ((dp === 0x02 || (dp === 0x01 && modelId!=='gfj5esbz')) && n === 4) {
                 const id=value.readUInt16BE(2);
                 events.push({event: 'access', method:dp === 0x01 ? 'fingerprint' : 'pin',
                     access_ref_be32:value.readUInt32BE(0),
-                    ...(id !== 0 ? {credential_id:id} : {})});
+                    ...(id !== 0 && modelId!=='gfj5esbz' ? {credential_id:id} : {})});
             }
             // A temporary credential event does not distinguish one-time from scheduled PIN use.
-            if (dp === 0x03 && n === 4) {
+            if (dp === 0x03 && n === 4 && modelId!=='gfj5esbz') {
                 const id=value.readUInt16BE(2);
                 events.push({event:'access', method:'temporary_pin',
                     access_ref_be32:value.readUInt32BE(0),
@@ -253,7 +272,7 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
             }
             // D6 change notification (7 bytes). BE16 at +4 is a distinct
             // reference, NOT the canonical credential ID from RX 0x36 +5.
-            if (dp === 0xd6 && n === 7) {
+            if (dp === 0xd6 && n === 7 && modelId!=='gfj5esbz') {
                 const credentialType={0:'personal_pin',2:'fingerprint',3:'temporary_pin',6:'user'}[value[0]];
                 const change={0:'added',1:'removed',3:'edited'}[value[1]];
                 events.push({event: 'registry_change',
@@ -283,8 +302,8 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     }
     const type=clear[3], aux=clear[4];
     const body=clear.subarray(7,declared);
-    const enrollment=type === 0x36 && body.length >= 9;
-    const volumeReported=type === 0xd3 && body.length === 1 && body[0] <= 5 ? body[0] : null;
+    const enrollment=modelId!=='gfj5esbz' && type === 0x36 && body.length >= 9;
+    const volumeReported=modelId!=='gfj5esbz' && type === 0xd3 && body.length === 1 && body[0] <= 5 ? body[0] : null;
     // Proprietary battery reports use whole percent, unlike standard half-percent reports.
     const batteryReported=type === 0x0a && aux === 0x02 && body.length === 4 &&
         body[0] === 0 && body[1] === 0 && body[2] === 0 && body[3] <= 100 ? body[3] : null;
@@ -297,7 +316,7 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     const normalActuator = fmt === 0x05 && type === 0x2f && aux === 0x04 && body.length === 1 && (body[0] === 0 || body[0] === 1);
     const jamActuator = fmt === 0x05 && type === 0x2f && aux === 0x04 && body.length === 1 && body[0] === 0x02;
     // Failed access reports do not convey person or credential identity.
-    const securityEvents = fmt === 0x05 && type === 0x09 && body.length === 1 &&
+    const securityEvents = modelId!=='gfj5esbz' && fmt === 0x05 && type === 0x09 && body.length === 1 &&
         (body[0] === 0 || body[0] === 1) ?
         [{event:'security_alert',method:body[0] === 0 ? 'fingerprint' : 'pin',
           alert_code:body[0], alert_kind:'repeated_access_failures'}] : [];
@@ -312,10 +331,10 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
             lock_state_raw:body[0], lock_source:'state2f'}] : []),
     ];
     // Temporary credential replies require correlation; change notifications alone cannot identify the assigned credential.
-    const temporaryResult=fmt===0x05 && aux===0 && [0x18,0x19,0x1a].includes(type) &&
+    const temporaryResult=modelId!=='gfj5esbz' && fmt===0x05 && aux===0 && [0x18,0x19,0x1a].includes(type) &&
         body.length===7 ? {opcode:type,reference_id:body.readUInt16BE(0),
             credential_id:body.readUInt16BE(4),status:body[6],reported_success:body[6]===1} : null;
-    const individualDelete=fmt === 0x05 && type === 0x37 && aux === 0 &&
+    const individualDelete=modelId!=='gfj5esbz' && fmt === 0x05 && type === 0x37 && aux === 0 &&
         body.length === 9 && (body[0] === 1 || body[0] === 3);
     const state=enrollment ? body[1] : null;
     const detail=enrollment ? body[8] : null;
@@ -339,7 +358,7 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
         userPolicyEcho: userPolicyReply ? body.subarray(1).toString('hex') : null,
         userCreateEcho: userCreatedId !== null ? body.subarray(1).toString('hex') : null,
         temporaryResult,
-    }, reason: 'ok'};
+    }, reason: 'ok', ...(familyObservation?{diagnostic:{clear_bytes:clear.length,header_candidate:clear[0],family_candidate:familyObservation}}:{})};
 }
 function decodeInbound(args) {
     return decodeInboundDiagnostic(args).decoded;

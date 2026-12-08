@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {MFR_MODELS, deviceModelId, normalizedIeee, isMfrDevice, CLUSTER, MAX_PAYLOAD, fail, userId, hexByte, TEMPORARY_TX_LIMIT} from './common.mjs';
-import {codec, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock} from './codec.mjs';
+import {codec, encodeMfr1001VolumeProbe, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock} from './codec.mjs';
 import {resolveTransport} from './transport.mjs';
 import {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh} from './persistence.mjs';
 const AUTO_ZCL_DEFAULT_RESPONSE = true;
@@ -101,6 +101,7 @@ export default class IntelbrasMFRAPS {
         this.selectedLockIeee = null;
         this.selectedLockModelId = null;
         this.warnedAmbiguous = false;
+        this.mfr1001ProbeAt = null;
     }
 
     /** One compatible lock, automatically identified from the herdsman DB.
@@ -182,10 +183,12 @@ export default class IntelbrasMFRAPS {
                 if (this.basicInFlight) fail('native control in progress');
                 if (!this.live || !this.targetIeee || normalizedIeee(ieeeAddr) !== this.targetIeee)
                     fail('arm requires the active compatible lock');
+                if(this.selectedLockModelId==='gfj5esbz')fail('MFR 1001 legacy writers disabled');
                 this.armLocal(); return {armed: true};
             },
             disarm: async () => { this.armedUntil=0; return {armed:false}; },
             sendBasic: async request => this.sendBasic(request),
+            mfr1001VolumeProbe: async request => this.mfr1001VolumeProbe(request),
             createUser: async ({ieeeAddr, networkAddress, userId: id, operationId=null, profile=null}) => this.sendCoded('createUser', ieeeAddr, networkAddress, id, operationId, profile),
             editUserPolicy: async ({ieeeAddr, networkAddress, userId, profile, operationId}) =>
                 this.sendUserPolicy(ieeeAddr,networkAddress,userId,profile,operationId),
@@ -607,7 +610,7 @@ export default class IntelbrasMFRAPS {
     }
 
     basicControlsEnabled(ieeeAddr) {
-        return !!ieeeAddr && this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr_basic_controls === true;
+        return !!ieeeAddr && this.selectedLockModelId!=='gfj5esbz' && this.zigbee?.resolveEntity?.(ieeeAddr)?.options?.mfr_basic_controls === true;
     }
 
     checkBasicTarget(ieeeAddr, networkAddress) {
@@ -622,6 +625,38 @@ export default class IntelbrasMFRAPS {
         if (tx && Date.now()-tx.at <= 120000 &&
             !['lockRemote','unlockRemote','setVolume'].includes(tx.operation))
             fail('recent administrative operation; wait before using native controls');
+    }
+
+    async mfr1001VolumeProbe({ieeeAddr,networkAddress,volume}={}){
+        const ieee=normalizedIeee(ieeeAddr), now=Date.now();
+        const eligible=()=>this.live&&!!ieee&&this.targetIeee===ieee&&
+            this.selectedLockModelId==='gfj5esbz'&&
+            this.controller?.getDeviceByIeeeAddr(ieee)?.networkAddress===networkAddress&&
+            Number.isInteger(networkAddress)&&networkAddress>0&&networkAddress<=0xfff7&&
+            this.zigbee?.resolveEntity?.(ieee)?.options?.mfr1001_volume_probe===true&&
+            this.basicMqttGuardReady()&&this.basicMqttContext.getStore()?.blocked===false;
+        if(!eligible()||!Number.isInteger(volume)||volume<0||volume>3)
+            fail('MFR 1001 volume probe requires explicit opt-in, fresh MQTT and integer 0..3');
+        if(this.explicitTxInFlight||this.basicInFlight||now<this.armedUntil||
+            (this.mfr1001ProbeAt!==null&&now-this.mfr1001ProbeAt<45000))
+            fail('MFR 1001 probe busy; wait 45 seconds and inspect the result');
+        this.mfr1001ProbeAt=now;
+        this.explicitTxInFlight++;
+        try{
+            return await this.transport.execute(async()=>{
+                if(!eligible()||Date.now()-now>=15000)fail('MFR 1001 probe target or permission changed; no frame sent');
+                this.transport.checkReady();
+                const transactionId=this.transport.nextTransactionId();
+                const data=encodeMfr1001VolumeProbe({ieeeAddr:ieee,volume});
+                this.logger.info?.('[MFR1001-DIAG] volume probe submitting level='+volume+' txId='+transactionId);
+                const receipt=await this.transport.sendFrame({destination:networkAddress,sourceEndpoint:0,
+                    transactionId,data,requestAck:true,diagnostic:true});
+                if(!receipt.accepted)fail('MFR 1001 probe not locally accepted; do not retry automatically');
+                if(!eligible())fail('MFR 1001 probe outcome uncertain; do not retry automatically');
+                this.logger.info?.('[MFR1001-DIAG] volume probe transport accepted; physical result unverified');
+                return {transportAccepted:true,applicationConfirmed:false};
+            });
+        }finally{this.explicitTxInFlight--;}
     }
 
     async sendBasic({ieeeAddr, networkAddress, key, value} = {}) {
@@ -672,6 +707,7 @@ export default class IntelbrasMFRAPS {
             this.armedUntil = 0; // Invalid targets must consume one-shot authorization.
             fail('IEEE does not match active compatible lock');
         }
+        if(this.selectedLockModelId==='gfj5esbz'){this.armedUntil=0;fail('MFR 1001 legacy writers disabled');}
         if (!Buffer.isBuffer(data) || data.length < 2 || data.length > MAX_PAYLOAD) fail('APS data length invalid');
         const basic = basicAuthorizationDeadline !== undefined;
         const authorizationDeadline = basic ? basicAuthorizationDeadline : this.armedUntil;
@@ -1229,6 +1265,7 @@ export default class IntelbrasMFRAPS {
         if (deviceModelId(activeDevice)==='gfj5esbz') {
             const short=diagnostic ? ` clearBytes=${diagnostic.clear_bytes} headerCandidate=${diagnostic.header_candidate===null?'unknown':hexByte(diagnostic.header_candidate)}` : '';
             const previous=recentTx ? ` lastOperation=${this.lastTx.operation} lastTxId=${this.lastTx.transactionId} ageMs=${now-this.lastTx.at}` : ' lastOperation=none';
+            if(diagnostic?.family_candidate)this.logger.info?.('[MFR1001-DIAG] conventional family candidate '+JSON.stringify(diagnostic.family_candidate)+' (not confirmed)');
             this.logger.debug?.(`[MFR1001-DIAG] RX seq=${responseSequence??extra.zdo_sequence??'unknown'} apsBytes=${aps.length} reason=${reason}${short}${previous} (temporal proximity only)`);
         }
         let confirmedOperation=null;

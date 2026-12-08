@@ -4,6 +4,8 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {createHash,createDecipheriv,createCipheriv} from 'node:crypto';
+import {codec,encodeMfr1001VolumeProbe} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
 import MFR from '../zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs';
 
 // No broker, serial port, radio, real device identity or production storage.
@@ -42,10 +44,10 @@ class ZStackAdapter {
     resume(){const gate=this.gate;this.gate=null;gate?.resolve();}
 }
 
-async function fixture(t) {
+async function fixture(t,modelID='4UYLTLTE') {
     const dir=await mkdtemp(join(tmpdir(),'mfr-guard-test-'));
     const adapter=new ZStackAdapter(), client=new EventEmitter();
-    const dev={ieeeAddr,networkAddress,modelID:'4UYLTLTE',manufacturerName:'REXENSE'};
+    const dev={ieeeAddr,networkAddress,modelID,manufacturerName:'REXENSE'};
     const entity={options:{mfr_basic_controls:true}};
     let devices=[dev], ext, lastRequest;
     const controller={adapter,getDevices:()=>devices,
@@ -317,4 +319,49 @@ test('ZStack UART confirm diagnostics are observational, scoped to tracked IDs, 
         adapter.znp.transport.emit('data',raw);
         assert.equal(logs.length,n);
     } finally {await tr.stop();}
+});
+
+
+// Synthetic, no physical lock or production identity.
+const probeArgs={ieeeAddr,networkAddress,volume:2};
+const key1001=createHash('sha256').update(Buffer.from(ieeeAddr.slice(2),'hex').reverse()).digest();
+const iv1001=createHash('sha256').update('gfj5esbz','ascii').digest().subarray(0,16);
+function clear1001(data){const c=createDecipheriv('aes-256-cbc',key1001,iv1001);return Buffer.concat([c.update(data.subarray(1)),c.final()]);}
+function wrap1001(hex){const c=createCipheriv('aes-256-cbc',key1001,iv1001);return Buffer.concat([Buffer.from([1]),c.update(Buffer.from(hex,'hex')),c.final()]);}
+test('MFR1001 conventional grammar probe retains CBC envelope and rejects out-of-range level',()=>{
+    const frame=encodeMfr1001VolumeProbe(probeArgs);
+    assert.equal(clear1001(frame).toString('hex'),'0400051304000102');
+    assert.throws(()=>encodeMfr1001VolumeProbe({...probeArgs,volume:4}));
+    const short=codec.decodeInboundDiagnostic({ieeeAddr,modelId:'gfj5esbz',data:wrap1001('240000')});
+    assert.equal(short.decoded,null);assert.equal(short.diagnostic.family_candidate.clock_request_candidate,true);
+    const echo=codec.decodeInboundDiagnostic({ieeeAddr,modelId:'gfj5esbz',data:wrap1001('0500051304000102')});
+    assert.equal(echo.diagnostic.family_candidate.volume_candidate,2);
+    assert.equal(echo.decoded.volumeReported,null);
+});
+test('MFR1001 probe requires opt-in and fresh packet, legacy writes blocked even with stale native option',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    await assert.rejects(f.packet('arm',arm()),/legacy writers disabled/);
+    await assert.rejects(f.native(state('UNLOCK')));
+    await assert.rejects(f.packet('mfr1001VolumeProbe',probeArgs),/opt-in/);
+    f.entity.options.mfr1001_volume_probe=true;
+    await assert.rejects(f.packet('mfr1001VolumeProbe',probeArgs,{...normal,retain:true}),/fresh MQTT/);
+    await assert.rejects(f.packet('mfr1001VolumeProbe',probeArgs,{...normal,dup:true}),/fresh MQTT/);
+    assertNoTx(f);
+    assertAccepted(await f.packet('mfr1001VolumeProbe',probeArgs));
+    assert.equal(f.adapter.frames.length,1);
+    assert.equal(f.adapter.frames[0].options,0x10);
+    assert.equal(clear1001(f.adapter.frames[0].data).toString('hex'),'0400051304000102');
+    await assert.rejects(f.packet('mfr1001VolumeProbe',probeArgs),/45 seconds/);
+    assert.equal(f.adapter.frames.length,1);
+});
+test('MFR1001 probe rechecks opt-in inside adapter queue',async t=>{
+    const f=await fixture(t,'gfj5esbz');f.entity.options.mfr1001_volume_probe=true;
+    f.adapter.pause();const work=f.packet('mfr1001VolumeProbe',probeArgs);
+    const rejection=assert.rejects(work,/permission changed|opt-in/);
+    await Promise.resolve();f.entity.options.mfr1001_volume_probe=false;f.adapter.resume();
+    await rejection;assertNoTx(f);
+});
+test('MFR1001 trial cannot target CBC 3000 V',async t=>{
+    const f=await fixture(t);f.entity.options.mfr1001_volume_probe=true;
+    await assert.rejects(f.packet('mfr1001VolumeProbe',probeArgs),/opt-in/);assertNoTx(f);
 });
