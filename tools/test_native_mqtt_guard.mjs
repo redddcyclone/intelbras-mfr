@@ -268,8 +268,6 @@ test('native authorization expires while waiting in transport queue',async t=>{
 
 
 // MFR 1001 experimental diagnostics, synthetic frames only.
-import {createHash, createCipheriv} from 'node:crypto';
-import {codec} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
 import {ZStackTransport} from '../zigbee2mqtt/external_extensions/intelbras_mfr/zstack.mjs';
 function syntheticInbound(modelId,clear) {
     const key=createHash('sha256').update(Buffer.from(ieeeAddr.slice(2),'hex').reverse()).digest();
