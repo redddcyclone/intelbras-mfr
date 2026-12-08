@@ -139,7 +139,7 @@ class ManagedTelemetry:
             self.notify()
         elif payload.get("event") == "access":
             method = payload.get("method")
-            if method == "inside":
+            if method in ("inside", "administrator_pin"):
                 if set(payload) != fields | {"method"}:
                     return
                 ref = None

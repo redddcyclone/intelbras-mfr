@@ -2053,3 +2053,10 @@ test('application protocol selection is explicit, independent of wire encoding a
     assert.doesNotThrow(()=>lc.validateOutbound({sourceEndpoint:0,requestAck:true,data,frameKind:true}));
     assert.throws(()=>lc.validateOutbound({sourceEndpoint:0,requestAck:true,data,frameKind:'credential'}),/invalid LC0001/);
 });
+
+test('LC0001 DP02 reference zero is administrator PIN, not a personal slot',()=>{
+    const d=codec.decodeInboundDiagnostic({ieeeAddr,modelId:'LC0001',data:Buffer.from('0723000d00000000000202000400000000','hex')});
+    assert.deepEqual(d.decoded.events,[{event:'access',method:'administrator_pin'}]);
+    const personal=codec.decodeInboundDiagnostic({ieeeAddr,modelId:'LC0001',data:Buffer.from('0723000d00000000000202000400000001','hex')});
+    assert.deepEqual(personal.decoded.events,[{event:'access',method:'pin',access_ref_be32:1}]);
+});

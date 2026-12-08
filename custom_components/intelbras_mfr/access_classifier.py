@@ -111,7 +111,7 @@ def classify(payload, ieee, inventory, temporary=None, *, now=None, zone=timezon
 MANAGED_METHODS = {"fingerprint": "Digital", "pin": "PIN",
                    "rfid": "Tag RFID", "inside": "Porta aberta por dentro",
                    "temporary_pin": "Senha temporária", "dynamic_pin": "Senha dinâmica",
-                   "remote": "Abertura remota"}
+                   "remote": "Abertura remota", "administrator_pin": "Senha de administrador"}
 
 
 def managed_access_projection(payload, ieee, *, now, inventory=None, recovery=False):
@@ -135,7 +135,7 @@ def managed_access_projection(payload, ieee, *, now, inventory=None, recovery=Fa
         ref = payload.get("remote_operation_id")
         if not isinstance(ref, str) or not re.fullmatch(r"[a-f0-9]{32}", ref):
             raise ValueError("Invalid managed remote access operation")
-    elif method != "inside":
+    elif method not in ("inside", "administrator_pin"):
         fields.add("access_ref_be32")
         ref = payload.get("access_ref_be32")
         if (type(ref) is not int or not 0 <= ref <= 0xffffffff
@@ -149,16 +149,16 @@ def managed_access_projection(payload, ieee, *, now, inventory=None, recovery=Fa
     key = (f"LC0001|{ieee}|remote|{ref}" if method == "remote"
            else f"LC0001|{ieee}|{observed}|{method}|{ref}")
     desc = MANAGED_METHODS[method]
-    if method not in ("inside", "remote"):
+    if method not in ("inside", "remote", "administrator_pin"):
         desc += " · Identidade não verificada"
     event = dict(observed_at=observed, received_at=now.isoformat(),
                  method=method, display_snapshot=desc,
-                 credential_match_status="not_applicable" if method in ("inside", "remote") else "unmatched",
+                 credential_match_status="not_applicable" if method in ("inside", "remote", "administrator_pin") else "unmatched",
                  emergency_credential=False, user_id=None, person="")
     # DP03 and DP04 value 1 does not distinguish creation identity, even
     # when exactly one managed temporal credential happens to be active.
     # This path never consumes, expires, reveals or deletes a PIN.
-    if recovery or method in ("inside", "remote", "temporary_pin", "dynamic_pin") or inventory is None or not 1 <= ref <= 998:
+    if recovery or method in ("inside", "remote", "administrator_pin", "temporary_pin", "dynamic_pin") or inventory is None or not 1 <= ref <= 998:
         return key, event
     if (inventory.get("model_id") != "LC0001" or inventory.get("ieee_addr") != ieee
             or inventory.get("reset_preparation") is not None):

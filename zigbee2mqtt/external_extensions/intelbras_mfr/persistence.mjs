@@ -124,7 +124,7 @@ function accessEvidence(event,model) {
     if (!event || typeof event !== 'object' || Array.isArray(event) ||
         Object.keys(event).some(k => !ACCESS_FIELDS.includes(k)) ||
         event.event !== 'access' || !(model==='LC0001'?
-            ['inside','fingerprint','pin','rfid','temporary_pin','dynamic_pin','remote'].includes(event.method):
+            ['inside','fingerprint','pin','administrator_pin','rfid','temporary_pin','dynamic_pin','remote'].includes(event.method):
             ACCESS_METHODS.has(event.method)) ||
         !event.ieee_addr || normalizedIeee(event.ieee_addr) !== event.ieee_addr ||
         typeof event.observed_at !== 'string' ||
@@ -140,7 +140,7 @@ function accessEvidence(event,model) {
         if(event.method==='remote'){
             if(!Object.hasOwn(event,'remote_operation_id'))return null;
             fields.push('remote_operation_id');
-        }else if(event.method!=='inside'){
+        }else if(!['inside','administrator_pin'].includes(event.method)){
             if(!Object.hasOwn(event,'access_ref_be32')||
                 (['temporary_pin','dynamic_pin'].includes(event.method)&&event.access_ref_be32!==1))return null;
             fields.push('access_ref_be32');

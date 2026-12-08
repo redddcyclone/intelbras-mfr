@@ -427,7 +427,7 @@ function definition(modelID, model) {
                     .withLabel('Test volume (plaintext)')
                     .withDescription('Send one plaintext volume probe; wait at least 45 seconds before another.'),
             ] : []),
-            publicName(e.enum('mfr_last_access_method', ea.STATE, trial ? ['inside','fingerprint','pin','rfid'] : ['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'])
+            publicName(e.enum('mfr_last_access_method', ea.STATE, trial ? ['inside','fingerprint','pin','administrator_pin','rfid','temporary_pin','dynamic_pin','remote'] : ['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'])
                 .withLabel('Last access method')
                 .withDescription('Method used for the last recorded access.'), 'last_access_method'),
             publicName(e.numeric('mfr_last_message_rssi', ea.STATE).withUnit('dBm').withValueMin(-128).withValueMax(0)

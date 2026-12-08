@@ -168,6 +168,7 @@ class NotificationAudit:
             return
         label = {"fingerprint": "Digital", "pin": "Senha pessoal",
                  "rfid": "Tag RFID", "inside": "Porta aberta por dentro",
+                 "administrator_pin": "Senha de administrador",
                  "temporary_pin": "Senha temporária", "dynamic_pin": "Senha dinâmica",
                  "remote": "Abertura remota"}.get(method)
         if label is None:

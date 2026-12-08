@@ -133,7 +133,11 @@ function decodeMfr7000(data) {
         result.tlvTypes=[dp];
         const method={1:'fingerprint',2:'pin',5:'rfid',7:'inside'}[dp];
         if (method && aux===2 && n===4) {
-            result.events.push({event:'access',method,...(method==='inside'?{}:{access_ref_be32:v.readUInt32BE(0)})});
+            const ref=v.readUInt32BE(0);
+            // Issue #4 session C: administrator PIN is set locally, outside
+            // password groups, and reports DP02 with reference zero.
+            result.events.push(method==='pin'&&ref===0?{event:'access',method:'administrator_pin'}:
+                {event:'access',method,...(method==='inside'?{}:{access_ref_be32:ref})});
             return ok();
         }
         if(dp===8 && aux===1 && n===1 && [0,1].includes(v[0])){

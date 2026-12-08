@@ -90,6 +90,18 @@ class GroupTests(unittest.TestCase):
         self.assertNotEqual(new["profile_id"],self.g["profile_id"])
         self.assertEqual(len(self.r.data["groups"]),2)
 
+    def test_managed_administrator_pin_has_no_registry_identity(self):
+        from datetime import datetime, timezone
+        from intelbras_mfr.access_classifier import managed_access_projection
+        now = datetime.fromtimestamp(NOW, timezone.utc)
+        payload = dict(ieee_addr=IEEE, observed_at=now.isoformat(), event="access", method="administrator_pin")
+        _, event = managed_access_projection(payload, IEEE, now=now)
+        self.assertEqual(event["display_snapshot"], "Senha de administrador")
+        self.assertEqual(event["credential_match_status"], "not_applicable")
+        self.assertFalse(event["emergency_credential"])
+        with self.assertRaises(ValueError):
+            managed_access_projection(payload | {"access_ref_be32": 0}, IEEE, now=now)
+
 class AdmissionTests(unittest.TestCase):
     def test_build_admission(self):
         from intelbras_mfr import model_catalog as catalog
@@ -180,3 +192,4 @@ class DashboardCapabilityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
