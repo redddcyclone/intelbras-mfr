@@ -1025,7 +1025,10 @@ class ManagedCredentialRuntime:
                 raise ValueError("Registry unavailable")
             data = self.persistence.committed["registry"]
             used = {g["group_id"] for g in data["groups"] if g["state"] == "local"}
-            suggested = max(used, default=0) + 1
+            # Do not recycle lower group numbers merely because a local
+            # group was retired; external physical inventory is unknown.
+            suggested = max((g["group_id"] for g in data["groups"]
+                             if g["generation"] == data["generation"]), default=0) + 1
             if suggested > 998:
                 suggested = next((n for n in range(1,999) if n not in used), None)
             ready = True

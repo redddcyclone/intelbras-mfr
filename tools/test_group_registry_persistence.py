@@ -2000,11 +2000,36 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                                       expected_credential=(g["profile_id"],0,"rfid",1,"Nova"))
         self.assertEqual(len(sent),1)
 
+    async def test_group_suggestion_high_watermark_and_fallback(self):
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        self.assertEqual((await rt.person_create_form("admin"))["suggested_group_id"],6)
+        await p.mutate_group("create_group",998,"Outro")
+        self.assertEqual((await rt.person_create_form("admin"))["suggested_group_id"],1)
+        self.assertEqual(sent,[])
+
+    async def test_redacted_diagnostics_never_serialize_registry_or_router(self):
+        from intelbras_mfr.diagnostics import redacted_snapshot
+        p,g=await self.setup_group()
+        rt,_,sent,receive=await self.managed_runtime(p)
+        ctx=rt.native.data
+        ctx["persistence"]=p
+        ctx["managed_runtime"]=rt
+        snapshot=redacted_snapshot(ctx)
+        self.assertEqual(snapshot["model"],"MFR 7000")
+        self.assertEqual(snapshot["counters"]["registry_people"],1)
+        self.assertEqual(snapshot["counters"]["registry_credentials"],0)
+        encoded=json.dumps(snapshot)
+        for private in (IEEE,"Morador",g["profile_id"],rt.router.base_topic):
+            self.assertNotIn(private,encoded)
+        self.assertEqual(sent,[])
+
     async def test_dashboard_managed_creation_and_enrollment_binding(self):
         p,g=await self.setup_group()
         rt,_,sent,receive=await self.managed_runtime(p)
         form=await rt.person_create_form("admin")
         self.assertTrue(form["available"])
+        self.assertEqual(form["suggested_group_id"],6)
         with self.assertRaises(ValueError):
             await rt.create_person("admin",0,6,"Nova","","wrong")
         row=(await rt.create_person("admin",0,6,"Nova","","OWNER_VERIFIED_UNUSED_GROUP"))["user"]

@@ -211,7 +211,7 @@
     getGridOptions(){return {columns:12,rows:'auto'};}
     set hass(h){const old=this._hass;this._hass=h;
       if(!old||old.connection!==h.connection||old.connected!==h.connected||old.user?.id!==h.user?.id||old.user?.is_admin!==h.user?.is_admin){this._start();return;}
-      for(const [i,c] of this._cards.entries()){const config=this._activeConfigs[i];if(config.name_from_entity){const next=tileConfig(config,h);const signature=JSON.stringify(next);if(c._mfrTileName!==signature){c._mfrTileName=signature;c.setConfig(next);}}else if(this._config.route_guard==='admin'&&settingsLanguage(old)!==settingsLanguage(h)){const next=settingsConfig(config,h),previous=settingsConfig(config,old);if(next.name!==previous.name||next.content!==previous.content)c.setConfig(next);}c.hass=h;}
+      for(const [i,c] of this._cards.entries()){const config=this._activeConfigs[i];if(config.name_from_entity){const next=tileConfig(config,h);const signature=JSON.stringify(next);if(c._mfrTileName!==signature){c._mfrTileName=signature;c.setConfig(next);const rows=next.grid_options?.rows;if(Number.isInteger(rows)&&rows>0)c.style.minHeight=`calc(${rows} * var(--row-height,56px) + ${rows-1} * var(--ha-space-2,8px))`;}}else if(this._config.route_guard==='admin'&&settingsLanguage(old)!==settingsLanguage(h)){const next=settingsConfig(config,h),previous=settingsConfig(config,old);if(next.name!==previous.name||next.content!==previous.content)c.setConfig(next);}c.hass=h;}
     }
     connectedCallback(){this._routeChanged=()=>{if(this._config?.route_guard&&this._routePath===location.pathname&&this._routeSearch!==location.search)this._start();};window.addEventListener('location-changed',this._routeChanged);window.addEventListener('popstate',this._routeChanged);this._start();}
     disconnectedCallback(){window.removeEventListener('location-changed',this._routeChanged);window.removeEventListener('popstate',this._routeChanged);this._dispose();}
@@ -269,7 +269,7 @@
         const host=document.createElement('div');host.className='page loading';host.inert=true;host.setAttribute('aria-hidden','true');
         this._cards=cards;
         for(const [i,c] of cards.entries()){
-          const grid=this._activeConfigs[i].grid_options||{};if(this._activeConfigs[i].name_from_entity)c._mfrTileName=JSON.stringify(tileConfig(this._activeConfigs[i],this._hass));
+          const grid=childConfigs[i].grid_options||{};if(this._activeConfigs[i].name_from_entity)c._mfrTileName=JSON.stringify(tileConfig(this._activeConfigs[i],this._hass));
           if(this._config.route_guard==='admin'){const next=settingsConfig(this._activeConfigs[i],this._hass);if(next.name!==childConfigs[i].name||next.content!==childConfigs[i].content)c.setConfig(next);}
           c.style.gridColumn=`span ${Number.isInteger(grid.columns)?Math.max(1,Math.min(12,grid.columns)):12}`;
           if(Number.isInteger(grid.rows)&&grid.rows>0)c.style.minHeight=`calc(${grid.rows} * var(--row-height,56px) + ${grid.rows-1} * var(--ha-space-2,8px))`;

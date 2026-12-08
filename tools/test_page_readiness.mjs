@@ -178,3 +178,23 @@ test('managed temporal and enrollment notices distinguish disabled, disconnected
         }
     }
 });
+
+
+test('lock tile preserves telemetry and custom names without showing disabled commands',()=>{
+    const anchor='  const settingsNames=';
+    const context={window:{},HTMLElement:class {},customElements:{get(){},define(){}}};
+    vm.runInNewContext(source.replace(anchor,'  window.tileConfig=tileConfig;\n'+anchor),context);
+    const config={type:'tile',entity:'lock.mfr',name_from_entity:true,features:[{type:'lock-commands'}],grid_options:{rows:2}};
+    const attrs={friendly_name:'Intelbras MFR 7000 MFR 7000',mfr_control_enabled:false};
+    const h={states:{'lock.mfr':{state:'locked',attributes:attrs}},entities:{}};
+    const disabled=context.window.tileConfig(config,h);
+    assert.equal(disabled.name,'MFR 7000');
+    assert.equal(disabled.features,undefined);
+    assert.equal(disabled.grid_options.rows,1);
+    assert.equal(config.grid_options.rows,2);
+    attrs.mfr_control_enabled=true;
+    const enabled=context.window.tileConfig(config,h);
+    assert.equal(enabled.features.length,1);
+    h.entities['lock.mfr']={name:'Entrada'};
+    assert.equal(context.window.tileConfig(config,h).name,'Entrada');
+});

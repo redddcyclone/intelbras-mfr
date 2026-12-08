@@ -126,6 +126,12 @@ def redacted_snapshot(ctx):
     diagnostics = ctx.get("diagnostics", {})
     status = route.get("status")
     bridge = route.get("bridge_state")
+    data = persistence.committed if persistence and not persistence.fault else None
+    registry = data.get("registry", data) if isinstance(data, dict) else {}
+    def count_rows(key):
+        rows = registry.get(key)
+        return len(rows) if isinstance(rows, (list, dict)) else None
+    operations = data.get("operations") if isinstance(data, dict) else None
     return {
         "available":True,
         "model":profile["name"] if profile else "unknown",
@@ -137,6 +143,9 @@ def redacted_snapshot(ctx):
                    "automatic_authorization_renewal":bool(runtime and runtime._auto_renew and runtime._auto_renew() is True)},
         "storage":{"registry_fault":bool(persistence and persistence.fault),
                    "history_ready":bool(history and history.ready and not history.fault)},
+        "counters":{"registry_people":count_rows("groups" if runtime else "users"),
+                    "registry_credentials":count_rows("credentials"),
+                    "registry_operations":len(operations) if isinstance(operations,list) else None},
         "observations":{"clock_drift_received":"clock_observation" in diagnostics,
                         "automatic_clock_delivery_received":"clock_delivery" in diagnostics},
     }
