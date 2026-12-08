@@ -161,9 +161,10 @@ class NotificationAudit:
         if emergency and (method not in ("fingerprint", "pin", "rfid")
                 or emergency_event.get("method") != method
                 or emergency_event.get("emergency_credential") is not True
-                or emergency_event.get("credential_match_status") != "identified"
+                or emergency_event.get("credential_match_status") not in ("identified","assigned")
                 or emergency_event.get("credential_match_count") != 1
-                or not emergency_event.get("user_id")
+                or (not emergency_event.get("user_id") if emergency_event.get("credential_match_status")=="identified"
+                    else not emergency_event.get("assignment_id"))
                 or not isinstance(event_key, str) or not event_key):
             return
         label = {"fingerprint": "Digital", "pin": "Senha pessoal",

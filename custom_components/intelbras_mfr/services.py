@@ -562,7 +562,9 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def registry_projection_snapshot(call: ServiceCall):
         from .registry_projection import snapshot
         async with ctx['lock']:
-            return snapshot(hass, ctx)
+            result = snapshot(hass, ctx)
+            history = ctx.get("access_history")
+            return await history.merge_people(result) if call.data.get("include_local") is True and history else result
 
     async def coordinator_presentation_snapshot(call: ServiceCall):
         from .coordinator_presentation import snapshot
@@ -703,12 +705,17 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 vol.Required("token"): vol.Match(r"^[a-f0-9]{64}$"),
                 vol.Required("profile_id"): vol.Any("",vol.Match(r"^[a-f0-9]{32}$")),
                 vol.Required("label"): vol.All(str,vol.Length(max=80))}), supports_response=SupportsResponse.ONLY)
+    register("access_assignment_edit", access_assignment,
+             schema=vol.Schema({vol.Required("assignment_id"): vol.Match(r"^[a-f0-9]{32}$"),
+                vol.Required("action"): vol.In(["rename","rename_person","emergency"]),
+                vol.Optional("expected_label"): str, vol.Optional("label"): vol.All(str,vol.Length(max=80)),
+                vol.Optional("expected_enabled"): bool, vol.Optional("enabled"): bool}), supports_response=SupportsResponse.ONLY)
     register("access_assignment_remove", access_assignment,
              schema=vol.Schema({vol.Required("assignment_id"): vol.Match(r"^[a-f0-9]{32}$")}), supports_response=SupportsResponse.ONLY)
     register("dashboard_access", dashboard_access, schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
     register("temporary_access_snapshot", temporary_access_snapshot, schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
     register("registry_projection_snapshot", registry_projection_snapshot,
-             schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
+             schema=vol.Schema({vol.Optional("include_local"): bool}), supports_response=SupportsResponse.ONLY)
     register("coordinator_presentation_snapshot", coordinator_presentation_snapshot,
              schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
     register("enrollment_presentation_snapshot", enrollment_presentation_snapshot,

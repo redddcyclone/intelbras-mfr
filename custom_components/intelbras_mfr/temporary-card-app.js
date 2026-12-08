@@ -1149,7 +1149,7 @@
       selectionWatch(this,this._h,ok=>this._load(ok),events);}
     async _load(read=true){const seq=this._selectionSeq=(this._selectionSeq||0)+1,h=this._h,mode=this._mode;
       this._projection=null;this._selectedUser=null;this._feedback=null;if(!read||!h?.connected||!h.user?.is_admin||!h.user.id){this._reading=false;this.inert=false;this._render();return;}this._reading=true;this.inert=true;
-      const call=async service=>{const r=await h.callWS({type:'call_service',domain:DOMAIN,service,service_data:{},return_response:true});return r?.response??r?.service_response??r;};
+      const call=async service=>{const r=await h.callWS({type:'call_service',domain:DOMAIN,service,service_data:service==='registry_projection_snapshot'&&mode==='detail'?{include_local:true}:{},return_response:true});return r?.response??r?.service_response??r;};
       try{const [d,extra]=await Promise.all([call('registry_projection_snapshot'),mode==='list'?call('selection_form_snapshot'):mode==='enrolled'?feedbackRead(h):Promise.resolve(null)]);
         if(seq!==this._selectionSeq||!this.isConnected||!this._h?.connected||!this._h.user?.is_admin||this._mode!==mode)return;
         if(d?.available===true&&d.state==='native'&&d.transmitted===false)this._projection=d.values;
@@ -1218,7 +1218,7 @@
           card.append(this._el('h2',this._title(r.c)),this._el('p',r.u.name+' · '+this._kind(r.c)));
           {
           const label=this._el('label',undefined,'switchrow');const desc=this._el('span');desc.append(this._el('span',this._t('Credencial de emergência'),'label'),this._el('span',this._t('Gerar um aviso especial quando este acesso for utilizado.'),'sub'));
-          const input=this._el('input');input.type='checkbox';input.setAttribute('role','switch');input.setAttribute('aria-label',this._t('Credencial de emergência'));input.checked=r.c.emergency===true;input.disabled=this._busy||this._h.user?.is_admin!==true;
+          const input=this._el('input');input.type='checkbox';input.setAttribute('role','switch');input.setAttribute('aria-label',this._t('Credencial de emergência'));input.checked=r.c.emergency===true;input.disabled=this._busy||this._h.user?.is_admin!==true||(r.c.imported&&r.c.available===false);
           input.addEventListener('change',()=>{const wanted=input.checked;input.checked=r.c.emergency===true;this._set(r.c.record_id,wanted);});
           label.append(desc,input);card.append(label,this._el('p',this._t('Configuração local do Home Assistant. Não altera a fechadura.')));
           if(this._busy)card.append(this._el('p',this._t('Salvando…'),'status'));
@@ -1234,7 +1234,12 @@
       if(this._busy||this._h?.user?.is_admin!==true||!target||typeof enabled!=='boolean')return;
       this._busy=true;this._message='';this._render();
       try{
-        if(this._managed){
+        if(target.c.imported){
+          const raw=await this._h.callWS({type:'call_service',domain:DOMAIN,service:'access_assignment_edit',
+            service_data:{assignment_id:id,action:'emergency',expected_enabled:target.c.emergency===true,enabled},return_response:true});
+          const r=raw?.response??raw?.service_response??raw;
+          if(r?.transmitted!==false||r.record_id!==id||r.emergency!==enabled)throw Error('not saved');
+        }else if(this._managed){
           const {u,c}=target;
           const raw=await this._h.callWS({type:'call_service',domain:'intelbras_mfr',service:'managed_credential_emergency_set',
             service_data:{record_id:id,profile_id:u.profile_id,generation:u.generation,kind:c.kind,slot:c.id,

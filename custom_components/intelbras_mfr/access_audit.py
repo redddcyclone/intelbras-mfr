@@ -79,7 +79,7 @@ class AccessAudit:
             event['source'] = data['topic']
             context = self.context_factory(parent_id=parent.id)
             message = ('🚨 Acesso de emergência: ' if event['emergency_credential'] else 'Acesso: ') + event['display_snapshot']
-            if event['user_id']:
+            if event['user_id'] or event.get('credential_match_status') == 'assigned':
                 message += ' · ' + event['person']
             message += ' · observado em ' + stamp
             try:
@@ -107,9 +107,13 @@ class AccessAudit:
             # Notifications consume only the private one-use correlation.
             notifier = self.ctx.get('notification_audit')
             if notifier is not None and router.ieee == event['ieee_addr'] and router.transport_generation == route_generation:
-                notifier.remember(parent.id, data)
                 try:
-                    await notifier.classified_data(context, event)
+                    if event.get("credential_match_status") == "assigned":
+                        await notifier.managed_access(router.ieee,event["method"],event["observed_at"],
+                            emergency_event=event if event["emergency_credential"] else None,event_key=decision["key"])
+                    else:
+                        notifier.remember(parent.id, data)
+                        await notifier.classified_data(context, event)
                 except Exception:
                     _LOGGER.exception('MFR: acesso gravado, notificação falhou')
             if self.active():

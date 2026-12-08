@@ -72,7 +72,7 @@ def register_managed_services(hass, runtime):
         hass.services.async_register(DOMAIN, "dashboard_access", dashboard_access,
             schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
         names.append("dashboard_access")
-        add("registry_projection_snapshot", {}, lambda u,d: runtime.people_snapshot(u))
+        add("registry_projection_snapshot", {vol.Optional("include_local"): bool}, lambda u,d: runtime.people_snapshot(u,d.get("include_local",False)))
         add("managed_person_create_form", {}, lambda u,d: runtime.person_create_form(u))
         add("managed_person_create", {vol.Required("generation"): vol.All(int,vol.Range(min=0)),
             vol.Required("group_id"): vol.All(int,vol.Range(min=1,max=998)),
@@ -114,6 +114,11 @@ def register_managed_services(hass, runtime):
         add("access_assignment_set", {vol.Required("row_id"): vol.All(int,vol.Range(min=1,max=2**63-1)),
             vol.Required("token"): vol.Match(r"^[a-f0-9]{64}$"),
             vol.Required("profile_id"): vol.Any("",ID), vol.Required("label"): vol.All(str,vol.Length(max=80))},
+            lambda u,d: runtime.history_assignment(u,**d))
+        add("access_assignment_edit", {vol.Required("assignment_id"): ID,
+            vol.Required("action"): vol.In(["rename","rename_person","emergency"]),
+            vol.Optional("expected_label"): str, vol.Optional("label"): vol.All(str,vol.Length(max=80)),
+            vol.Optional("expected_enabled"): bool, vol.Optional("enabled"): bool},
             lambda u,d: runtime.history_assignment(u,**d))
         add("access_assignment_remove", {vol.Required("assignment_id"): ID},
             lambda u,d: runtime.history_assignment(u,**d))

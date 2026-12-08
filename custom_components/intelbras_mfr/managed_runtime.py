@@ -1190,13 +1190,15 @@ class ManagedCredentialRuntime:
                 at=self._now()//1000, expected_temporal_profile=expected_profile, **guards)
         return {"operation_id": oid, "state": "awaiting_application_evidence"}
 
-    async def people_snapshot(self, user_id):
+    async def people_snapshot(self, user_id, include_local=False):
         from .presentation import managed_people_projection
         async with self._lock:
             await self._admin(user_id)
             if not self._started or self._closed or self.persistence.fault:
                 raise ValueError("Registry unavailable")
-            return managed_people_projection(self.persistence.committed)
+            result = managed_people_projection(self.persistence.committed)
+            history = self.native.data.get("access_history")
+            return await history.merge_people(result) if include_local and history else result
 
     async def rename_person(self, user_id, profile_id, generation, expected_name, label):
         async with self._lock:

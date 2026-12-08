@@ -31,7 +31,9 @@ SCHEMA = '''CREATE TABLE access_history (
 ASSIGNMENTS = """CREATE TABLE IF NOT EXISTS access_assignments (
  id TEXT PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL,
  slot INTEGER NOT NULL, profile_id TEXT NOT NULL, label TEXT NOT NULL,
- assigned_at TEXT NOT NULL, UNIQUE(scope,kind,slot))"""
+ assigned_at TEXT NOT NULL, local_profile_id TEXT NOT NULL DEFAULT '',
+ credential_label TEXT NOT NULL DEFAULT '', emergency_since TEXT,
+ UNIQUE(scope,kind,slot))"""
 ASSIGNMENT_KINDS = {"fingerprint": "bio", "bio": "bio", "biometric": "bio",
                     "pin": "pin", "personal_pin": "pin", "rfid": "rfid"}
 ASSIGNMENT_LABELS = {"bio": "Digital", "pin": "PIN", "rfid": "Tag RFID"}
@@ -169,6 +171,15 @@ class AccessHistory:
                         if name not in columns:
                             con.execute(f"ALTER TABLE access_history ADD COLUMN {name} {kind}")
                     con.execute(ASSIGNMENTS)
+                    columns = {row[1] for row in con.execute("PRAGMA table_info(access_assignments)")}
+                    for name, definition in (("local_profile_id", "TEXT NOT NULL DEFAULT ''"),
+                            ("credential_label", "TEXT NOT NULL DEFAULT ''"), ("emergency_since", "TEXT")):
+                        if name not in columns:
+                            con.execute(f"ALTER TABLE access_assignments ADD COLUMN {name} {definition}")
+                    # Preserve previous local names as stable, non-physical profiles.
+                    for scope, label in con.execute("SELECT DISTINCT scope,label FROM access_assignments WHERE profile_id='' AND local_profile_id=''").fetchall():
+                        con.execute("UPDATE access_assignments SET local_profile_id=? WHERE scope=? AND label=? AND profile_id='' AND local_profile_id=''",
+                                    (uuid4().hex,scope,label))
                     con.execute(RECEIPTS)
             return
         os.close(fd)
@@ -186,20 +197,27 @@ class AccessHistory:
             self.fault = True
             _LOGGER.exception('MFR: access journal unavailable; legacy audit preserved')
 
-    def _insert(self, row, identity=None, people=None):
+    def _insert(self, row, identity=None, people=None, attribution=None):
         with closing(self._open()) as con, con:
             con.execute('BEGIN IMMEDIATE')
             con.execute("DELETE FROM access_receipts WHERE stored_at < CAST(strftime('%s','now') AS INTEGER)-172800")
             if con.execute('SELECT 1 FROM access_receipts WHERE event_key=?', (row[0],)).fetchone():
                 return False
             if identity:
-                mapping = con.execute("SELECT profile_id,label,assigned_at FROM access_assignments WHERE scope=? AND kind=? AND slot=?", identity).fetchone()
+                mapping = con.execute("SELECT profile_id,label,assigned_at,credential_label,emergency_since,id FROM access_assignments WHERE scope=? AND kind=? AND slot=?", identity).fetchone()
                 if mapping and row[1] >= mapping[2]:
-                    profile, label, _ = mapping
+                    profile, label, _, credential_label, emergency_since, record_id = mapping
                     person = (people or {}).get(profile) if profile else label
                     if person:
-                        # This is a declared local name, not enrollment proof.
-                        row = (*row[:4], f"{ASSIGNMENT_LABELS[identity[1]]} #{identity[2]}", person, "assigned", 0, "")
+                        description = f"{ASSIGNMENT_LABELS[identity[1]]} #{identity[2]}"
+                        if credential_label:
+                            description += " · " + credential_label
+                        emergency = bool(emergency_since and row[1] >= emergency_since)
+                        row = (*row[:4], description, person, "assigned", int(emergency), "")
+                        if attribution is not None:
+                            attribution.update(person=person, display_snapshot=description,
+                                credential_match_status="assigned", emergency_credential=emergency,
+                                credential_match_count=1, assignment_id=record_id)
             inserted = con.execute('INSERT INTO access_history (event_key,observed_at,received_at,method,description,person,identification,emergency,ha_account_name,assignment_scope,assignment_kind,assignment_slot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING', (*row, *(identity or (None,None,None)))).rowcount
             con.execute("INSERT INTO access_receipts VALUES (?,CAST(strftime('%s','now') AS INTEGER))", (row[0],))
             return inserted == 1
@@ -226,8 +244,11 @@ class AccessHistory:
         if context != assignment_snapshot:
             context = None
         try:
-            await self.hass.async_add_executor_job(self._insert, project(event, key, account_name),
-                assignment_identity(event, context), context[1] if context else None)
+            attribution = {}
+            inserted = await self.hass.async_add_executor_job(self._insert, project(event, key, account_name),
+                assignment_identity(event, context), context[1] if context else None, attribution)
+            if inserted and attribution and self.active() and assignment_context(self.ctx) == context:
+                event.update(attribution)
             return True
         except Exception:
             self.fault = True
@@ -252,8 +273,11 @@ class AccessHistory:
         if context != assignment_snapshot:
             context = None
         try:
+            attribution = {}
             inserted = await self.hass.async_add_executor_job(self._insert, project(event, key, account_name),
-                assignment_identity(event, context), context[1] if context else None)
+                assignment_identity(event, context), context[1] if context else None, attribution)
+            if inserted and attribution and self.active() and assignment_context(self.ctx) == context:
+                event.update(attribution)
         except Exception:
             self.fault = True
             _LOGGER.exception('MFR: access journal write failed')
@@ -282,7 +306,7 @@ class AccessHistory:
             rows = [dict(r) for r in con.execute(sql + ' ORDER BY observed_at DESC,id DESC LIMIT ?', (*params, PAGE_SIZE + 1))]
             count = con.execute('SELECT count(*) FROM access_history').fetchone()[0]
             mappings = [dict(r) for r in con.execute(
-                "SELECT id,kind,slot,profile_id,label FROM access_assignments WHERE scope=? ORDER BY label,kind,slot",
+                "SELECT id,kind,slot,profile_id,label,local_profile_id,credential_label,emergency_since FROM access_assignments WHERE scope=? ORDER BY label,kind,slot",
                 (context[0],))] if context else []
         occupied = context[2] if context else set()
         people = context[1] if context else {}
@@ -311,18 +335,27 @@ class AccessHistory:
             else:
                 row['ha_account_badge'] = ''
         return dict(rows=rows, total=count, next_before_id=rows[-1]['id'] if more else None,
-                    assignments=mappings, assignment_people=[{"id":k,"name":v} for k,v in people.items()])
+                    assignments=mappings, assignment_people=[{"id":k,"name":v} for k,v in people.items()] +
+                    [{"id":k,"name":v} for k,v in {m["local_profile_id"]:m["label"] for m in mappings
+                      if not m["profile_id"] and m["local_profile_id"]}.items()])
 
     def _assign(self, row_id, token, profile_id, label, context):
         scope, people, occupied, maximum, allowed = context
-        if profile_id:
-            if profile_id not in people:
-                raise ValueError("Person changed")
-            label = assignment_label(people[profile_id])
-        else:
-            label = assignment_label(label)
         with closing(self._open()) as con, con:
             con.execute("BEGIN IMMEDIATE")
+            local_profile = ""
+            if profile_id and profile_id in people:
+                label = assignment_label(people[profile_id])
+            elif profile_id:
+                found = con.execute("SELECT DISTINCT label FROM access_assignments WHERE scope=? AND local_profile_id=? AND profile_id=''",(scope,profile_id)).fetchall()
+                if len(found) != 1:
+                    raise ValueError("Person changed")
+                label = assignment_label(found[0][0])
+                local_profile, profile_id = profile_id, ""
+            else:
+                label = assignment_label(label)
+                # A new name is a separate person, not an inferred group.
+                local_profile = uuid4().hex
             source = con.execute("""SELECT assignment_kind,assignment_slot FROM access_history
                 WHERE id=? AND event_key=? AND assignment_scope=? AND identification='unmatched'""",
                 (row_id,token,scope)).fetchone()
@@ -334,8 +367,12 @@ class AccessHistory:
                 raise ValueError("Access already assigned")
             if con.execute("SELECT count(*) FROM access_assignments WHERE scope=?", (scope,)).fetchone()[0] >= 1000:
                 raise ValueError("Assignment limit reached")
-            con.execute("INSERT INTO access_assignments VALUES (?,?,?,?,?,?,?)",
-                        (uuid4().hex,scope,*source,profile_id,label,datetime.now(timezone.utc).isoformat(timespec="microseconds")))
+            con.execute("INSERT INTO access_assignments (id,scope,kind,slot,profile_id,label,assigned_at,local_profile_id) VALUES (?,?,?,?,?,?,?,?)",
+                        (uuid4().hex,scope,*source,profile_id,label,datetime.now(timezone.utc).isoformat(timespec="microseconds"),local_profile))
+            # Consume eligibility, not the historical event itself. Removing an
+            # attribution later must not resurrect the old assignment link.
+            con.execute("UPDATE access_history SET assignment_scope=NULL,assignment_kind=NULL,assignment_slot=NULL WHERE assignment_scope=? AND assignment_kind=? AND assignment_slot=?",
+                        (scope,*source))
         return {"saved":True,"transmitted":False}
 
     def _unassign(self, assignment_id, scope):
@@ -345,7 +382,72 @@ class AccessHistory:
                 raise ValueError("Assignment changed")
         return {"removed":True,"transmitted":False}
 
-    async def change_assignment(self, *, row_id=None, token=None, profile_id="", label="", assignment_id=None):
+    def _edit_assignment(self, context, assignment_id, action, expected_label, label, expected_enabled, enabled):
+        scope, people, occupied, _, allowed = context
+        with closing(self._open()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT kind,slot,profile_id,label,local_profile_id,credential_label,emergency_since FROM access_assignments WHERE id=? AND scope=?",
+                              (assignment_id,scope)).fetchone()
+            if row is None:
+                raise ValueError("Credential changed")
+            kind, slot, profile, person, local, credential_label, emergency_since = row
+            current_label = credential_label or f"{ASSIGNMENT_LABELS[kind]} {slot}"
+            if action == "rename_person":
+                if profile or not local or expected_label != person:
+                    raise ValueError("Person changed")
+                con.execute("UPDATE access_assignments SET label=? WHERE scope=? AND local_profile_id=? AND profile_id=''",
+                            (assignment_label(label),scope,local))
+            elif action == "rename":
+                if expected_label != current_label:
+                    raise ValueError("Credential changed")
+                con.execute("UPDATE access_assignments SET credential_label=? WHERE id=? AND scope=?",
+                            (assignment_label(label),assignment_id,scope))
+            elif action == "emergency":
+                if (kind not in allowed or (kind,slot) in occupied or (profile and profile not in people)
+                        or type(enabled) is not bool or type(expected_enabled) is not bool
+                        or bool(emergency_since) != expected_enabled):
+                    raise ValueError("Credential unavailable or changed")
+                since = (emergency_since or datetime.now(timezone.utc).isoformat(timespec="microseconds")) if enabled else None
+                con.execute("UPDATE access_assignments SET emergency_since=? WHERE id=? AND scope=?",(since,assignment_id,scope))
+            else:
+                raise ValueError("Invalid local edit")
+        return {"saved":True,"record_id":assignment_id,"transmitted":False,"emergency":enabled if action=="emergency" else bool(emergency_since)}
+
+    def _merge_people(self, projection, context):
+        values = projection["values"]
+        generation = values["generation"]
+        users = [dict(u, credentials=list(u["credentials"])) for u in values["users"]]
+        by_profile = {u.get("profile_id"):u for u in users if u.get("status")=="confirmed" and u.get("generation")==generation}
+        with closing(self._open()) as con:
+            rows = con.execute("SELECT id,kind,slot,profile_id,label,local_profile_id,credential_label,emergency_since FROM access_assignments WHERE scope=? ORDER BY label,kind,slot",(context[0],)).fetchall()
+        for record,kind,slot,profile,label,local,credential_label,since in rows:
+            if kind not in context[4]:
+                continue
+            key = profile or local
+            owner = by_profile.get(key)
+            if owner is None:
+                # Missing physical owner: display as a local-only person,
+                # not a new physical group. No physical actions for this row.
+                if not key:
+                    continue
+                owner = dict(id=int(key[:4],16)%65535+1,profile_id=key,generation=generation,
+                             name=label,status="confirmed",local_only=True,credentials=[])
+                by_profile[key] = owner
+                users.append(owner)
+            available = (kind,slot) not in context[2] and (not profile or profile in context[1])
+            owner["credentials"].append(dict(id=slot,kind=kind,record_id=record,generation=generation,
+                label=credential_label or f"{ASSIGNMENT_LABELS[kind]} {slot}",status="confirmed",
+                imported=True,available=available,emergency=bool(since) and available))
+        return {**projection,"values":{**values,"users":users}}
+
+    async def merge_people(self, projection):
+        context = assignment_context(self.ctx)
+        if not self.ready or self.fault or not self.active() or context is None or not projection.get("available"):
+            return projection
+        return await self.hass.async_add_executor_job(self._merge_people,projection,context)
+
+    async def change_assignment(self, *, row_id=None, token=None, profile_id="", label="", assignment_id=None,
+                                action=None, expected_label="", expected_enabled=None, enabled=None):
         context = assignment_context(self.ctx)
         if not self.active() or not self.ready or self.fault or not self.hass.is_running or context is None:
             raise ValueError("Assignments unavailable")
@@ -357,7 +459,10 @@ class AccessHistory:
         else:
             if not isinstance(assignment_id,str) or not re.fullmatch(r"[a-f0-9]{32}",assignment_id):
                 raise ValueError("Invalid assignment")
-            result = await self.hass.async_add_executor_job(self._unassign,assignment_id,context[0])
+            if action is None:
+                result = await self.hass.async_add_executor_job(self._unassign,assignment_id,context[0])
+            else:
+                result = await self.hass.async_add_executor_job(self._edit_assignment,context,assignment_id,action,expected_label,label,expected_enabled,enabled)
         if self.active():
             self.hass.bus.async_fire(EVENT)
             self.hass.bus.async_fire("intelbras_mfr_projection_changed")

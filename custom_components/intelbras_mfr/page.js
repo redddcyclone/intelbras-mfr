@@ -158,7 +158,7 @@
     if(kind==='enrollment'&&!bound&&!noTarget)return deny();
     if(kind==='recovery'&&!noTarget)return deny();
     const read=async(service,data={})=>{const r=await readTimeout(h.callWS({type:'call_service',domain:'intelbras_mfr',service,service_data:data,return_response:true}));return r?.response??r?.service_response??r;};
-    const d=await read('registry_projection_snapshot'),v=d?.values;
+    const d=await read('registry_projection_snapshot',['person','credential'].includes(kind)?{include_local:true}:{}),v=d?.values;
     if(d?.available!==true||d.state!=='native'||d.transmitted!==false||v?.registry_storage?.status!=='verified'||!Number.isSafeInteger(v.generation)||v.generation<0||!Array.isArray(v.users))throw Error('registry unavailable');
     if(routeModel&&v.model_id!==routeModel)return deny('Você não tem acesso a esta fechadura.',HOME);
     if(v.model_id==='LC0001'&&['policy','recovery'].includes(kind))return deny();
