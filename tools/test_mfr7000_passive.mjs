@@ -4,7 +4,7 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp,rm,readFile,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {codec,encodeMfr7000Volume,encodeMfr7000RemoteTrial,encodeMfr7000ClockTrial,encodeMfr7000AuthorizationTrial,encodeMfr7000AuthorizedControl} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
+import {codec,protocolForProfile,encodeMfr7000Volume,encodeMfr7000RemoteTrial,encodeMfr7000ClockTrial,encodeMfr7000AuthorizationTrial,encodeMfr7000AuthorizedControl} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
 import MFR from '../zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs';
 import {MODEL_PROFILES,modelProfile} from '../zigbee2mqtt/external_extensions/intelbras_mfr/models.mjs';
 import {decodeCbcInbound,cbcCodec} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec-cbc.mjs';
@@ -2029,4 +2029,27 @@ test('LC0001 shared outbox preserves offline access across restart and exact ACK
     for(const x of recovered)send(x.data);
     assert.equal(g.ext.accessOutbox.rows.size,0);
     assert.equal(f.adapter.frames.length+g.adapter.frames.length,0);
+});
+
+
+test('application protocol selection is explicit, independent of wire encoding and coordinator',()=>{
+    const lc=protocolForProfile(modelProfile('LC0001')),cbc=protocolForProfile(modelProfile('4UYLTLTE'));
+    assert.equal(lc.wire,'plaintext');assert.equal(cbc.wire,'cbc');
+    assert.notEqual(lc,cbc);
+    assert.equal(protocolForProfile(modelProfile('gfj5esbz')),cbc);
+    for(const wire of ['plaintext','cbc']){
+        assert.equal(protocolForProfile({id:'FUTURE',wire}),null);
+        assert.equal(protocolForProfile({id:'FUTURE',wire,operations:'unknown_family'}),null);
+        assert.equal(protocolForProfile({id:'FUTURE',wire,operations:'constructor'}),null);
+    }
+    assert.equal(protocolForProfile({id:'FUTURE',wire:'plaintext',operations:'mfr3000v'}),null);
+    assert.equal(protocolForProfile({id:'FUTURE',wire:'cbc',operations:'lc0001'}),null);
+    // Explicitly sharing a proven family is possible; no model is actually admitted here.
+    assert.equal(protocolForProfile({id:'FUTURE',wire:'plaintext',operations:'lc0001'}),lc);
+    assert.equal(protocolForProfile(null),null);
+    const data=encodeMfr7000Volume({ieeeAddr,volume:3,mode:'plaintext'});
+    assert.throws(()=>lc.validateOutbound({sourceEndpoint:0,requestAck:true,data}),/receive-only/);
+    assert.throws(()=>cbc.validateOutbound({sourceEndpoint:0,requestAck:true,data,frameKind:true}),/invalid CBC/);
+    assert.doesNotThrow(()=>lc.validateOutbound({sourceEndpoint:0,requestAck:true,data,frameKind:true}));
+    assert.throws(()=>lc.validateOutbound({sourceEndpoint:0,requestAck:true,data,frameKind:'credential'}),/invalid LC0001/);
 });

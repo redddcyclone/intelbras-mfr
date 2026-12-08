@@ -1,29 +1,20 @@
 import {ZStackTransport} from './zstack.mjs';
 import {EmberTransport} from './ember.mjs';
-import {fail,MAX_PAYLOAD} from './common.mjs';
+import {fail} from './common.mjs';
 import {modelProfile} from './models.mjs';
-import {validateMfr7000Outbound} from './codec-lc0001.mjs';
-
-const cbcShape=data=>Buffer.isBuffer(data)&&data.length>=17&&
-    data.length<=MAX_PAYLOAD&&(data.length-1)%16===0;
-const defaultResponse=data=>Buffer.isBuffer(data)&&data.length===5&&
-    data[0]===0x18&&data[2]===0x0b&&data[3]===0&&data[4]===0;
+import {protocolForProfile} from './codec.mjs';
 
 /** Common protocol boundary. Drivers deal only with coordinator framing,
  * queues, endpoints, ACK policy and delivery receipts. Model-specific
  * encoding happens in the protocol layer, never inside a driver.
  */
 function protocolRx(callbacks,frame){
-    const wire=modelProfile(callbacks.modelForSource(frame.sourceNwk))?.wire;
+    const protocol=protocolForProfile(modelProfile(callbacks.modelForSource(frame.sourceNwk)));
+    if(!protocol?.acceptsInbound(frame))return;
     const zdo=Number.isInteger(frame.responseSequence);
     const data=frame.aps;
-    if(wire==='plaintext'){
-        if(!zdo||!Buffer.isBuffer(data)||data.length<4||data.length>MAX_PAYLOAD)return;
-    }else if(wire==='cbc'){
-        if(!cbcShape(data))return;
-    }else return;
     const metadata={...frame.metadata};
-    if(zdo)metadata[wire==='plaintext'?'zdo_plaintext_bytes':'zdo_ciphertext_bytes']=data.length-1;
+    if(zdo)metadata[protocol.wire==='plaintext'?'zdo_plaintext_bytes':'zdo_ciphertext_bytes']=data.length-1;
     callbacks.onRx({...frame,metadata});
 }
 
@@ -38,18 +29,11 @@ function protocolLink(backend,callbacks){
         execute:task=>backend.execute(task),
         checkReady:()=>backend.checkReady(),
         nextTransactionId:()=>backend.nextTransactionId(),
-        async sendFrame({destination,sourceEndpoint,transactionId,data,requestAck=false,wireKind}){
+        async sendFrame({destination,sourceEndpoint,transactionId,data,requestAck=false,frameKind}){
             if(!callbacks.isLive()||!callbacks.acceptsSource(destination))fail('inactive transport target');
-            const wire=modelProfile(callbacks.modelForSource(destination))?.wire;
-            if(wire==='plaintext'){
-                if(wireKind===undefined)fail('MFR 7000 generic transport is receive-only');
-                if(sourceEndpoint!==0||requestAck!==true||!validateMfr7000Outbound(wireKind,data))
-                    fail('invalid plaintext application frame');
-            }else if(wire==='cbc'){
-                if(wireKind!==undefined||!((sourceEndpoint===0&&!requestAck&&cbcShape(data))||
-                    (sourceEndpoint===1&&requestAck&&defaultResponse(data))))
-                    fail('invalid CBC application frame');
-            }else fail('unsupported target wire protocol');
+            const protocol=protocolForProfile(modelProfile(callbacks.modelForSource(destination)));
+            if(!protocol)fail('unsupported target application protocol');
+            protocol.validateOutbound({sourceEndpoint,requestAck,data,frameKind});
             return backend.sendFrame({destination,sourceEndpoint,transactionId,data,requestAck});
         }
     });

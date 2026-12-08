@@ -6,17 +6,17 @@ import {encodeMfr7000DynamicTrial, MFR7000_DYNAMIC_SECONDS, encodeMfr7000Tempora
 
 export async function sendMfr7000Volume(transport,{destination,transactionId,ieeeAddr,volume,mode}) {
         const data=encodeMfr7000Volume({ieeeAddr,volume,mode});
-        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,wireKind:true});
+        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,frameKind:true});
     }
 
 export async function sendMfr7000RemoteTrial(transport,{destination,transactionId,ieeeAddr,value}) {
         const data=encodeMfr7000RemoteTrial({ieeeAddr,value});
-        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,wireKind:'remote'});
+        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,frameKind:'remote'});
     }
 
 export async function sendMfr7000ClockTrial(transport,{destination,transactionId,ieeeAddr,timeZone}) {
         const data=encodeMfr7000ClockTrial({ieeeAddr,timeZone});
-        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,wireKind:'clock'});
+        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,frameKind:'clock'});
     }
 
 export async function sendMfr7000AuthorizationTrial(transport,{destination,transactionId,ieeeAddr,record,value}) {
@@ -28,17 +28,17 @@ export async function sendMfr7000AuthorizationTrial(transport,{destination,trans
             encodeMfr7000AuthorizationTrial({ieeeAddr,...record})) :
             encodeMfr7000AuthorizedControl({ieeeAddr,code:record.code,value});
         return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,
-            wireKind:register?(managed?'auth_managed_register':'auth_register'):'auth_control'});
+            frameKind:register?(managed?'auth_managed_register':'auth_register'):'auth_control'});
     }
 
 export async function sendMfr7000CredentialTrial(transport,{destination,transactionId,ieeeAddr,action,kind,group,slot}) {
         const data=encodeMfr7000CredentialTrial({ieeeAddr,action,kind,group,slot});
-        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,wireKind:'credential'});
+        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,frameKind:'credential'});
     }
 
 export async function sendMfr7000TemporaryTrial(transport,{destination,transactionId,ieeeAddr,action,profile,group}) {
         const data=encodeMfr7000TemporaryTrial({ieeeAddr,action,profile,group});
-        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,wireKind:'temporary'});
+        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,frameKind:'temporary'});
     }
 
 export async function sendMfr7000DynamicTrial(transport,{destination,transactionId,ieeeAddr,record}) {
@@ -46,6 +46,6 @@ export async function sendMfr7000DynamicTrial(transport,{destination,transaction
         if(!record||record.start>now||record.end<=now||record.end-now>MFR7000_DYNAMIC_SECONDS)
             fail('dynamic PIN trial record outside its validity');
         const data=encodeMfr7000DynamicTrial({ieeeAddr,...record});
-        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,wireKind:'dynamic'});
+        return transport.sendFrame({destination,sourceEndpoint:0,transactionId,data,requestAck:true,frameKind:'dynamic'});
     }
 

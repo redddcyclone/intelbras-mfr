@@ -61,7 +61,7 @@ def inspect():
         'external_extensions/intelbras_mfr-aps.mjs',
         'device_icons/mfr3000v.png',
         *(f'external_extensions/intelbras_mfr/{module}.mjs' for module in
-          ('main', 'common', 'models', 'wire', 'codec', 'codec-cbc', 'codec-lc0001',
+          ('main', 'common', 'models', 'wire', 'codec', 'codec-cbc', 'codec-lc0001', 'lc0001-link',
            'persistence', 'operations-lc0001', 'operations-mfr3000v', 'transaction-coordinator', 'operation-contract', 'remote-authorization', 'managed-credentials', 'temporal-profile', 'pin-reveal', 'reset-reconciliation', 'transport', 'zstack', 'ember')),
     }
     required.add('external_extensions/intelbras_mfr/model_catalog.json')
