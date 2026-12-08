@@ -55,3 +55,53 @@ jobs:
         with:
           category: integration
           comment: false
+
+  clean-install:
+    if: github.ref == 'refs/heads/experimental/mfr7000'
+    needs: local
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [4UYLTLTE, LC0001]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: intelbras-mfr-candidate-${{ github.sha }}
+          path: dist
+      - run: python -m pip install requests websocket-client paho-mqtt
+      - name: Start isolated HA and broker
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mfr-ha" "$RUNNER_TEMP/mfr-mqtt"
+          unzip -q dist/*-ha.zip -d "$RUNNER_TEMP/mfr-ha"
+          printf 'default_config:\n' > "$RUNNER_TEMP/mfr-ha/configuration.yaml"
+          printf 'listener 1883\nallow_anonymous true\npersistence false\n' > "$RUNNER_TEMP/mfr-mqtt/mosquitto.conf"
+          docker network create mfr-smoke
+          docker run -d --name mfr-mqtt --network mfr-smoke -p 127.0.0.1:18883:1883 -v "$RUNNER_TEMP/mfr-mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" eclipse-mosquitto:2.0.22
+          docker run -d --name mfr-ha --network mfr-smoke -p 127.0.0.1:8123:8123 -v "$RUNNER_TEMP/mfr-ha:/config" ghcr.io/home-assistant/home-assistant:2026.11.3
+      - name: Exercise clean installation and restart
+        run: python tools/test_real_ha_install.py "${{ matrix.model }}"
+      - name: Collect synthetic environment logs
+        if: always()
+        run: |
+          mkdir -p smoke-logs
+          docker logs mfr-ha > smoke-logs/ha.log 2>&1 || true
+          docker logs mfr-mqtt > smoke-logs/mqtt.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clean-install-logs-${{ matrix.model }}-${{ github.sha }}
+          path: smoke-logs/
+          retention-days: 7
+      - name: Dispose test containers
+        if: always()
+        run: |
+          docker rm -f mfr-ha mfr-mqtt || true
+          docker network rm mfr-smoke || true
