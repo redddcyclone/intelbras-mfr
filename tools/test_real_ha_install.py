@@ -115,10 +115,19 @@ def check_install(entry_id):
         assert data["model_id"] == MODEL and data["ieee_addr"] == IEEE
     config = wait("Lovelace dashboard registered",
                   lambda: ws("lovelace/config", url_path="dashboard-intelbras-mfr"))
-    views = {v["path"] for v in config["views"]}
-    assert {"pagina-principal", "pessoas", "ajustes", "historico", "senhas-temporarias"} <= views
-    assert ("permissoes" in views) != MANAGED
-    assert ("operacoes-pendentes" in views) == MANAGED
+    # Both models have recovery/pending operations. Only CBC has the
+    # per-person policy page. Check an independent exact expected layout,
+    # then cross-check the server capability contract and reject duplicates.
+    expected = ["pagina-principal", "pessoas", "pessoa", "credencial",
+                "adicionar-pessoa"]
+    if not MANAGED:
+        expected.append("permissoes")
+    expected += ["historico", "cadastro-acesso", "ajustes",
+                 "operacoes-pendentes", "senhas-temporarias"]
+    ordered_views = [v["path"] for v in config["views"]]
+    assert ordered_views == expected, (MODEL, "unexpected dashboard layout", ordered_views)
+    assert access["capabilities"]["ready_views"] == expected, (MODEL, "capability layout mismatch")
+    views = set(ordered_views)
     entities = ws("config/entity_registry/list")
     ours = [e for e in entities if e.get("config_entry_id") == entry_id]
     ids = {e["unique_id"]: e["entity_id"] for e in ours}
