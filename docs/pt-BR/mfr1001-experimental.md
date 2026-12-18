@@ -1,15 +1,44 @@
-# MFR 1001: fase 1 da hipótese de família convencional (issue #2)
+# MFR 1001: fase 2 da família convencional (issue #2)
 
-Branch experimental exclusiva. Base histórica a9ebd05, reutilizando os módulos puros de gramática e framing da MFR 7000 e56e02a, sem transportar automaticamente seu registro de credenciais ou runtime HA. A semelhança visual e de respostas não comprova protocolo comum. A MFR 1001 é CBC e possui PIN, não RFID/biometria. Manual: https://backend.intelbras.com/sites/default/files/2026-03/Manual_MFR1001_01-26_site.pdf (100 senhas, divisão no modo inteligente não confirmada).
+Branch experimental exclusiva, separada de `main` e da MFR 7000. O teste do firmware 1.1.0 (ZStack/Z2M 2.14.4, build `e133053`) confirmou fisicamente os níveis de volume 1 e 3, ambos com eco RX05/13. Portanto o volume observado 0–3 passa a ser publicado pela extensão, sem atualização otimista. Os níveis 0 e 2 ainda serão verificados. A MFR 1001 continua usando o envelope CBC; compartilhar a gramática de um comando não comprova compatibilidade dos demais.
 
 ## Instalação
-Faça backup e mantenha acesso físico alternativo. Instale os dois pacotes do mesmo commit, reinicie Z2M e HA separadamente. Preserve .storage, credenciais, configurações e pareamento. Não use HACS/Marketplace para esta atualização. Não instale esta branch na MFR 3000 V ou MFR 7000. Mantenha transmissão HA desabilitada. Os escritores antigos estão bloqueados também na extensão, inclusive opção nativa residual; o dashboard HA antigo ainda pode exibir controles indisponíveis (migração multimodelo não realizada nesta fase).
 
-## Teste passivo
-Observe 15 minutos sem operação e teste PIN e abertura por dentro. Compare estado/bateria/histórico. Procure linhas [MFR1001-DIAG] conventional family candidate. Uma estrutura 0x24 vazia é apenas candidata a solicitação de horário; não enviamos sincronização. O parser LC0001 é aplicado ao conteúdo CBC somente para diagnóstico estrutural sanitizado. A identidade de credencial e os eventos administrativos não são adotados.
+Faça backup e mantenha acesso físico alternativo. Atualize o conversor e a extensão **completa**, inclusive seus módulos, do pacote Z2M deste commit; reinicie o Z2M. O pacote HA não foi alterado nesta fase (mantenha o da fase 1). Mantenha a transmissão HA desabilitada e as opções experimentais desabilitadas inicialmente. Não instale esta branch em outro modelo nem refaça o pareamento. Confira nome da fechadura em Z2M e o base topic. O dashboard HA antigo pode apresentar controles indisponíveis (a migração multimodelo ainda não foi realizada).
 
-## Teste de volume isolado
-Somente após confirmar monitoramento: habilite Experimental conventional-family volume probe na aba Settings (specific) da MFR 1001. Envie pelo serviço mqtt.publish do HA, topic zigbee2mqtt/<nome da fechadura>/set (ajuste base topic se necessário), payload JSON com mfr1001_volume_probe_level: 2, retain false, QoS 0. Use valor entre 0 e 3 diferente do volume atual; não teste outros comandos. O frontend Z2M não é uma origem MQTT fresca verificada. Compare som antes/depois e procure confirmação AF e candidato de eco 0x13. O probe não confirma aplicação automaticamente, não atualiza volume otimisticamente, não repete e exige 45 s entre tentativas. Desabilite a opção depois. Envie somente linhas sanitizadas [MFR1001-DIAG], horários, versões e resultado físico. Logs debug brutos podem expor material de chave; não publique PINs, chaves, códigos ou referências pessoais.
+## Rodada única
 
-## Fora do escopo desta fase
-Não registrar autorização remota, desbloquear remotamente, cadastrar/excluir PIN, alterar grupos ou resetar a fechadura. Status 0x03 + DP16 na issue #2 é semelhante ao observado na issue #4, mas não demonstra equivalência de autorização. Se houver evidência da família convencional, migrar a branch para a arquitetura multimodelo, parametrizar modelo/formato de transmissão/gramática, habilitar apenas PIN e operações comprovadas e homologar o runtime. Nenhuma mudança em main ou experimental/mfr7000.
+Use as ações de desenvolvedor HA (`mqtt.publish`), substituindo `Porta da Sala` pelo friendly name real, e ajuste o base topic se necessário. Todos os envios devem ser explícitos, com `retain: false` e `qos: 0`. Não use o frontend Z2M para enviar probes: ele não constitui uma entrega MQTT fresca verificada. Aguarde pelo menos 45 s entre transmissões, inspecione o resultado físico e **não repita automaticamente** uma operação que não respondeu.
+
+1. **Passivo / acesso:** acompanhe 10–15 minutos, abra por PIN de usuário, por dentro e, se o administrador permitir abertura, por PIN de administrador. Compare estado, histórico e bateria. Se conveniente e sem risco de bloqueio, digite apenas um PIN incorreto, seguido do PIN correto. Não faça uma série de erros. Registre o método e o horário de cada evento. O log `reference_zero` é apenas candidato de distinção entre administrador e usuário; não compartilhe o PIN nem o identificador pessoal.
+2. **Volume:** habilite *Experimental conventional-family volume probe*. Envie nível 2, depois 0 (somente se aceitável ficar temporariamente sem som) e restaure o original 3, ou o nível real anterior. Confirme cada nível pelo som físico e pelo volume observado no Z2M/HA. Caso o som não mude ou o retorno não coincida, registre, não force repetidamente. Desabilite esta opção após restaurar.
+
+```yaml
+action: mqtt.publish
+data:
+  topic: zigbee2mqtt/Porta da Sala/set
+  payload: '{"mfr1001_volume_probe_level": 2}'
+  retain: false
+  qos: 0
+```
+
+3. **Relógio manual:** antes de enviar, registre os deltas passivos em `[MFR1001-DIAG] clock observation` após uma abertura por PIN. Confirme NTP do servidor e fuso real da instalação. Habilite *Experimental clock probe* e execute a ação abaixo **uma vez**, alterando o fuso se necessário. Abra fisicamente por PIN e aguarde o relock para colher novas amostras. O registro `transport accepted` não implica RTC correto; compare `delta_utc_seconds` e `delta_local_seconds` antes/depois, ou anote que a fechadura reportou epoch indisponível.
+
+```yaml
+action: mqtt.publish
+data:
+  topic: zigbee2mqtt/Porta da Sala/set
+  payload: '{"mfr1001_clock_probe":"manual:America/Sao_Paulo"}'
+  retain: false
+  qos: 0
+```
+
+4. **Resposta a solicitação:** aguarde 45 s desde o último envio. Se a fechadura estiver funcionando normalmente, envie o mesmo YAML com `"next_request:America/Sao_Paulo"` no lugar de `manual:...`. Isto **não** envia nada imediatamente: arma uma única resposta experimental ao próximo RX24 vazio, por até 10 minutos (não é um sincronizador periódico). Aguarde a linha `clock probe submitting mode=next_request` e repita uma abertura por PIN para obter novas observações. Anote se houve mensagem candidata RX24, submissão, confirmação de entrega e deltas. Depois do teste, cancele explicitamente substituindo o valor por `"cancel"` e desabilite *Experimental clock probe*. Desabilitar impede envio enquanto a opção estiver desligada; o cancelamento/restart limpa a autorização, que nunca persiste após reinício.
+
+## Resultado a devolver
+
+Envie apenas horários, versão, resultado físico, volume observado, deltas UTC/local e linhas sanitizadas `[MFR1001-DIAG]`. Não publique PINs, chaves, códigos de autorização, identificadores pessoais ou logs debug brutos. Identificadores AF de respostas devem ser comparados ao TX correspondente: ACK de outro endpoint/ID não confirma a tentativa. Este build não publica o antigo `clock_observation` local para 1001 enquanto a base UTC/local não estiver comprovada.
+
+## Limites
+
+Não testar remoto, autorização remota, cadastro/exclusão pelo protocolo nem reset. O status 0x03 + DP16 anterior não demonstra equivalência com o mecanismo de autorização da 7000, cuja consulta é de registro local e não leitura da fechadura. A sincronização manual e a resposta RX24 continuam hipóteses; o teste não muda o comportamento de sincronização dos outros modelos nem a pendência pós-merge da MFR 3000 V. Testes físicos não comprovam capacidade de credenciais ou compatibilidade de outros firmwares.

@@ -1,6 +1,6 @@
 import {createHash, createCipheriv, createDecipheriv, randomBytes} from 'node:crypto';
 import {MFR_MODELS, normalizedIeee, fail} from './common.mjs';
-import {encodeMfr7000Volume,validateMfr7000Outbound,decodeMfr7000} from './codec-lc0001.mjs';
+import {encodeMfr7000Volume,encodeMfr7000ClockTrial,validateMfr7000Outbound,decodeMfr7000} from './codec-lc0001.mjs';
 // Fixed-width control field validated on the MFR 3000 V; its meaning and compatibility with other firmware remain unverified.
 const CONTROL_FIELD = Buffer.alloc(8);
 
@@ -33,14 +33,19 @@ function encrypt({ieeeAddr, modelId, clear, sequence}) {
     if (!Number.isInteger(n) || n < 0 || n > 255) throw new RangeError('sequence');
     return Buffer.concat([Buffer.from([n]),cipher.update(clear),cipher.final()]);
 }
-// Hypothesis only: reuse the LC0001 application grammar under the existing
-// MFR1001 CBC envelope. No generic raw writer or administrative trial.
+// MFR1001 conventional volume physically validated (issue #2); retain the CBC
+// envelope. The clock grammar remains an isolated hypothesis.
 function encodeMfr1001VolumeProbe({ieeeAddr,volume}) {
     const packet=encodeMfr7000Volume({ieeeAddr,volume,mode:'plaintext'});
     if(!validateMfr7000Outbound(true,packet))fail('invalid conventional volume frame');
     return encrypt({ieeeAddr,modelId:'gfj5esbz',clear:packet.subarray(1)});
 }
-export {encodeMfr1001VolumeProbe};
+function encodeMfr1001ClockProbe({ieeeAddr,timeZone,nowMs=Date.now()}) {
+    const packet=encodeMfr7000ClockTrial({ieeeAddr,timeZone,nowMs});
+    if(!validateMfr7000Outbound('clock',packet))fail('invalid conventional clock frame');
+    return encrypt({ieeeAddr,modelId:'gfj5esbz',clear:packet.subarray(1)});
+}
+export {encodeMfr1001VolumeProbe,encodeMfr1001ClockProbe};
 function conventionalObservation(sequence,clear) {
     const {decoded}=decodeMfr7000(Buffer.concat([Buffer.from([sequence]),clear]));
     if(!decoded)return null;
@@ -303,7 +308,9 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     const type=clear[3], aux=clear[4];
     const body=clear.subarray(7,declared);
     const enrollment=modelId!=='gfj5esbz' && type === 0x36 && body.length >= 9;
-    const volumeReported=modelId!=='gfj5esbz' && type === 0xd3 && body.length === 1 && body[0] <= 5 ? body[0] : null;
+    const volumeReported=body.length===1 &&
+        (modelId==='gfj5esbz' ? fmt===0x05 && type===0x13 && aux===4 && body[0]<=3 : type===0xd3 && body[0]<=5)
+        ? body[0] : null;
     // Proprietary battery reports use whole percent, unlike standard half-percent reports.
     const batteryReported=type === 0x0a && aux === 0x02 && body.length === 4 &&
         body[0] === 0 && body[1] === 0 && body[2] === 0 && body[3] <= 100 ? body[3] : null;
@@ -382,3 +389,4 @@ const codec = {
 };
 
 export {codec, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock};
+

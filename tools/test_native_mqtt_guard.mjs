@@ -5,7 +5,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,createDecipheriv,createCipheriv} from 'node:crypto';
-import {codec,encodeMfr1001VolumeProbe} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
+import {codec,encodeMfr1001VolumeProbe,encodeMfr1001ClockProbe} from '../zigbee2mqtt/external_extensions/intelbras_mfr/codec.mjs';
 import MFR from '../zigbee2mqtt/external_extensions/intelbras_mfr/main.mjs';
 
 // No broker, serial port, radio, real device identity or production storage.
@@ -53,7 +53,8 @@ async function fixture(t,modelID='4UYLTLTE') {
     const controller={adapter,getDevices:()=>devices,
         getDeviceByIeeeAddr:addr=>devices.find(d=>d.ieeeAddr===addr)};
     const zigbee={zhController:controller,resolveEntity:()=>entity};
-    const mqtt={client,publish(){},isConnected:()=>true,
+    const publications=[], logs=[];
+    const mqtt={client,publish(topic,payload){publications.push({topic,payload});},isConnected:()=>true,
         // Match the async boundary where Z2M passes the request to a converter.
         onMessage(_topic,payload){
             lastRequest=Promise.resolve().then(async()=>{
@@ -64,7 +65,7 @@ async function fixture(t,modelID='4UYLTLTE') {
         }};
     client.on('message',mqtt.onMessage);
     ext=new MFR(zigbee,mqtt,null,null,null,null,null,null,
-        {get:()=>({mqtt:{base_topic:'test'}})},{debug(){},info(){},warn(){}});
+        {get:()=>({mqtt:{base_topic:'test'}})},{debug(x){logs.push(x);},info(x){logs.push(x);},warn(x){logs.push(x);}});
     ext.confirmationOutbox.path=join(dir,'confirmations.json');
     ext.accessOutbox.path=join(dir,'access.json');
     t.after(async()=>{adapter.resume();await adapter.tail;await ext.stop();await rm(dir,{recursive:true,force:true});});
@@ -80,7 +81,7 @@ async function fixture(t,modelID='4UYLTLTE') {
         client.emit('message','test/lock/set',encode(method,args));
         return lastRequest;
     };
-    return {ext,adapter,client,mqtt,dev,entity,packet,missing,
+    return {ext,adapter,client,mqtt,dev,entity,packet,missing,publications,logs,
         native:(args,flags=normal)=>packet('sendBasic',args,flags),
         frontend:args=>mqtt.onMessage('test/lock/set',encode('sendBasic',args)),
         setDevices:rows=>{devices=rows;}};
@@ -334,7 +335,8 @@ test('MFR1001 conventional grammar probe retains CBC envelope and rejects out-of
     assert.equal(short.decoded,null);assert.equal(short.diagnostic.family_candidate.clock_request_candidate,true);
     const echo=codec.decodeInboundDiagnostic({ieeeAddr,modelId:'gfj5esbz',data:wrap1001('0500051304000102')});
     assert.equal(echo.diagnostic.family_candidate.volume_candidate,2);
-    assert.equal(echo.decoded.volumeReported,null);
+    assert.equal(echo.decoded.volumeReported,2);
+    assert.deepEqual(echo.decoded.events,[{event:"volume_report",volume:2}]);
 });
 test('MFR1001 probe requires opt-in and fresh packet, legacy writes blocked even with stale native option',async t=>{
     const f=await fixture(t,'gfj5esbz');
@@ -362,4 +364,92 @@ test('MFR1001 probe rechecks opt-in inside adapter queue',async t=>{
 test('MFR1001 trial cannot target CBC 3000 V',async t=>{
     const f=await fixture(t);f.entity.options.mfr1001_volume_probe=true;
     await assert.rejects(f.packet('mfr1001VolumeProbe',probeArgs),/opt-in/);assertNoTx(f);
+});
+
+
+const clockArgs={ieeeAddr,networkAddress,mode:'manual',timeZone:'America/Sao_Paulo'};
+const armClock={...clockArgs,mode:'next_request'};
+const emit1001=(f,clear)=>f.ext.emitDecodedRx('test',networkAddress,wrap1001(clear));
+test('MFR1001 exact volume report publishes telemetry; malformed or legacy 0xd3 does not',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    for(const hex of ['0500051301000102','0500051304000104','050005d304000102'])emit1001(f,hex);
+    assert.equal(f.publications.filter(x=>x.topic.endsWith('/volume_reported')).length,0);
+    emit1001(f,'0500051304000102');
+    const actual=f.publications.filter(x=>x.topic.endsWith('/volume_reported'));
+    assert.equal(actual.length,1);assert.equal(JSON.parse(actual[0].payload).volume,2);
+    assertNoTx(f);
+});
+test('MFR1001 clock encoder preserves model CBC and UTC/local fields, rejects invalid timezone',()=>{
+    const nowMs=Date.UTC(2026,11,18,12);
+    const clear=clear1001(encodeMfr1001ClockProbe({...clockArgs,nowMs}));
+    assert.equal(clear.subarray(0,3).toString('hex'),'240008');
+    assert.equal(clear.readUInt32BE(3),nowMs/1000);
+    assert.equal(clear.readUInt32BE(7),nowMs/1000-10800);
+    assert.throws(()=>encodeMfr1001ClockProbe({...clockArgs,timeZone:'not/a/zone',nowMs}));
+});
+test('MFR1001 manual clock is fresh MQTT-only, shares cooldown with volume, and does not claim RTC success',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    await assert.rejects(f.packet('mfr1001ClockProbe',clockArgs),/opt-in/);
+    f.entity.options.mfr1001_clock_probe_enabled=true;
+    await assert.rejects(f.packet('mfr1001ClockProbe',clockArgs,{...normal,retain:true}),/fresh MQTT/);
+    await assert.rejects(f.packet('mfr1001ClockProbe',clockArgs,{...normal,dup:true}),/fresh MQTT/);
+    await assert.rejects(f.missing('mfr1001ClockProbe',clockArgs),/fresh MQTT/);
+    assertNoTx(f);
+    assertAccepted(await f.packet('mfr1001ClockProbe',clockArgs));
+    assert.equal(f.adapter.frames.length,1);
+    assert.equal(clear1001(f.adapter.frames[0].data).subarray(0,3).toString('hex'),'240008');
+    assert.equal(f.ext.clockLastSentAt,null);
+    f.entity.options.mfr1001_volume_probe=true;
+    await assert.rejects(f.packet('mfr1001VolumeProbe',probeArgs),/45 seconds/);
+    assert.equal(f.adapter.frames.length,1);
+});
+test('MFR1001 one-shot clock request requires an exact candidate and explicit fresh arm; duplicate does not transmit again',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    f.entity.options.mfr1001_clock_probe_enabled=true;
+    emit1001(f,'240000');assertNoTx(f);
+    assert.deepEqual(await f.packet('mfr1001ClockProbe',armClock),{armed:true});
+    emit1001(f,'24000100');assertNoTx(f);
+    emit1001(f,'240000');emit1001(f,'240000');
+    await f.adapter.tail;
+    assert.equal(f.adapter.frames.length,1);
+    assert.equal(f.ext.mfr1001ClockArm,null);
+    emit1001(f,'240000');
+    await f.adapter.tail;assert.equal(f.adapter.frames.length,1);
+});
+test('MFR1001 disabled, expired, or cancelled clock arm does not transmit',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    f.entity.options.mfr1001_clock_probe_enabled=true;
+    await f.packet('mfr1001ClockProbe',armClock);
+    f.ext.mfr1001ClockArm.at-=600001;
+    emit1001(f,'240000');assertNoTx(f);
+    await f.packet('mfr1001ClockProbe',armClock);
+    f.entity.options.mfr1001_clock_probe_enabled=false;
+    emit1001(f,'240000');assertNoTx(f);
+    f.entity.options.mfr1001_clock_probe_enabled=true;
+    await f.packet('mfr1001ClockProbe',armClock);
+    await f.packet('mfr1001ClockProbe',{...clockArgs,mode:'cancel'});
+    emit1001(f,'240000');assertNoTx(f);
+});
+test('MFR1001 requested clock rechecks opt-in at dispatch',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    f.entity.options.mfr1001_clock_probe_enabled=true;
+    await f.packet('mfr1001ClockProbe',armClock);
+    f.adapter.pause();emit1001(f,'240000');
+    f.entity.options.mfr1001_clock_probe_enabled=false;
+    f.adapter.resume();await f.adapter.tail;assertNoTx(f);
+});
+test('MFR1001 manual probe rejects foreign model and changed target',async t=>{
+    const f=await fixture(t);
+    f.entity.options.mfr1001_clock_probe_enabled=true;
+    await assert.rejects(f.packet('mfr1001ClockProbe',clockArgs),/opt-in/);assertNoTx(f);
+});
+test('MFR1001 logs both clock interpretations without publishing misleading local drift',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    const b=Buffer.from('23000d00000000000202000400000000','hex');
+    b.writeUInt32BE(Math.floor(Date.now()/1000),4);
+    f.ext.emitDecodedRx('test',networkAddress,syntheticInbound('gfj5esbz',b));
+    assert.ok(f.logs.some(x=>x.includes('delta_utc_seconds')&&x.includes('delta_local_seconds')));
+    assert.ok(f.logs.some(x=>x.includes('reference_zero=true')));
+    assert.ok(!f.publications.some(x=>x.topic.endsWith('/clock_observation')));
+    assertNoTx(f);
 });

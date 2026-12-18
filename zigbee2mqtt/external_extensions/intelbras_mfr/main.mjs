@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {MFR_MODELS, deviceModelId, normalizedIeee, isMfrDevice, CLUSTER, MAX_PAYLOAD, fail, userId, hexByte, TEMPORARY_TX_LIMIT} from './common.mjs';
-import {codec, encodeMfr1001VolumeProbe, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock} from './codec.mjs';
+import {codec, encodeMfr1001VolumeProbe, encodeMfr1001ClockProbe, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock} from './codec.mjs';
 import {resolveTransport} from './transport.mjs';
 import {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh} from './persistence.mjs';
 const AUTO_ZCL_DEFAULT_RESPONSE = true;
@@ -102,6 +102,9 @@ export default class IntelbrasMFRAPS {
         this.selectedLockModelId = null;
         this.warnedAmbiguous = false;
         this.mfr1001ProbeAt = null;
+        this.mfr1001ClockArm = null;
+        this.mfr1001ClockPending = null;
+        this.mfr1001ClockAttempt = null;
     }
 
     /** One compatible lock, automatically identified from the herdsman DB.
@@ -130,6 +133,10 @@ export default class IntelbrasMFRAPS {
             this.armedUntil = 0;
             this.clockTimeZone = null;
             this.clockLastSentAt = null;
+            this.mfr1001ProbeAt = null;
+            this.mfr1001ClockArm = null;
+            this.mfr1001ClockPending = null;
+            this.mfr1001ClockAttempt = null;
             this.lastTx = null;
             this.remoteAttempt = null;
             this.lastEnrollmentTx = null;
@@ -189,6 +196,7 @@ export default class IntelbrasMFRAPS {
             disarm: async () => { this.armedUntil=0; return {armed:false}; },
             sendBasic: async request => this.sendBasic(request),
             mfr1001VolumeProbe: async request => this.mfr1001VolumeProbe(request),
+            mfr1001ClockProbe: async request => this.mfr1001ClockProbe(request),
             createUser: async ({ieeeAddr, networkAddress, userId: id, operationId=null, profile=null}) => this.sendCoded('createUser', ieeeAddr, networkAddress, id, operationId, profile),
             editUserPolicy: async ({ieeeAddr, networkAddress, userId, profile, operationId}) =>
                 this.sendUserPolicy(ieeeAddr,networkAddress,userId,profile,operationId),
@@ -229,6 +237,9 @@ export default class IntelbrasMFRAPS {
 
     async stop() {
         this.live = false;
+        this.mfr1001ClockArm=null;
+        this.mfr1001ClockPending=null;
+        this.mfr1001ClockAttempt=null;
         clearInterval(this.recoveryTimer);
         this.recoveryTimer = null;
         this.clearTemporaryConfirmations();
@@ -627,18 +638,29 @@ export default class IntelbrasMFRAPS {
             fail('recent administrative operation; wait before using native controls');
     }
 
-    async mfr1001VolumeProbe({ieeeAddr,networkAddress,volume}={}){
-        const ieee=normalizedIeee(ieeeAddr), now=Date.now();
-        const eligible=()=>this.live&&!!ieee&&this.targetIeee===ieee&&
+    mfr1001Target(ieee,networkAddress,option) {
+        return this.live&&!!ieee&&this.targetIeee===ieee&&
             this.selectedLockModelId==='gfj5esbz'&&
             this.controller?.getDeviceByIeeeAddr(ieee)?.networkAddress===networkAddress&&
             Number.isInteger(networkAddress)&&networkAddress>0&&networkAddress<=0xfff7&&
-            this.zigbee?.resolveEntity?.(ieee)?.options?.mfr1001_volume_probe===true&&
-            this.basicMqttGuardReady()&&this.basicMqttContext.getStore()?.blocked===false;
+            this.zigbee?.resolveEntity?.(ieee)?.options?.[option]===true;
+    }
+
+    mfr1001FreshMqtt() {
+        return this.basicMqttGuardReady()&&this.basicMqttContext.getStore()?.blocked===false;
+    }
+
+    mfr1001Busy(now=Date.now()) {
+        return this.explicitTxInFlight||this.basicInFlight||now<this.armedUntil||
+            (this.mfr1001ProbeAt!==null&&(now<this.mfr1001ProbeAt||now-this.mfr1001ProbeAt<45000));
+    }
+
+    async mfr1001VolumeProbe({ieeeAddr,networkAddress,volume}={}){
+        const ieee=normalizedIeee(ieeeAddr), now=Date.now();
+        const eligible=()=>this.mfr1001Target(ieee,networkAddress,'mfr1001_volume_probe')&&this.mfr1001FreshMqtt();
         if(!eligible()||!Number.isInteger(volume)||volume<0||volume>3)
             fail('MFR 1001 volume probe requires explicit opt-in, fresh MQTT and integer 0..3');
-        if(this.explicitTxInFlight||this.basicInFlight||now<this.armedUntil||
-            (this.mfr1001ProbeAt!==null&&now-this.mfr1001ProbeAt<45000))
+        if(this.mfr1001Busy(now))
             fail('MFR 1001 probe busy; wait 45 seconds and inspect the result');
         this.mfr1001ProbeAt=now;
         this.explicitTxInFlight++;
@@ -657,6 +679,107 @@ export default class IntelbrasMFRAPS {
                 return {transportAccepted:true,applicationConfirmed:false};
             });
         }finally{this.explicitTxInFlight--;}
+    }
+
+    // Explicit manual sync or one owner-armed response to the next exact
+    // clock-request candidate. No periodic timer, retry, credential writes,
+    // or optimistic RTC update. The arm expires even without incoming traffic.
+    async mfr1001ClockProbe({ieeeAddr,networkAddress,mode,timeZone}={}) {
+        const ieee=normalizedIeee(ieeeAddr),now=Date.now();
+        const target=()=>this.mfr1001Target(ieee,networkAddress,'mfr1001_clock_probe_enabled');
+        if(!target()||!this.mfr1001FreshMqtt())fail('MFR 1001 clock probe requires explicit opt-in and fresh MQTT');
+        if(mode==='cancel'){
+            this.mfr1001ClockArm=null;
+            this.mfr1001ClockPending=null;
+            return {cancelled:true};
+        }
+        if(!['manual','next_request'].includes(mode))fail('invalid clock probe mode');
+        const zone=validatedClockZone(timeZone);
+        if(this.mfr1001Busy(now))fail('MFR 1001 probe busy; wait 45 seconds and inspect the result');
+        this.mfr1001ClockArm=null;
+        const job={ieee,networkAddress,zone,mode,at:now};
+        if(mode==='next_request'){
+            this.mfr1001ClockArm=job;
+            this.logger.info?.('[MFR1001-DIAG] clock request armed for 10 minutes; no frame sent');
+            return {armed:true};
+        }
+        return this.mfr1001SubmitClock(job,()=>target()&&this.mfr1001FreshMqtt());
+    }
+
+    async mfr1001SubmitClock(job,eligible) {
+        const now=Date.now();
+        if(!eligible()||this.mfr1001Busy(now))fail('MFR 1001 clock probe unavailable or busy');
+        this.mfr1001ProbeAt=now;
+        this.mfr1001ClockPending=job;
+        this.explicitTxInFlight++;
+        try {
+            return await this.transport.execute(async()=>{
+                if(this.mfr1001ClockPending!==job||!eligible()||Date.now()<now||Date.now()-now>=15000)
+                    fail('MFR 1001 clock probe target or permission changed; no frame sent');
+                this.transport.checkReady();
+                const transactionId=this.transport.nextTransactionId();
+                const data=encodeMfr1001ClockProbe({ieeeAddr:job.ieee,timeZone:job.zone});
+                this.mfr1001ClockPending=null; // now submitted; cancellation cannot recall it
+                this.mfr1001ClockAttempt={...job,at:Date.now(),transactionId};
+                this.logger.info?.('[MFR1001-DIAG] clock probe submitting mode='+job.mode+' txId='+transactionId+' zone='+job.zone);
+                const receipt=await this.transport.sendFrame({destination:job.networkAddress,sourceEndpoint:0,
+                    transactionId,data,requestAck:true,diagnostic:true});
+                if(!receipt.accepted)fail('MFR 1001 clock probe not locally accepted; no automatic retry');
+                this.logger.info?.('[MFR1001-DIAG] clock probe transport accepted; RTC unverified');
+                return {transportAccepted:true,applicationConfirmed:false};
+            });
+        }finally {
+            if(this.mfr1001ClockPending===job)this.mfr1001ClockPending=null;
+            this.explicitTxInFlight--;
+        }
+    }
+
+    mfr1001ObserveClockRequest(ieee,networkAddress,now) {
+        const job=this.mfr1001ClockArm;
+        if(!job)return;
+        const eligible=()=>this.mfr1001ClockArm===job&&job.ieee===ieee&&job.networkAddress===networkAddress&&
+            Date.now()>=job.at&&Date.now()-job.at<600000&&
+            this.mfr1001Target(ieee,networkAddress,'mfr1001_clock_probe_enabled');
+        if(!eligible()){
+            this.mfr1001ClockArm=null;
+            this.logger.info?.('[MFR1001-DIAG] clock request arm expired or disabled');
+            return;
+        }
+        if(this.mfr1001Busy(now))return;
+        // Consume before scheduling: duplicate frames cannot start another job.
+        this.mfr1001ClockArm=null;
+        const stillEligible=()=>Date.now()>=job.at&&Date.now()-job.at<600000&&
+            this.mfr1001Target(ieee,networkAddress,'mfr1001_clock_probe_enabled');
+        void this.mfr1001SubmitClock(job,stillEligible).catch(()=>{
+            this.logger.warn?.('[MFR1001-DIAG] requested clock probe failed or uncertain; no retry');
+        });
+    }
+
+    mfr1001ObserveTelemetry(decoded,diagnostic,ieee,sourceNwk,now) {
+        if(diagnostic?.family_candidate?.clock_request_candidate===true)
+            this.mfr1001ObserveClockRequest(ieee,sourceNwk,now);
+        const attempt=this.mfr1001ClockAttempt;
+        if(Number.isInteger(decoded?.clockLocalSeconds)){
+            // The shared decoder field name does not establish whether this
+            // model actually reports UTC or local wall-clock epoch.
+            const reference=zoneClock(now,attempt?.zone??hostClockZone());
+            this.logger.info?.('[MFR1001-DIAG] clock observation '+JSON.stringify({
+                delta_utc_seconds:decoded.clockLocalSeconds-reference.adjusted,
+                delta_local_seconds:decoded.clockLocalSeconds-reference.local,
+                zone:reference.timeZone,
+                recent_probe:!!attempt&&attempt.ieee===ieee&&attempt.networkAddress===sourceNwk&&
+                    now>=attempt.at&&now-attempt.at<180000,
+            }));
+        }else if(decoded?.format===0x23){
+            this.logger.info?.('[MFR1001-DIAG] clock observation unavailable (zero or invalid epoch)');
+        }
+        for(const event of decoded?.events??[]){
+            if(event.event==='access')
+                this.logger.info?.('[MFR1001-DIAG] access observation method='+event.method+
+                    (event.method==='pin'?' reference_zero='+(event.access_ref_be32===0):''));
+        }
+        if(decoded?.format===5&&decoded.type===9&&decoded.aux===4&&decoded.alert09Code===1)
+            this.logger.info?.('[MFR1001-DIAG] incorrect PIN candidate (not a lockout confirmation)');
     }
 
     async sendBasic({ieeeAddr, networkAddress, key, value} = {}) {
@@ -1266,6 +1389,7 @@ export default class IntelbrasMFRAPS {
             const short=diagnostic ? ` clearBytes=${diagnostic.clear_bytes} headerCandidate=${diagnostic.header_candidate===null?'unknown':hexByte(diagnostic.header_candidate)}` : '';
             const previous=recentTx ? ` lastOperation=${this.lastTx.operation} lastTxId=${this.lastTx.transactionId} ageMs=${now-this.lastTx.at}` : ' lastOperation=none';
             if(diagnostic?.family_candidate)this.logger.info?.('[MFR1001-DIAG] conventional family candidate '+JSON.stringify(diagnostic.family_candidate)+' (not confirmed)');
+            this.mfr1001ObserveTelemetry(decoded,diagnostic,activeIeee,sourceNwk,now);
             this.logger.debug?.(`[MFR1001-DIAG] RX seq=${responseSequence??extra.zdo_sequence??'unknown'} apsBytes=${aps.length} reason=${reason}${short}${previous} (temporal proximity only)`);
         }
         let confirmedOperation=null;
@@ -1446,7 +1570,7 @@ export default class IntelbrasMFRAPS {
             this.logger.debug?.(`[MFR] RX09 unclassified code=${hexByte(decoded.alert09Code)} aux=${hexByte(decoded.aux)} at=${meta.received_at}; no alarm classification`);
         }
         // Clock drift is supporting evidence, not confirmation of a clock write.
-        if (decoded?.format === 0x23 && Number.isInteger(decoded.clockLocalSeconds)) {
+        if (deviceModelId(activeDevice)!=='gfj5esbz' && decoded?.format === 0x23 && Number.isInteger(decoded.clockLocalSeconds)) {
             const zone=this.clockTimeZone ?? hostClockZone();
             const reference=zoneClock(now,zone);
             const drift=decoded.clockLocalSeconds-reference.local;
@@ -1543,3 +1667,4 @@ export default class IntelbrasMFRAPS {
         }
     }
 }
+

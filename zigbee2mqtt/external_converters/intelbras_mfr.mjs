@@ -278,6 +278,18 @@ const mfr1001VolumeProbe={key:['mfr1001_volume_probe_level'],convertSet:async(_,
     const r=await getBridge().mfr1001VolumeProbe({...assertTarget(meta),volume:value});
     if(r?.transportAccepted!==true)throw Error('MFR: probe not locally accepted');
 }};
+const mfr1001ClockProbe={key:['mfr1001_clock_probe'],convertSet:async(_,key,value,meta)=>{
+    if(value==null||value==='')return;
+    if((meta?.device?.modelID??meta?.device?.modelId)!=='gfj5esbz'||
+        meta?.options?.mfr1001_clock_probe_enabled!==true||typeof value!=='string'||value.length>80)
+        throw Error('MFR: MFR 1001 clock probe disabled or invalid command');
+    const match=/^(manual|next_request):([A-Za-z0-9_+./-]{1,64})$/.exec(value);
+    if(value!=='cancel'&&!match)throw Error('MFR: clock probe requires mode:IANA timezone or cancel');
+    const mode=match?.[1]??'cancel';
+    const r=await getBridge().mfr1001ClockProbe({...assertTarget(meta),mode,timeZone:match?.[2]});
+    if(!(mode==='cancel'?r?.cancelled:mode==='next_request'?r?.armed:r?.transportAccepted))
+        throw Error('MFR: clock probe not accepted');
+}};
 function definition(modelID, model) {
     const pinOnly=modelID==='gfj5esbz';
     return {
@@ -287,12 +299,15 @@ function definition(modelID, model) {
         // and the Zigbee2MQTT interface remain available independently of discovery.
         meta: {overrideHaDiscoveryPayload: (payload) => { payload.enabled_by_default = false; }},
         ...(modelID === '4UYLTLTE' ? {icon: 'device_icons/mfr3000v.png'} : {}),
-        description: pinOnly?'Zigbee smart lock with PIN access (experimental monitor and volume probe)':'Zigbee smart lock with fingerprint and PIN access',
+        description: pinOnly?'Zigbee smart lock with PIN access (experimental monitor, volume and clock probes)':'Zigbee smart lock with fingerprint and PIN access',
         fromZigbee: [lastMessageRssi, batteryPercentage],
-        toZigbee: pinOnly?[mfr1001VolumeProbe]:[arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
+        toZigbee: pinOnly?[mfr1001VolumeProbe,mfr1001ClockProbe]:[arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
         options: pinOnly?[e.binary('mfr1001_volume_probe',ea.SET,true,false)
             .withLabel('Experimental conventional-family volume probe')
-            .withDescription('MFR 1001 only; opt-in, fresh MQTT requests; no physical success implied.')]:[e.binary('mfr_basic_controls', ea.SET, true, false)
+            .withDescription('MFR 1001 only; opt-in, fresh MQTT requests; no physical success implied.'),
+            e.binary('mfr1001_clock_probe_enabled',ea.SET,true,false)
+            .withLabel('Experimental clock probe')
+            .withDescription('One manual sync or explicitly armed next request; fresh MQTT only.') ]:[e.binary('mfr_basic_controls', ea.SET, true, false)
             .withLabel('Basic Zigbee2MQTT controls')
             .withDescription('Enable only after restricting frontend and MQTT access to trusted users. Disabled by default.')],
         // Keep administrative operations private to the existing MQTT contract.
@@ -305,9 +320,10 @@ function definition(modelID, model) {
                 .withDescription('Last reported lock position; does not indicate whether the door is open or closed.'), 'lock_state')]),
             e.battery().withLabel('Battery')
                 .withDescription('Last reported battery percentage.'),
-            publicName(e.numeric('mfr_volume_reported', !pinOnly && options?.mfr_basic_controls === true ? ea.STATE_SET : ea.STATE).withValueMin(0).withValueMax(5).withValueStep(1)
+            publicName(e.numeric('mfr_volume_reported', !pinOnly && options?.mfr_basic_controls === true ? ea.STATE_SET : ea.STATE).withValueMin(0).withValueMax(pinOnly?3:5).withValueStep(1)
                 .withLabel('Volume')
-                .withDescription('Last confirmed sound volume (0–5).'), 'volume'),
+                .withDescription('Last volume reported by the lock.'), 'volume'),
+            ...(pinOnly&&options?.mfr1001_clock_probe_enabled===true?[e.text('mfr1001_clock_probe',ea.SET).withLabel('Experimental clock probe (fresh MQTT only)')]:[]),
             ...(pinOnly&&options?.mfr1001_volume_probe===true?[e.numeric('mfr1001_volume_probe_level',ea.SET).withValueMin(0).withValueMax(3).withValueStep(1).withLabel('Experimental volume probe (fresh MQTT only)')]:[]),
             publicName(e.enum('mfr_last_access_method', ea.STATE, pinOnly?['inside','pin','administrator_pin','remote']:['inside','fingerprint','pin','temporary_pin','administrator_pin','remote'])
                 .withLabel('Last access method')
@@ -329,3 +345,4 @@ export default [
     definition('w1ulysrx', 'MFR 4000'),
     definition('LC0001', 'MFR 7000'),
 ];
+
