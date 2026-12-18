@@ -34,7 +34,8 @@ function encrypt({ieeeAddr, modelId, clear, sequence}) {
     return Buffer.concat([Buffer.from([n]),cipher.update(clear),cipher.final()]);
 }
 // MFR1001 conventional volume physically validated (issue #2); retain the CBC
-// envelope. The clock grammar remains an isolated hypothesis.
+// envelope. Manual clock synchronization was observed on hardware; the
+// automatic request/response path remains experimental.
 function encodeMfr1001VolumeProbe({ieeeAddr,volume}) {
     const packet=encodeMfr7000Volume({ieeeAddr,volume,mode:'plaintext'});
     if(!validateMfr7000Outbound(true,packet))fail('invalid conventional volume frame');
@@ -50,7 +51,13 @@ function conventionalObservation(sequence,clear) {
     const {decoded}=decodeMfr7000(Buffer.concat([Buffer.from([sequence]),clear]));
     if(!decoded)return null;
     // Only structural candidates, never secret content or credential identity.
+    const observations=decoded.events.flatMap(evt=>{
+        if(evt.event==='enrollment_observation')return [{event:evt.event,kind:evt.kind,stage:evt.stage,progress:evt.progress,detail:evt.detail}];
+        if(evt.event==='deletion_observation')return [{event:evt.event,kind:evt.kind,status:evt.status}];
+        return [];
+    });
     return {format:decoded.format,type:decoded.type,
+        ...(observations.length?{observations}:{}),
         ...(decoded.format===0x24&&decoded.bodyLength===0?{clock_request_candidate:true}:{}),
         ...(decoded.volumeReported!=null?{volume_candidate:decoded.volumeReported}:{})};
 }
@@ -236,6 +243,7 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
             return {decoded: null, reason: 'tlv_envelope_length_mismatch'};
         }
         const tlvTypes=[];
+        const tlvShape=[];
         const events=[];
         let pos=8;
         while (pos < end) {
@@ -245,6 +253,9 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
             if (pos + 4 + n > end) return {decoded: null, reason: 'tlv_value_truncated'};
             const value=clear.subarray(pos+4, pos+4+n);
             tlvTypes.push(dp);
+            if(modelId==='gfj5esbz')tlvShape.push({dp,aux:clear[pos+1],bytes:n,
+                ...(dp===0xd6&&n===7&&[0,2,3,6].includes(value[0])&&[0,1,3].includes(value[1])?
+                    {kind_code:value[0],change_code:value[1]}:{})});
             // Interpret only verified fields.
             // 0x08 = lock actuator state; NOT physical door open/closed.
             if (dp === 0x08 && n === 1 && (value[0] === 0 || value[0] === 1)) {
@@ -290,11 +301,16 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
         }
         if (pos !== end) return {decoded: null, reason: 'tlv_parse_mismatch'};
         // Use the reported clock for drift measurement, not identity.
-        const clockLocalSeconds=clear[3]===0 ? clear.readUInt32BE(4) : null;
+        const epoch=clear[3]===0 ? clear.readUInt32BE(4) : null;
+        const clock=epoch!==null&&epoch>=1577836800&&epoch<=4102444800?epoch:null;
+        // MFR1001 issue #2: post-sync observations agree with UTC, not local epoch.
         return {decoded: {format: fmt, type: null, aux: null, bodyLength: end-8,
             tlvTypes, events, userId: null, credentialId: null,
             kind: null, statusByte: null, step: null, detailByte: null,
-            clockLocalSeconds: clockLocalSeconds !== null && clockLocalSeconds >= 1577836800 && clockLocalSeconds <= 4102444800 ? clockLocalSeconds : null}, reason: 'ok'};
+            clockLocalSeconds:modelId==='gfj5esbz'?null:clock,
+            ...(modelId==='gfj5esbz'?{clockUtcSeconds:clock}:{})}, reason:'ok',
+            ...(modelId==='gfj5esbz'?{diagnostic:{clear_bytes:clear.length,header_candidate:fmt,tlv_shape:tlvShape,
+                ...(familyObservation?{family_candidate:familyObservation}:{})}}:{})};
     }
     if (fmt !== 0x04 && fmt !== 0x05) {
         return {decoded: null, reason: 'unexpected_frame_type'};
@@ -314,9 +330,9 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     // Proprietary battery reports use whole percent, unlike standard half-percent reports.
     const batteryReported=type === 0x0a && aux === 0x02 && body.length === 4 &&
         body[0] === 0 && body[1] === 0 && body[2] === 0 && body[3] <= 100 ? body[3] : null;
-    const userCreatedId=fmt === 0x05 && type === 0xcd && aux === 0 && body.length === 17 && body[0] === 0 ? body.readUInt16BE(1) : null;
-    const userDeletedId=fmt === 0x05 && type === 0xcf && aux === 0 && body.length === 3 && body[0] === 0 ? body.readUInt16BE(1) : null;
-    const userPolicyReply=fmt === 0x05 && type === 0xce && aux === 0 && body.length === 17 ? body : null;
+    const userCreatedId=modelId!=='gfj5esbz' && fmt === 0x05 && type === 0xcd && aux === 0 && body.length === 17 && body[0] === 0 ? body.readUInt16BE(1) : null;
+    const userDeletedId=modelId!=='gfj5esbz' && fmt === 0x05 && type === 0xcf && aux === 0 && body.length === 3 && body[0] === 0 ? body.readUInt16BE(1) : null;
+    const userPolicyReply=modelId!=='gfj5esbz' && fmt === 0x05 && type === 0xce && aux === 0 && body.length === 17 ? body : null;
     // Distinguish explicit obstruction alarms from abnormal actuator state.
     const jamAlarm = fmt === 0x05 && type === 0x09 && aux === 0x04 && body.length === 1 && body[0] === 0x04;
     const tamperAlarm = modelId === '4UYLTLTE' && fmt === 0x05 && type === 0x09 && aux === 0x04 && body.length === 1 && body[0] === 0x07;
@@ -365,7 +381,9 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
         userPolicyEcho: userPolicyReply ? body.subarray(1).toString('hex') : null,
         userCreateEcho: userCreatedId !== null ? body.subarray(1).toString('hex') : null,
         temporaryResult,
-    }, reason: 'ok', ...(familyObservation?{diagnostic:{clear_bytes:clear.length,header_candidate:clear[0],family_candidate:familyObservation}}:{})};
+    }, reason:'ok', ...(modelId==='gfj5esbz'?{diagnostic:{clear_bytes:clear.length,header_candidate:fmt,
+        frame_shape:{format:fmt,type,aux,body_bytes:body.length},
+        ...(familyObservation?{family_candidate:familyObservation}:{})}}:{})};
 }
 function decodeInbound(args) {
     return decodeInboundDiagnostic(args).decoded;

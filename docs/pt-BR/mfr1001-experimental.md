@@ -1,44 +1,36 @@
-# MFR 1001: fase 2 da família convencional (issue #2)
+# MFR 1001: fase 3 (issue #2)
 
-Branch experimental exclusiva, separada de `main` e da MFR 7000. O teste do firmware 1.1.0 (ZStack/Z2M 2.14.4, build `e133053`) confirmou fisicamente os níveis de volume 1 e 3, ambos com eco RX05/13. Portanto o volume observado 0–3 passa a ser publicado pela extensão, sem atualização otimista. Os níveis 0 e 2 ainda serão verificados. A MFR 1001 continua usando o envelope CBC; compartilhar a gramática de um comando não comprova compatibilidade dos demais.
+Branch experimental exclusiva. No firmware 1.1.0, Cristiano confirmou os quatro níveis de volume (0–3), a telemetria e o ajuste manual do RTC. Após esse ajuste, um reporte teve desvio UTC de −7 s e desvio na interpretação local de +10.793 s. Portanto, nesta fase, o RX23 é interpretado como UTC e publicado no contrato de diagnóstico do HA (projeção local com o mesmo offset). Epoch zero continua indisponível. A proximidade temporal do reporte não comprova causalidade. RX24 vazio continua candidato a solicitação do horário: a resposta armada ainda não foi exercitada fisicamente.
 
 ## Instalação
 
-Faça backup e mantenha acesso físico alternativo. Atualize o conversor e a extensão **completa**, inclusive seus módulos, do pacote Z2M deste commit; reinicie o Z2M. O pacote HA não foi alterado nesta fase (mantenha o da fase 1). Mantenha a transmissão HA desabilitada e as opções experimentais desabilitadas inicialmente. Não instale esta branch em outro modelo nem refaça o pareamento. Confira nome da fechadura em Z2M e o base topic. O dashboard HA antigo pode apresentar controles indisponíveis (a migração multimodelo ainda não foi realizada).
+Faça backup, mantenha acesso físico alternativo e a porta aberta durante os testes físicos. Atualize o conversor e a extensão **completa**, inclusive seus módulos, do pacote Z2M desta branch; reinicie o Z2M. Não refaça pareamento nem reset de fábrica. Mantenha o componente HA anterior e a transmissão HA desabilitada. Mantenha as opções experimentais desligadas até o teste respectivo. Não use este pacote nos outros modelos.
 
 ## Rodada única
 
-Use as ações de desenvolvedor HA (`mqtt.publish`), substituindo `Porta da Sala` pelo friendly name real, e ajuste o base topic se necessário. Todos os envios devem ser explícitos, com `retain: false` e `qos: 0`. Não use o frontend Z2M para enviar probes: ele não constitui uma entrega MQTT fresca verificada. Aguarde pelo menos 45 s entre transmissões, inspecione o resultado físico e **não repita automaticamente** uma operação que não respondeu.
-
-1. **Passivo / acesso:** acompanhe 10–15 minutos, abra por PIN de usuário, por dentro e, se o administrador permitir abertura, por PIN de administrador. Compare estado, histórico e bateria. Se conveniente e sem risco de bloqueio, digite apenas um PIN incorreto, seguido do PIN correto. Não faça uma série de erros. Registre o método e o horário de cada evento. O log `reference_zero` é apenas candidato de distinção entre administrador e usuário; não compartilhe o PIN nem o identificador pessoal.
-2. **Volume:** habilite *Experimental conventional-family volume probe*. Envie nível 2, depois 0 (somente se aceitável ficar temporariamente sem som) e restaure o original 3, ou o nível real anterior. Confirme cada nível pelo som físico e pelo volume observado no Z2M/HA. Caso o som não mude ou o retorno não coincida, registre, não force repetidamente. Desabilite esta opção após restaurar.
+1. **Relógio por solicitação:** antes de qualquer sincronização manual, confirme NTP e fuso do servidor. Habilite *Experimental clock probe*, arme uma resposta única com a ação abaixo (substitua o nome/base topic e ajuste o fuso real) e observe por até 10 minutos. Não exige nova sincronização manual caso o RTC já esteja certo.
 
 ```yaml
 action: mqtt.publish
 data:
   topic: zigbee2mqtt/Porta da Sala/set
-  payload: '{"mfr1001_volume_probe_level": 2}'
+  payload: '{"mfr1001_clock_probe":"next_request:America/Sao_Paulo"}'
   retain: false
   qos: 0
 ```
 
-3. **Relógio manual:** antes de enviar, registre os deltas passivos em `[MFR1001-DIAG] clock observation` após uma abertura por PIN. Confirme NTP do servidor e fuso real da instalação. Habilite *Experimental clock probe* e execute a ação abaixo **uma vez**, alterando o fuso se necessário. Abra fisicamente por PIN e aguarde o relock para colher novas amostras. O registro `transport accepted` não implica RTC correto; compare `delta_utc_seconds` e `delta_local_seconds` antes/depois, ou anote que a fechadura reportou epoch indisponível.
+   A autorização não envia nada imediatamente. Apenas RX24 vazio, no modelo selecionado e dentro do prazo, pode disparar uma transmissão, respeitando o bloqueio de 45 s. Se aparecer `clock probe submitting mode=next_request`, registre o horário e observe o próximo acesso e seu desvio UTC. Se não houver RX24, registre como inconclusivo. Opcionalmente, numa ocasião em que seja seguro realizar uma troca normal das pilhas, com porta aberta e acesso alternativo, observe o comportamento do RTC após a troca: não faça reset/repareamento nem tente descarregar ou alterar o RTC à força. Cancele a autorização com `{"mfr1001_clock_probe":"cancel"}` (mesmo MQTT) e desabilite a opção. Nenhuma autorização sobrevive ao reinício da extensão.
 
-```yaml
-action: mqtt.publish
-data:
-  topic: zigbee2mqtt/Porta da Sala/set
-  payload: '{"mfr1001_clock_probe":"manual:America/Sao_Paulo"}'
-  retain: false
-  qos: 0
-```
+2. **Volume nativo:** habilite somente *MFR 1001 volume control*. Use o controle **Volume** em Exposes do Z2M para selecionar outro nível (0–3) e, após pelo menos 45 s, restaure o nível habitual. Confira tanto o som físico quanto o retorno observado. O controle não confirma otimistamente o valor; não repita automaticamente falhas. O MQTT equivalente é `{"mfr_volume_reported":2}`, não o probe antigo. Mantenha o probe antigo desligado. Outros controles continuam somente leitura.
 
-4. **Resposta a solicitação:** aguarde 45 s desde o último envio. Se a fechadura estiver funcionando normalmente, envie o mesmo YAML com `"next_request:America/Sao_Paulo"` no lugar de `manual:...`. Isto **não** envia nada imediatamente: arma uma única resposta experimental ao próximo RX24 vazio, por até 10 minutos (não é um sincronizador periódico). Aguarde a linha `clock probe submitting mode=next_request` e repita uma abertura por PIN para obter novas observações. Anote se houve mensagem candidata RX24, submissão, confirmação de entrega e deltas. Depois do teste, cancele explicitamente substituindo o valor por `"cancel"` e desabilite *Experimental clock probe*. Desabilitar impede envio enquanto a opção estiver desligada; o cancelamento/restart limpa a autorização, que nunca persiste após reinício.
+3. **Cadastro local e exclusão:** com a porta aberta e acesso alternativo, crie pela própria fechadura um PIN descartável mediante o procedimento oficial, sem modificar credenciais existentes. Registre os horários de início, conclusão, abertura com esse PIN e exclusão apenas desse PIN. Observe também uma abertura por PIN de usuário existente, uma por dentro e, se suportado, uma por PIN de administrador. Não divulgue os PINs, números de usuários ou identificadores; não provoque bloqueio por repetição de erros. Se a interface não permitir identificar inequivocamente o PIN descartável para exclusão, pule a exclusão. A extensão não transmite comandos de administração.
+
+4. **Telemetria:** compare os eventos do Z2M/HA com os horários reais; confirme a observação de relógio após as aberturas. O campo compatível `clock_local_epoch` é derivado do UTC confirmado; `drift_seconds` é a diferença UTC. `recent_sync_request` indica somente aceitação local nos 180 s anteriores, não sucesso físico. O log também informa a idade da tentativa, quando disponível.
 
 ## Resultado a devolver
 
-Envie apenas horários, versão, resultado físico, volume observado, deltas UTC/local e linhas sanitizadas `[MFR1001-DIAG]`. Não publique PINs, chaves, códigos de autorização, identificadores pessoais ou logs debug brutos. Identificadores AF de respostas devem ser comparados ao TX correspondente: ACK de outro endpoint/ID não confirma a tentativa. Este build não publica o antigo `clock_observation` local para 1001 enquanto a base UTC/local não estiver comprovada.
+Envie uma única sequência: versão, resultados físicos, horários e linhas sanitizadas `[MFR1001-DIAG]` relevantes (`clock observation`, `clock probe`, `conventional family candidate`, `frame shape`, `TLV shape`, `access observation`). Essas linhas incluem apenas a estrutura candidata dos campos administrativos, não seus identificadores, PINs ou dados brutos. Não publique log debug completo, chaves ou dados reais de credenciais. ACKs EP1 e confirmações AF com outro ID não comprovam entrega de transmissão EP0. Informe se possui o MCA 1002 e o Mibo Smart disponíveis para uma futura investigação com o procedimento oficial, sem mudar o pareamento agora.
 
 ## Limites
 
-Não testar remoto, autorização remota, cadastro/exclusão pelo protocolo nem reset. O status 0x03 + DP16 anterior não demonstra equivalência com o mecanismo de autorização da 7000, cuja consulta é de registro local e não leitura da fechadura. A sincronização manual e a resposta RX24 continuam hipóteses; o teste não muda o comportamento de sincronização dos outros modelos nem a pendência pós-merge da MFR 3000 V. Testes físicos não comprovam capacidade de credenciais ou compatibilidade de outros firmwares.
+A compatibilidade nos comandos de volume e RTC não comprova a compatibilidade dos comandos de cadastro, autorização ou abertura remota da MFR 7000. Esta fase não habilita esses comandos nem os escritores HA legados; os eventos administrativos candidatos são apenas diagnóstico, não atualizações de cadastro. Nenhuma alteração na MFR 7000, na main ou na pendência de RTC da MFR 3000 V.

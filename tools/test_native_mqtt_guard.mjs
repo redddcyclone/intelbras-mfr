@@ -443,13 +443,75 @@ test('MFR1001 manual probe rejects foreign model and changed target',async t=>{
     f.entity.options.mfr1001_clock_probe_enabled=true;
     await assert.rejects(f.packet('mfr1001ClockProbe',clockArgs),/opt-in/);assertNoTx(f);
 });
-test('MFR1001 logs both clock interpretations without publishing misleading local drift',async t=>{
+test('MFR1001 reports UTC drift in the existing local-projection MQTT schema',async t=>{
     const f=await fixture(t,'gfj5esbz');
+    f.entity.options.mfr1001_clock_probe_enabled=true;
+    await f.packet('mfr1001ClockProbe',clockArgs);
+    f.ext.mfr1001ClockAttempt.at-=211000;
     const b=Buffer.from('23000d00000000000202000400000000','hex');
-    b.writeUInt32BE(Math.floor(Date.now()/1000),4);
+    b.writeUInt32BE(Math.floor(Date.now()/1000)-7,4);
+    const d=syntheticDecode('gfj5esbz',b).decoded;
+    assert.equal(d.clockLocalSeconds,null);
+    assert.equal(d.clockUtcSeconds,b.readUInt32BE(4));
     f.ext.emitDecodedRx('test',networkAddress,syntheticInbound('gfj5esbz',b));
-    assert.ok(f.logs.some(x=>x.includes('delta_utc_seconds')&&x.includes('delta_local_seconds')));
+    assert.ok(f.logs.some(x=>x.includes('delta_utc_seconds')&&x.includes('probe_age_ms')));
     assert.ok(f.logs.some(x=>x.includes('reference_zero=true')));
+    const messages=f.publications.filter(x=>x.topic.endsWith('/clock_observation'));
+    assert.equal(messages.length,1);
+    const report=JSON.parse(messages[0].payload);
+    assert.deepEqual(Object.keys(report).sort(),['ieee_addr','observed_at','clock_local_epoch','expected_local_epoch','time_zone','time_zone_source','timezone_offset_seconds','drift_seconds','within_15_seconds','recent_sync_request'].sort());
+    assert.equal(report.clock_local_epoch,b.readUInt32BE(4)-10800);
+    assert.equal(report.timezone_offset_seconds,-10800);
+    assert.ok(Math.abs(report.drift_seconds+7)<=1);
+    assert.equal(report.within_15_seconds,true);
+    assert.equal(report.recent_sync_request,false);
+    assert.equal(report.time_zone_source,'last_clock_sync');
+    assert.equal(f.adapter.frames.length,1);
+});
+test('MFR1001 zero epoch is unavailable; passive observation does not send RTC commands',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    emit1001(f,'23000d00000000000202000400000000');
+    assert.ok(f.logs.some(x=>x.includes('clock observation unavailable')));
     assert.ok(!f.publications.some(x=>x.topic.endsWith('/clock_observation')));
     assertNoTx(f);
+});
+test('MFR1001 native volume opt-in permits direct frontend only or fresh MQTT',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    await assert.rejects(f.packet('mfr1001SetVolume',probeArgs),/opt-in/);
+    f.entity.options.mfr1001_volume_control=true;
+    await assert.rejects(f.packet('mfr1001SetVolume',probeArgs,{...normal,retain:true}),/fresh MQTT/);
+    await assert.rejects(f.packet('mfr1001SetVolume',probeArgs,{...normal,dup:true}),/fresh MQTT/);
+    await assert.rejects(f.missing('mfr1001SetVolume',probeArgs),/fresh MQTT/);
+    await assert.rejects(f.packet('mfr1001SetVolume',{...probeArgs,volume:4}),/integer 0..3/);
+    await assert.rejects(f.native(state('UNLOCK')));
+    assertNoTx(f);
+    const frontend=()=>f.mqtt.onMessage('test/lock/set',Buffer.from(JSON.stringify({method:'mfr1001SetVolume',args:probeArgs})));
+    assertAccepted(await frontend());
+    assert.equal(f.adapter.frames.length,1);
+    assert.equal(clear1001(f.adapter.frames[0].data).toString('hex'),'0400051304000102');
+    assert.ok(!f.publications.some(x=>x.topic.endsWith('/volume_reported')));
+    emit1001(f,'0500051304000102');
+    assert.equal(f.publications.filter(x=>x.topic.endsWith('/volume_reported')).length,1);
+});
+test('MFR1001 native volume rechecks opt-in in the queue',async t=>{
+    const f=await fixture(t,'gfj5esbz');f.entity.options.mfr1001_volume_control=true;
+    f.adapter.pause();
+    const work=f.packet('mfr1001SetVolume',probeArgs);
+    const rejection=assert.rejects(work,/permission changed|opt-in/);
+    await Promise.resolve();f.entity.options.mfr1001_volume_control=false;f.adapter.resume();
+    await rejection;assertNoTx(f);
+});
+test('MFR1001 local administration diagnostics retain shapes, not credential identities',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    const enroll='05000d3600000901ff01123456780200';
+    const remove='05000d37000009010001123456780100';
+    const tlv='2300100000000000d600000700011234567800';
+    for(const hex of [enroll,remove,tlv])emit1001(f,hex);
+    const lines=f.logs.filter(x=>x.includes('[MFR1001-DIAG]'));
+    assert.ok(lines.some(x=>x.includes('enrollment_observation')&&x.includes('"stage":255')));
+    assert.ok(lines.some(x=>x.includes('deletion_observation')&&x.includes('"status":0')));
+    assert.ok(lines.some(x=>x.includes('TLV shape')&&x.includes('"change_code":1')));
+    assert.ok(lines.every(x=>!/(group_ref|slot_ref|credential_id|user_id|1234|5678)/.test(x)));
+    assertNoTx(f);
+    assert.ok(!f.publications.some(x=>x.topic.endsWith('/credential_confirmation')));
 });
