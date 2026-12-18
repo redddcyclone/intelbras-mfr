@@ -298,6 +298,15 @@ const mfr1001ClockProbe={key:['mfr1001_clock_probe'],convertSet:async(_,key,valu
     if(!(mode==='cancel'?r?.cancelled:mode==='next_request'?r?.armed:r?.transportAccepted))
         throw Error('MFR: clock probe not accepted');
 }};
+// This intentionally is not a normal UI expose or a legacy HA writer.
+const mfr1001Compatibility={key:['mfr1001_compatibility_trial'],convertSet:async(_,key,value,meta)=>{
+    if((meta?.device?.modelID??meta?.device?.modelId)!=='gfj5esbz'||
+        meta?.options?.mfr1001_compatibility_trial!==true||!value||typeof value!=='object'||Array.isArray(value))
+        throw Error('MFR: MFR 1001 compatibility trial disabled or invalid request');
+    const r=await getBridge().mfr1001Compatibility({...assertTarget(meta),request:value});
+    if(r?.transportAccepted!==true&&r?.localAccepted!==true)
+        throw Error('MFR: compatibility trial not accepted');
+}};
 function definition(modelID, model) {
     const pinOnly=modelID==='gfj5esbz';
     return {
@@ -307,10 +316,13 @@ function definition(modelID, model) {
         // and the Zigbee2MQTT interface remain available independently of discovery.
         meta: {overrideHaDiscoveryPayload: (payload) => { payload.enabled_by_default = false; }},
         ...(modelID === '4UYLTLTE' ? {icon: 'device_icons/mfr3000v.png'} : {}),
-        description: pinOnly?'Zigbee smart lock with PIN access (experimental monitor, volume and clock probes)':'Zigbee smart lock with fingerprint and PIN access',
+        description: pinOnly?'Zigbee smart lock with PIN access (experimental monitor and conventional-family compatibility trials)':'Zigbee smart lock with fingerprint and PIN access',
         fromZigbee: [lastMessageRssi, batteryPercentage],
-        toZigbee: pinOnly?[mfr1001VolumeProbe,mfr1001VolumeControl,mfr1001ClockProbe]:[arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
-        options: pinOnly?[e.binary('mfr1001_volume_control',ea.SET,true,false)
+        toZigbee: pinOnly?[mfr1001VolumeProbe,mfr1001VolumeControl,mfr1001ClockProbe,mfr1001Compatibility]:[arm, txnCommandV461, userPolicyEditV47, clockSyncTZV48, tempCreateV49, tempDeleteV49, tempEditV509, command('mfr_user_delete','deleteUser'), removeCredential, cancelEnrollment, volume, remoteAction('mfr_remote_unlock','remoteUnlock'), remoteAction('mfr_remote_lock','remoteLock')].map(failClosed).concat(basicControl),
+        options: pinOnly?[e.binary('mfr1001_compatibility_trial',ea.SET,true,false)
+            .withLabel('Experimental MFR 7000 compatibility')
+            .withDescription('Owner-present disposable PIN and remote authorization trials only; fresh MQTT, disabled by default.'),
+            e.binary('mfr1001_volume_control',ea.SET,true,false)
             .withLabel('MFR 1001 volume control')
             .withDescription('Enable native volume 0–3 only after restricting frontend and MQTT access. Disabled by default.'),
             e.binary('mfr1001_volume_probe',ea.SET,true,false)

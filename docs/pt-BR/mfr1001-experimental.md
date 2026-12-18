@@ -1,14 +1,19 @@
-# MFR 1001: fase 3 (issue #2)
+# MFR 1001 — Fase 3 ampliada (issue #2)
 
-Branch experimental exclusiva. No firmware 1.1.0, Cristiano confirmou os quatro níveis de volume (0–3), a telemetria e o ajuste manual do RTC. Após esse ajuste, um reporte teve desvio UTC de −7 s e desvio na interpretação local de +10.793 s. Portanto, nesta fase, o RX23 é interpretado como UTC e publicado no contrato de diagnóstico do HA (projeção local com o mesmo offset). Epoch zero continua indisponível. A proximidade temporal do reporte não comprova causalidade. RX24 vazio continua candidato a solicitação do horário: a resposta armada ainda não foi exercitada fisicamente.
+Branch experimental exclusiva. O firmware 1.1.0 confirmou fisicamente volume 0–3, telemetria e ajuste manual do RTC. Após esse ajuste o desvio UTC foi −7 s, comparado a +10.793 s na interpretação como epoch local. A fase atual interpreta RX23 como UTC, publica diagnóstico de relógio compatível com HA e testa as demais formas de aplicação da MFR 7000 **encapsuladas no transporte específico da MFR 1001**. Compatibilidade dessas operações ainda não foi validada em hardware. Não é a implementação da MFR 7000 inteira.
 
-## Instalação
+## Preparação
 
-Faça backup, mantenha acesso físico alternativo e a porta aberta durante os testes físicos. Atualize o conversor e a extensão **completa**, inclusive seus módulos, do pacote Z2M desta branch; reinicie o Z2M. Não refaça pareamento nem reset de fábrica. Mantenha o componente HA anterior e a transmissão HA desabilitada. Mantenha as opções experimentais desligadas até o teste respectivo. Não use este pacote nos outros modelos.
+- Faça backup. Realize os testes em fechadura própria, com porta aberta e acesso físico alternativo, de preferência em uma unidade de teste. Não faça reset nem repareamento. Não teste em fechadura cuja autorização remota de produção não pode ser alterada.
+- Atualize apenas o pacote Zigbee2MQTT (conversor e extensão completa, incluindo módulos), reinicie Z2M e mantenha a transmissão da integração HA desabilitada.
+- Restrinja o acesso ao broker a usuários de confiança. Use apenas MQTT fresco (retain:false, qos:0). Não compartilhe PINs, chaves, conteúdo bruto do broker ou log debug integral. O PIN temporário abaixo é escolhido pelo proprietário exclusivamente para o teste: mensagens MQTT e logs de terceiros podem registrá-lo. Nunca utilize credenciais de produção.
+- Aguarde 45 s entre transmissões, exceto CANCEL_PIN (pode ser enviado durante o cadastro iniciado, até 120 s). Entre etapas confirme a resposta candidata e o resultado físico. Não repita falhas automaticamente. Uma aceitação local ou uma confirmação EP1 não comprova entrega EP0 ou sucesso físico.
+- Faça uma abertura por PIN para obter observação UTC recente e dentro de 60 s de desvio. O relógio deve estar sincronizado antes de registrar autorização remota ou PIN temporário. A observação expira em 10 min.
+- As sessões são voláteis (45 min), vinculadas ao único modelo/IEEE/NWK selecionado; desabilitar a opção impede TX. Uma reinicialização perde os registros locais do experimento, não apaga credenciais na fechadura. Verifique a limpeza física antes de reiniciar, encerrar ou abrir outra sessão.
 
-## Rodada única
+## 1. Relógio e volume
 
-1. **Relógio por solicitação:** antes de qualquer sincronização manual, confirme NTP e fuso do servidor. Habilite *Experimental clock probe*, arme uma resposta única com a ação abaixo (substitua o nome/base topic e ajuste o fuso real) e observe por até 10 minutos. Não exige nova sincronização manual caso o RTC já esteja certo.
+Primeiro habilite *Experimental clock probe* e, antes de qualquer ajuste manual, arme uma resposta única:
 
 ```yaml
 action: mqtt.publish
@@ -19,18 +24,68 @@ data:
   qos: 0
 ```
 
-   A autorização não envia nada imediatamente. Apenas RX24 vazio, no modelo selecionado e dentro do prazo, pode disparar uma transmissão, respeitando o bloqueio de 45 s. Se aparecer `clock probe submitting mode=next_request`, registre o horário e observe o próximo acesso e seu desvio UTC. Se não houver RX24, registre como inconclusivo. Opcionalmente, numa ocasião em que seja seguro realizar uma troca normal das pilhas, com porta aberta e acesso alternativo, observe o comportamento do RTC após a troca: não faça reset/repareamento nem tente descarregar ou alterar o RTC à força. Cancele a autorização com `{"mfr1001_clock_probe":"cancel"}` (mesmo MQTT) e desabilite a opção. Nenhuma autorização sobrevive ao reinício da extensão.
+Substitua nome e base topic da instalação e confirme o fuso. Aguarde até 10 minutos. Se a solicitação RX24 não aparecer, registre como inconclusiva, cancele com `{"mfr1001_clock_probe":"cancel"}` e não provoque reset. Se a hora estiver incorreta e bloquear ensaios dependentes do RTC, use `{"mfr1001_clock_probe":"manual:America/Sao_Paulo"}` uma única vez após o cancelamento, aguarde 45 s e abra por PIN. Desabilite essa opção após testar.
 
-2. **Volume nativo:** habilite somente *MFR 1001 volume control*. Use o controle **Volume** em Exposes do Z2M para selecionar outro nível (0–3) e, após pelo menos 45 s, restaure o nível habitual. Confira tanto o som físico quanto o retorno observado. O controle não confirma otimistamente o valor; não repita automaticamente falhas. O MQTT equivalente é `{"mfr_volume_reported":2}`, não o probe antigo. Mantenha o probe antigo desligado. Outros controles continuam somente leitura.
+Habilite *MFR 1001 volume control*. Altere o volume em Exposes, confirme fisicamente, espere 45 s e restaure o nível habitual. Mantenha o probe de volume anterior desligado.
 
-3. **Cadastro local e exclusão:** com a porta aberta e acesso alternativo, crie pela própria fechadura um PIN descartável mediante o procedimento oficial, sem modificar credenciais existentes. Registre os horários de início, conclusão, abertura com esse PIN e exclusão apenas desse PIN. Observe também uma abertura por PIN de usuário existente, uma por dentro e, se suportado, uma por PIN de administrador. Não divulgue os PINs, números de usuários ou identificadores; não provoque bloqueio por repetição de erros. Se a interface não permitir identificar inequivocamente o PIN descartável para exclusão, pule a exclusão. A extensão não transmite comandos de administração.
+## 2. Comandos experimentais
 
-4. **Telemetria:** compare os eventos do Z2M/HA com os horários reais; confirme a observação de relógio após as aberturas. O campo compatível `clock_local_epoch` é derivado do UTC confirmado; `drift_seconds` é a diferença UTC. `recent_sync_request` indica somente aceitação local nos 180 s anteriores, não sucesso físico. O log também informa a idade da tentativa, quando disponível.
+Habilite **Experimental MFR 7000 compatibility**. O comando usa um objeto no tópico set do dispositivo, por exemplo:
 
-## Resultado a devolver
+```yaml
+action: mqtt.publish
+data:
+  topic: zigbee2mqtt/Porta da Sala/set
+  payload: '{"mfr1001_compatibility_trial":{"action":"BEGIN","confirm":"OWNER_PRESENT_TEST_ONLY"}}'
+  retain: false
+  qos: 0
+```
 
-Envie uma única sequência: versão, resultados físicos, horários e linhas sanitizadas `[MFR1001-DIAG]` relevantes (`clock observation`, `clock probe`, `conventional family candidate`, `frame shape`, `TLV shape`, `access observation`). Essas linhas incluem apenas a estrutura candidata dos campos administrativos, não seus identificadores, PINs ou dados brutos. Não publique log debug completo, chaves ou dados reais de credenciais. ACKs EP1 e confirmações AF com outro ID não comprovam entrega de transmissão EP0. Informe se possui o MCA 1002 e o Mibo Smart disponíveis para uma futura investigação com o procedimento oficial, sem mudar o pareamento agora.
+Nos demais passos, substitua apenas o objeto interno do payload (as tabelas mostram **o objeto interno**, não o payload inteiro).
 
-## Limites
+### 2A. Autorização e controle remotos
 
-A compatibilidade nos comandos de volume e RTC não comprova a compatibilidade dos comandos de cadastro, autorização ou abertura remota da MFR 7000. Esta fase não habilita esses comandos nem os escritores HA legados; os eventos administrativos candidatos são apenas diagnóstico, não atualizações de cadastro. Nenhuma alteração na MFR 7000, na main ou na pendência de RTC da MFR 3000 V.
+Execute somente se tiver certeza de que a autorização de teste pode ser criada sem comprometer a configuração remota de produção. A forma experimental pode ocupar/substituir um registro de autorização existente em firmware ainda desconhecido. Se não for possível confirmar isso, pule este bloco. A autorização de teste usa material aleatório local e duração de 30 min; não há alternativa com segredo fixo ou tentativa sem autorização.
+
+| Objeto | Resultado a observar |
+|---|---|
+| `{"action":"REGISTER_REMOTE","confirm":"OWNER_VERIFIED_REMOTE_TEST_ALLOWED"}` | `registration_reply_observed` (não basta transport_accepted) |
+| `{"action":"LOCK"}` | movimento real e `remote_reply_observed` |
+| `{"action":"UNLOCK"}` | movimento real e `remote_reply_observed` |
+
+Não envie o próximo controle se houver recusa, erro ou resultado físico inesperado. Nenhuma escrita é repetida automaticamente. Aguarde expiração da autorização e verifique a configuração oficial antes de voltar à operação normal.
+
+### 2B. PIN pessoal
+
+Escolha um grupo livre **confirmado pelo proprietário**, entre 1 e 998; não presuma o limite de capacidade da MFR 1001 nem use um grupo ocupado. Se não conseguir confirmar o grupo, teste somente em unidade de bancada sem credenciais de produção. O número 17 é exemplo, não uma indicação de que está livre.
+
+1. `{"action":"START_PIN","group":17,"confirm":"OWNER_VERIFIED_UNUSED_TEST_GROUP"}` — confirme entrada no modo de cadastro.
+2. `{"action":"CANCEL_PIN"}` — cancele via MQTT, sem esperar o cooldown de 45 s, durante o cadastro, até 120 s após o início. Observe o retorno e a saída do modo.
+3. Após 45 s, repita START_PIN para testar o cancelamento **pela fechadura**. Observe se chega a mensagem terminal. Se não houver conclusão detectada, confirme fisicamente que o cadastro terminou e encerre a sessão com END; não force outro cadastro.
+4. Após 45 s, repita START_PIN, conclua normalmente com um PIN descartável no teclado e aguarde `test_pin_observed`. A extensão apenas guarda a referência candidata em memória, com correlação de início/fim.
+5. Use o PIN criado para abrir a fechadura. Depois, envie `{"action":"DELETE_PIN","confirm":"OWNER_VERIFIED_DISPOSABLE_PIN"}`. Não fornece IDs; somente o PIN recém-observado pode ser alvo. Confirme a exclusão pela própria fechadura. Caso a resposta esteja ausente ou seja recusa, faça a limpeza por procedimento oficial, não repita.
+
+### 2C. Senhas temporárias
+
+Somente se a função for suportada pela fechadura e houver certeza de que a referência utilizada está livre. Utilize um PIN de seis dígitos aleatório, descartável, **sem compartilhar o valor**. Substitua PIN_TESTE pelo valor privado; o exemplo não é literalmente aceito. Escolha referência livre confirmada, 1–255; 19 é apenas exemplo.
+
+| Objeto | Teste |
+|---|---|
+| `{"action":"CREATE_TEMP","category":0,"reference":19,"pin":"PIN_TESTE","confirm":"OWNER_VERIFIED_UNUSED_TEST_REFERENCE"}` | Uso único, formato da 7000 com validade de 24h; aguarde resposta `test_temp_reply_observed` e use uma vez. |
+| `{"action":"DELETE_TEMP","confirm":"OWNER_VERIFIED_DISPOSABLE_TEMP_PIN"}` | Exclusão somente do slot recém-observado. Se o PIN de uso único já estiver consumido, confirme fisicamente a inatividade antes de `CLEAR_TEMP`. |
+| `{"action":"CLEAR_TEMP","confirm":"OWNER_VERIFIED_TEST_PIN_INACTIVE"}` | Limpa apenas o registro local, sem transmissão. Não use se não tiver confirmado a inatividade. |
+| `{"action":"CREATE_TEMP","category":32,"reference":19,"pin":"PIN_TESTE","confirm":"OWNER_VERIFIED_UNUSED_TEST_REFERENCE"}` | Novo PIN descartável, janela de 15 min começando em 60 s; escolha referência livre novamente. |
+| `{"action":"EDIT_TEMP","confirm":"OWNER_VERIFIED_DISPOSABLE_TEMP_PIN"}` | Encurta em 2 min a validade do PIN agendado, se ainda válido. |
+| `{"action":"DELETE_TEMP","confirm":"OWNER_VERIFIED_DISPOSABLE_TEMP_PIN"}` | Exclui o próprio PIN de teste, após verificar o funcionamento na janela. |
+
+Aguarde pelo menos 45 s entre TX e confirme cada resposta e o resultado físico antes de avançar. Não divulgue PIN temporário mesmo após o teste. Se o firmware não confirmar, não tente uma segunda criação, nem envie exclusão por grupo ou slot arbitrário; remova pelo procedimento oficial.
+
+### 2D. Encerrar ou continuar após uma etapa inconclusiva
+
+Se uma etapa estiver inconclusiva, verifique fisicamente e limpe somente as credenciais descartáveis através do procedimento oficial. Depois envie `{"action":"END","confirm":"OWNER_VERIFIED_TEST_CLEANUP"}`. END limpa somente a sessão local e nunca envia comando para a fechadura. É possível abrir outra sessão com BEGIN para testar outras funções independentes, mas não registrar outra autorização dentro da validade da primeira neste processo. Não prossiga antes de identificar e resolver o estado físico incerto. Desabilite as opções experimentais ao terminar.
+
+## 3. Resultado
+
+Em uma única resposta, informe horários, versões, resultado físico e linhas sanitizadas `[MFR1001-DIAG]` sobre relógio, volume, candidatos de protocolo, estados e `compatibility`. Informe abertura por PIN cadastrado, por dentro, e por administrador se aplicável. Não inclua PINs, identificadores de pessoa, códigos de autorização ou logs brutos. O HA continua monitorando apenas; registro de credenciais e controles normais ainda não foram integrados. Informe se possui o MCA 1002 para futuras capturas autorizadas pelo procedimento oficial.
+
+Não foram liberados cadastro biométrico/RFID, PIN dinâmico, remoção de grupo inteiro, escrita administrativa legada, autorização persistente, reset ou comandos arbitrários. Os códigos retornados são candidatos de interpretação da 7000, não comprovação de compatibilidade total.

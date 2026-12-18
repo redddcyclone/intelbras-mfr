@@ -1,8 +1,8 @@
 /* Proprietary lock protocol with a selectable transport backend. Explicit operations require one-shot authorization; automatic responses are limited to validated incoming messages. State reports are passive, never optimistic. Transport backends may use private adapter APIs; verify compatibility with the installed zigbee-herdsman version. */
-import {createHash} from 'node:crypto';
+import {createHash,randomInt} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {MFR_MODELS, deviceModelId, normalizedIeee, isMfrDevice, CLUSTER, MAX_PAYLOAD, fail, userId, hexByte, TEMPORARY_TX_LIMIT} from './common.mjs';
-import {codec, encodeMfr1001VolumeProbe, encodeMfr1001ClockProbe, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock} from './codec.mjs';
+import {codec, encodeMfr1001VolumeProbe, encodeMfr1001ClockProbe, encodeMfr1001Compatibility, asId, createUserClear, policyBody, validatedClockZone, hostClockZone, zoneClock} from './codec.mjs';
 import {resolveTransport} from './transport.mjs';
 import {ConfirmationOutbox, AccessOutbox, RECOVERY_FILE, ACCESS_FILE, RECOVERY_FIELDS, recoveryFresh, accessFresh} from './persistence.mjs';
 const AUTO_ZCL_DEFAULT_RESPONSE = true;
@@ -105,6 +105,8 @@ export default class IntelbrasMFRAPS {
         this.mfr1001ClockArm = null;
         this.mfr1001ClockPending = null;
         this.mfr1001ClockAttempt = null;
+        this.mfr1001Compat = null;
+        this.mfr1001ClockObserved = null;
     }
 
     /** One compatible lock, automatically identified from the herdsman DB.
@@ -137,6 +139,8 @@ export default class IntelbrasMFRAPS {
             this.mfr1001ClockArm = null;
             this.mfr1001ClockPending = null;
             this.mfr1001ClockAttempt = null;
+            this.mfr1001Compat = null;
+            this.mfr1001ClockObserved = null;
             this.lastTx = null;
             this.remoteAttempt = null;
             this.lastEnrollmentTx = null;
@@ -198,6 +202,7 @@ export default class IntelbrasMFRAPS {
             mfr1001VolumeProbe: async request => this.mfr1001VolumeProbe(request),
             mfr1001SetVolume: async request => this.mfr1001VolumeProbe(request,true),
             mfr1001ClockProbe: async request => this.mfr1001ClockProbe(request),
+            mfr1001Compatibility: async request => this.mfr1001Compatibility(request),
             createUser: async ({ieeeAddr, networkAddress, userId: id, operationId=null, profile=null}) => this.sendCoded('createUser', ieeeAddr, networkAddress, id, operationId, profile),
             editUserPolicy: async ({ieeeAddr, networkAddress, userId, profile, operationId}) =>
                 this.sendUserPolicy(ieeeAddr,networkAddress,userId,profile,operationId),
@@ -241,6 +246,8 @@ export default class IntelbrasMFRAPS {
         this.mfr1001ClockArm=null;
         this.mfr1001ClockPending=null;
         this.mfr1001ClockAttempt=null;
+        this.mfr1001Compat=null;
+        this.mfr1001ClockObserved=null;
         clearInterval(this.recoveryTimer);
         this.recoveryTimer = null;
         this.clearTemporaryConfirmations();
@@ -652,7 +659,7 @@ export default class IntelbrasMFRAPS {
     }
 
     mfr1001Busy(now=Date.now()) {
-        return this.explicitTxInFlight||this.basicInFlight||now<this.armedUntil||
+        return this.explicitTxInFlight||this.basicInFlight||now<this.armedUntil||!!this.mfr1001Compat?.enroll||
             (this.mfr1001ProbeAt!==null&&(now<this.mfr1001ProbeAt||now-this.mfr1001ProbeAt<45000));
     }
 
@@ -771,6 +778,7 @@ export default class IntelbrasMFRAPS {
             try{
                 const reference=zoneClock(now,attempt?.zone??hostClockZone());
                 const drift=decoded.clockUtcSeconds-reference.adjusted;
+                this.mfr1001ClockObserved={ieee,networkAddress:sourceNwk,at:now,drift};
                 const age=attempt?now-attempt.at:null;
                 const recent=age!==null&&age<=180000;
                 this.logger.info?.('[MFR1001-DIAG] clock observation '+JSON.stringify({
@@ -789,9 +797,11 @@ export default class IntelbrasMFRAPS {
                     within_15_seconds:Math.abs(drift)<=15,recent_sync_request:recent
                 }),{clientOptions:{retain:false}});
             }catch{
+                this.mfr1001ClockObserved=null;
                 this.logger.warn?.('[MFR1001-DIAG] clock observation unavailable (invalid host clock or timezone)');
             }
         }else if(decoded?.format===0x23){
+            this.mfr1001ClockObserved=null;
             this.logger.info?.('[MFR1001-DIAG] clock observation unavailable (zero or invalid epoch)');
         }
         if(diagnostic?.frame_shape)
@@ -805,6 +815,220 @@ export default class IntelbrasMFRAPS {
         }
         if(decoded?.format===5&&decoded.type===9&&decoded.aux===4&&decoded.alert09Code===1)
             this.logger.info?.('[MFR1001-DIAG] incorrect PIN candidate (not a lockout confirmation)');
+    }
+
+    // Owner-present compatibility session. All state is volatile and scoped
+    // to the uniquely selected paired model; no automatic administrative TX.
+    mfr1001TrialReport(action,event,extra={}){
+        this.logger.info?.('[MFR1001-DIAG] compatibility '+JSON.stringify({action,event,...extra}));
+    }
+
+    async mfr1001Compatibility({ieeeAddr,networkAddress,request}={}){
+        const ieee=normalizedIeee(ieeeAddr),now=Date.now();
+        const target=()=>this.mfr1001Target(ieee,networkAddress,'mfr1001_compatibility_trial')&&this.mfr1001FreshMqtt();
+        if(!target())fail('MFR1001 compatibility requires opt-in and fresh MQTT');
+        if(!request||typeof request!=='object'||Array.isArray(request))fail('invalid compatibility request');
+        const {action,confirm,group,category,reference,pin}=request;
+        const fields={
+            BEGIN:['action','confirm'],END:['action','confirm'],
+            REGISTER_REMOTE:['action','confirm'],LOCK:['action'],UNLOCK:['action'],
+            START_PIN:['action','group','confirm'],CANCEL_PIN:['action'],
+            DELETE_PIN:['action','confirm'],
+            CREATE_TEMP:['action','category','reference','pin','confirm'],
+            EDIT_TEMP:['action','confirm'],DELETE_TEMP:['action','confirm'],
+            CLEAR_TEMP:['action','confirm'],
+        };
+        if(!Object.hasOwn(fields,action)||Object.keys(request).some(k=>!fields[action].includes(k)))
+            fail('invalid compatibility action or fields');
+        if(this.explicitTxInFlight||this.basicInFlight||now<this.armedUntil)
+            fail('another operation in flight');
+        if(action==='BEGIN'){
+            if(confirm!=='OWNER_PRESENT_TEST_ONLY'||this.mfr1001Compat)
+                fail('begin requires owner confirmation and no previous session');
+            this.mfr1001ClockArm=null;this.mfr1001ClockPending=null;
+            this.mfr1001Compat={ieee,networkAddress,at:now,expires:now+45*60000,
+                job:null,remote:null,enroll:null,credential:null,temp:null};
+            this.mfr1001TrialReport(action,'session_open_no_tx');
+            return {localAccepted:true};
+        }
+        const s=this.mfr1001Compat;
+        if(!s||s.ieee!==ieee||s.networkAddress!==networkAddress)fail('begin a matching owner-present trial first');
+        if(action==='END'){
+            if(confirm!=='OWNER_VERIFIED_TEST_CLEANUP')fail('physically verify cleanup before ending');
+            this.mfr1001Compat=null;
+            this.mfr1001TrialReport(action,'session_closed_no_tx');
+            return {localAccepted:true};
+        }
+        if(now<s.at||now>=s.expires||s.deliveryUncertain)fail('trial expired or delivery uncertain; verify cleanup locally and end');
+        if(action==='CLEAR_TEMP'){
+            if(!s.temp||confirm!=='OWNER_VERIFIED_TEST_PIN_INACTIVE')
+                fail('verify only the disposable temporary PIN is inactive before clearing');
+            // Local bookkeeping only. Never remove a credential on the radio.
+            s.temp=null;
+            if(['CREATE_TEMP','EDIT_TEMP','DELETE_TEMP'].includes(s.job?.action))s.job.done=true;
+            this.mfr1001TrialReport(action,'local_record_cleared_no_tx');
+            return {localAccepted:true};
+        }
+        const cancel=action==='CANCEL_PIN';
+        if(s.enroll&&!cancel)fail('finish or cancel active test enrollment first');
+        if(!cancel&&this.mfr1001Busy(now))fail('wait 45 seconds between probes');
+        if(cancel&&(!s.enroll||s.enroll.closeSent||s.job?.action!=='START_PIN'||!s.job.accepted||now-s.job.at>=120000))
+            fail('cancel requires matching started enrollment; no retry');
+        if(s.job&&!s.job.done&&!cancel)fail('previous outcome uncertain; physically verify cleanup and end');
+        const clock=this.mfr1001ClockObserved;
+        const clockOK=clock&&clock.ieee===ieee&&clock.networkAddress===networkAddress&&
+            now>=clock.at&&now-clock.at<=600000&&Math.abs(clock.drift)<=60;
+        const seconds=Math.floor(now/1000);
+        let args={ieeeAddr:ieee,action};
+        if(action==='REGISTER_REMOTE'){
+            if(confirm!=='OWNER_VERIFIED_REMOTE_TEST_ALLOWED'||s.remote||!clockOK||
+                (this.mfr1001RemoteTrialUntil??0)>seconds)
+                fail('remote registration requires verified test permission, valid RTC and unused trial');
+            // The registration can replace an existing remote authorization:
+            // test owner must explicitly verify it is safe, never try a default code.
+            args.record={code:String(randomInt(10000000,100000000)),start:seconds,end:seconds+1800};
+        }else if(action==='LOCK'||action==='UNLOCK'){
+            if(!s.remote?.replyOk||!clockOK||seconds<s.remote.start||seconds>=s.remote.end||
+                s.remote.controlUncertain)fail('requires locally registered, unexpired authorization and valid RTC');
+            args.record=s.remote;
+        }else if(action==='START_PIN'){
+            if(s.enroll||s.credential||confirm!=='OWNER_VERIFIED_UNUSED_TEST_GROUP'||
+                !Number.isInteger(group)||group<1||group>=999)
+                fail('start requires an owner-verified unused test group');
+            args.group=group;
+        }else if(cancel){
+            args.group=s.enroll.group;
+        }else if(action==='DELETE_PIN'){
+            if(!s.credential||s.credential.deleteAttempted||confirm!=='OWNER_VERIFIED_DISPOSABLE_PIN')
+                fail('delete restricted to newly observed and owner-verified test PIN');
+            args.group=s.credential.group;args.slot=s.credential.slot;
+        }else if(action==='CREATE_TEMP'){
+            if(s.temp||!clockOK||confirm!=='OWNER_VERIFIED_UNUSED_TEST_REFERENCE'||
+                ![0,32].includes(category)||!Number.isInteger(reference)||reference<1||reference>255||
+                typeof pin!=='string'||!/^\d{6}$/.test(pin))
+                fail('create requires valid RTC, unused test reference and disposable six-digit PIN');
+            // No real PINs. Use established 7000 validity shapes; scheduled
+            // tests have a short window, and the one-time format is fixed.
+            const start=category===0?seconds:seconds+60;
+            args.profile={category,reference,pin,start,end:start+(category===0?86400:900),
+                days:category===0?0:127,from:0,to:category===0?0:1439,slot:0};
+        }else if(action==='EDIT_TEMP'||action==='DELETE_TEMP'){
+            if(!s.temp||s.temp.status!=='observed'||confirm!=='OWNER_VERIFIED_DISPOSABLE_TEMP_PIN')
+                fail('requires a successfully observed disposable temporary PIN');
+            args.profile={...s.temp.profile};
+            if(action==='EDIT_TEMP'){
+                if(!clockOK||args.profile.category!==32||seconds>=args.profile.end)
+                    fail('edit requires an active scheduled test PIN and valid RTC');
+                // Only shorten the disposable period; never prolong its lifetime.
+                const end=args.profile.end-120;
+                if(end<=seconds||end-args.profile.start<600)fail('not enough remaining validity to edit safely');
+                args.profile.end=end;
+            }
+        }
+        this.mfr1001ProbeAt=now;
+        this.explicitTxInFlight++;
+        try{
+            return await this.transport.execute(async()=>{
+                const at=Date.now();
+                if(!target()||this.mfr1001Compat!==s||at<now||at-now>=15000||at>=s.expires)
+                    fail('compatibility permission, target or deadline changed; no frame sent');
+                this.transport.checkReady();
+                // No user-provided opaque data or keys reach the wire.
+                const data=encodeMfr1001Compatibility(args);
+                const transactionId=this.transport.nextTransactionId();
+                const job={action,at,transactionId,accepted:false,done:false,early:[],deliveryFailed:false};
+                s.job=job;
+                if(action==='REGISTER_REMOTE'){
+                    s.remote={...args.record,replyOk:false,controlUncertain:false};
+                    this.mfr1001RemoteTrialUntil=args.record.end;
+                }else if(action==='LOCK'||action==='UNLOCK'){
+                    s.remote.controlUncertain=true;
+                }else if(action==='START_PIN'){
+                    s.enroll={group:args.group,slot:null,closeSent:false};
+                }else if(cancel){
+                    s.enroll.closeSent=true;
+                }else if(action==='DELETE_PIN'){
+                    job.group=args.group;job.slot=args.slot;
+                    // A submitted delete is never retried automatically or manually.
+                    s.credential.deleteAttempted=true;
+                }else if(['CREATE_TEMP','EDIT_TEMP','DELETE_TEMP'].includes(action)){
+                    s.temp={profile:args.profile,status:'pending'};
+                }
+                this.mfr1001TrialReport(action,'submitting',{txId:transactionId});
+                try{
+                    const receipt=await this.transport.sendFrame({destination:networkAddress,sourceEndpoint:0,
+                        transactionId,data,requestAck:true,diagnostic:true});
+                    if(!receipt.accepted)fail('not locally accepted');
+                    if(!target()||this.mfr1001Compat!==s)fail('target or permission changed after submission');
+                    job.accepted=true;
+                    this.mfr1001TrialReport(action,'transport_accepted',{txId:transactionId});
+                    const early=job.early.splice(0);
+                    for(const event of early)this.mfr1001TrialApply(s,job,event);
+                    return {transportAccepted:true,applicationConfirmed:false};
+                }catch(_){
+                    this.mfr1001TrialReport(action,'submission_uncertain_no_retry',{txId:transactionId});
+                    fail('compatibility submission uncertain; review physically, no retry');
+                }
+            });
+        }finally{this.explicitTxInFlight--;}
+    }
+
+    mfr1001ObserveTrial(events,ieee,sourceNwk,now){
+        const s=this.mfr1001Compat,job=s?.job;
+        if(!job||job.done||s.ieee!==ieee||s.networkAddress!==sourceNwk||now<s.at||now>=s.expires||
+            !this.mfr1001Target(ieee,sourceNwk,'mfr1001_compatibility_trial')||
+            now<job.at||now-job.at>(['START_PIN','CANCEL_PIN'].includes(job.action)?120000:45000))return;
+        for(const event of events??[]){
+            if(job.done)break;
+            if(!job.accepted){if(job.early.length<24)job.early.push(event);continue;}
+            this.mfr1001TrialApply(s,job,event);
+        }
+    }
+
+    mfr1001TrialApply(s,job,ev){
+        if(job.done||job.deliveryFailed||!job.accepted||this.mfr1001Compat!==s||s.job!==job)return;
+        const action=job.action;
+        if(action==='REGISTER_REMOTE'&&ev.event==='remote_reply_observation'&&ev.opcode===0x30){
+            job.done=true;s.remote.replyOk=ev.status===0;
+            this.mfr1001TrialReport(action,s.remote.replyOk?'registration_reply_observed':'registration_not_accepted',{status:ev.status});
+        }else if(['LOCK','UNLOCK'].includes(action)&&ev.event==='remote_reply_observation'&&ev.opcode===0x31){
+            job.done=true;
+            // A refusal is not a successful action; no fallback/retry.
+            s.remote.controlUncertain=!ev.known_success_shape;
+            this.mfr1001TrialReport(action,'remote_reply_observed',{status:ev.status,known_success_shape:ev.known_success_shape});
+        }else if(['START_PIN','CANCEL_PIN'].includes(action)&&ev.event==='enrollment_observation'&&
+            ev.kind===1&&s.enroll&&ev.group_ref===s.enroll.group){
+            const e=s.enroll;
+            this.mfr1001TrialReport(action,'enrollment_observed',{stage:ev.stage,progress:ev.progress,detail:ev.detail});
+            if(ev.stage===0&&ev.detail===0&&ev.slot_ref>=1&&ev.slot_ref<999&&!e.closeSent){
+                if(e.slot===null)e.slot=ev.slot_ref;
+                else if(e.slot!==ev.slot_ref)e.ambiguous=true;
+            }
+            if(ev.stage===0xff&&ev.detail===0&&e.slot===ev.slot_ref&&!e.ambiguous){
+                s.credential={group:e.group,slot:e.slot};s.enroll=null;job.done=true;
+                this.mfr1001TrialReport(action,'test_pin_observed');
+            }else if(ev.stage===0xfd||
+                (ev.stage===0xfe&&ev.slot_ref===999&&ev.progress===0&&ev.detail===1)){
+                s.enroll=null;job.done=true;
+                this.mfr1001TrialReport(action,'enrollment_terminal',{stage:ev.stage});
+            }
+        }else if(action==='DELETE_PIN'&&ev.event==='deletion_observation'&&ev.kind===1&&
+            ev.group_ref===job.group&&ev.slot_ref===job.slot){
+            job.done=true;
+            if(ev.status===255)s.credential=null;
+            this.mfr1001TrialReport(action,'deletion_reply_observed',{status:ev.status});
+        }else if(['CREATE_TEMP','EDIT_TEMP','DELETE_TEMP'].includes(action)&&ev.event==='temporary_pin_observation'&&s.temp&&
+            ev.opcode===({CREATE_TEMP:0x18,EDIT_TEMP:0x1a,DELETE_TEMP:0x19}[action])&&
+            ev.reference===s.temp.profile.category*256+s.temp.profile.reference&&
+            (action==='CREATE_TEMP'||ev.slot_ref===s.temp.profile.slot)){
+            job.done=true;
+            const ok=ev.status===1&&ev.slot_ref>=1&&ev.slot_ref<999;
+            if(ok){
+                if(action==='DELETE_TEMP')s.temp=null;
+                else{s.temp.profile.slot=ev.slot_ref;s.temp.status='observed';}
+            }
+            this.mfr1001TrialReport(action,ok?'test_temp_reply_observed':'temporary_not_confirmed',{status:ev.status});
+        }
     }
 
     async sendBasic({ieeeAddr, networkAddress, key, value} = {}) {
@@ -1211,6 +1435,19 @@ export default class IntelbrasMFRAPS {
     onTransportConfirm(confirmation) {
         const {sourceEndpoint, transactionId, outcome, detail} = confirmation;
         if (!this.live) return;
+        const trial=this.mfr1001Compat,job=trial?.job;
+        if(sourceEndpoint===0&&job&&transactionId===job.transactionId&&Date.now()>=job.at&&Date.now()-job.at<10000&&
+            this.mfr1001Target(trial.ieee,trial.networkAddress,'mfr1001_compatibility_trial')&&!job.deliverySeen){
+            job.deliverySeen=true;
+            if(outcome!=='confirmed'){
+                job.deliveryFailed=true;
+                trial.deliveryUncertain=true;
+                if(job.action==='REGISTER_REMOTE')trial.remote.replyOk=false;
+                if(['LOCK','UNLOCK'].includes(job.action))trial.remote.controlUncertain=true;
+                if(['CREATE_TEMP','EDIT_TEMP','DELETE_TEMP'].includes(job.action)&&trial.temp)trial.temp.status='pending';
+                this.mfr1001TrialReport(job.action,'delivery_failed_review_physically');
+            }else this.mfr1001TrialReport(job.action,'delivery_observed',{txId:transactionId});
+        }
         // Confirm for our ZCL Default Response on EP1. This is transport
         // only and never proof that the lock processed a business action.
         if (sourceEndpoint === 1 && this.defaultRspConfirms.has(transactionId)) {
@@ -1392,11 +1629,11 @@ export default class IntelbrasMFRAPS {
         const activeDevice = activeIeee && this.controller?.getDeviceByIeeeAddr?.(activeIeee);
         if (!isMfrDevice(activeDevice) || deviceModelId(activeDevice) !== this.selectedLockModelId ||
             sourceNwk !== activeDevice.networkAddress) return;
-        let decoded=null, reason='codec_missing', diagnostic=null;
+        let decoded=null, reason='codec_missing', diagnostic=null,trialEvents=null;
         try {
             if (typeof this.codec?.decodeInboundDiagnostic === 'function') {
                 const r=this.codec.decodeInboundDiagnostic({ieeeAddr: activeIeee, modelId:deviceModelId(activeDevice), data: aps});
-                decoded=r.decoded; reason=r.reason; diagnostic=r.diagnostic;
+                decoded=r.decoded; reason=r.reason; diagnostic=r.diagnostic;trialEvents=r.trialEvents;
             } else if (typeof this.codec?.decodeInbound === 'function') {
                 decoded=this.codec.decodeInbound({ieeeAddr: activeIeee, modelId:deviceModelId(activeDevice), data: aps});
                 reason=decoded ? 'ok' : 'legacy_decoder_rejected';
@@ -1415,6 +1652,7 @@ export default class IntelbrasMFRAPS {
             const previous=recentTx ? ` lastOperation=${this.lastTx.operation} lastTxId=${this.lastTx.transactionId} ageMs=${now-this.lastTx.at}` : ' lastOperation=none';
             if(diagnostic?.family_candidate)this.logger.info?.('[MFR1001-DIAG] conventional family candidate '+JSON.stringify(diagnostic.family_candidate)+' (not confirmed)');
             this.mfr1001ObserveTelemetry(decoded,diagnostic,activeIeee,sourceNwk,now);
+            this.mfr1001ObserveTrial(trialEvents,activeIeee,sourceNwk,now);
             this.logger.debug?.(`[MFR1001-DIAG] RX seq=${responseSequence??extra.zdo_sequence??'unknown'} apsBytes=${aps.length} reason=${reason}${short}${previous} (temporal proximity only)`);
         }
         let confirmedOperation=null;

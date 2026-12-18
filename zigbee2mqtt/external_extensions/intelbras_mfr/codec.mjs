@@ -1,6 +1,6 @@
 import {createHash, createCipheriv, createDecipheriv, randomBytes} from 'node:crypto';
 import {MFR_MODELS, normalizedIeee, fail} from './common.mjs';
-import {encodeMfr7000Volume,encodeMfr7000ClockTrial,validateMfr7000Outbound,decodeMfr7000} from './codec-lc0001.mjs';
+import {encodeMfr7000Volume,encodeMfr7000ClockTrial,validateMfr7000Outbound,decodeMfr7000,encodeMfr7000AuthorizationTrial,encodeMfr7000AuthorizedControl,encodeMfr7000CredentialTrial,encodeMfr7000TemporaryTrial} from './codec-lc0001.mjs';
 // Fixed-width control field validated on the MFR 3000 V; its meaning and compatibility with other firmware remain unverified.
 const CONTROL_FIELD = Buffer.alloc(8);
 
@@ -47,6 +47,26 @@ function encodeMfr1001ClockProbe({ieeeAddr,timeZone,nowMs=Date.now()}) {
     return encrypt({ieeeAddr,modelId:'gfj5esbz',clear:packet.subarray(1)});
 }
 export {encodeMfr1001VolumeProbe,encodeMfr1001ClockProbe};
+// Experimental MFR1001 compatibility only: reuse the validated LC0001
+// application shapes, preserving the model's own CBC envelope. No arbitrary
+// payloads, group deletion, biometric/RFID enrollment, or unauthenticated control.
+function encodeMfr1001Compatibility({ieeeAddr,action,record,group,slot,profile}){
+    let packet,trial;
+    if(action==='REGISTER_REMOTE'){
+        trial='auth_register';packet=encodeMfr7000AuthorizationTrial({ieeeAddr,...record});
+    }else if(action==='LOCK'||action==='UNLOCK'){
+        trial='auth_control';packet=encodeMfr7000AuthorizedControl({ieeeAddr,code:record?.code,value:action==='UNLOCK'?1:0});
+    }else if(['START_PIN','CANCEL_PIN','DELETE_PIN'].includes(action)){
+        trial='credential';packet=encodeMfr7000CredentialTrial({ieeeAddr,kind:1,group,slot,
+            action:{START_PIN:'START',CANCEL_PIN:'CLOSE',DELETE_PIN:'DELETE'}[action]});
+    }else if(['CREATE_TEMP','EDIT_TEMP','DELETE_TEMP'].includes(action)){
+        trial='temporary';packet=encodeMfr7000TemporaryTrial({ieeeAddr,profile,
+            action:{CREATE_TEMP:'CREATE',EDIT_TEMP:'EDIT',DELETE_TEMP:'DELETE'}[action]});
+    }else fail('unsupported MFR1001 compatibility action');
+    if(!validateMfr7000Outbound(trial,packet))fail('invalid MFR1001 compatibility frame');
+    return encrypt({ieeeAddr,modelId:'gfj5esbz',clear:packet.subarray(1)});
+}
+export {encodeMfr1001Compatibility};
 function conventionalObservation(sequence,clear) {
     const {decoded}=decodeMfr7000(Buffer.concat([Buffer.from([sequence]),clear]));
     if(!decoded)return null;
@@ -54,6 +74,10 @@ function conventionalObservation(sequence,clear) {
     const observations=decoded.events.flatMap(evt=>{
         if(evt.event==='enrollment_observation')return [{event:evt.event,kind:evt.kind,stage:evt.stage,progress:evt.progress,detail:evt.detail}];
         if(evt.event==='deletion_observation')return [{event:evt.event,kind:evt.kind,status:evt.status}];
+        if(evt.event==='remote_reply_observation')return [{event:evt.event,opcode:evt.opcode,status:evt.status}];
+        if(evt.event==='temporary_pin_observation')return [{event:evt.event,opcode:evt.opcode,status:evt.status}];
+        if(['access','access_candidate'].includes(evt.event)&&['temporary_pin','dynamic_pin','remote'].includes(evt.method))
+            return [{event:'access_candidate',method:evt.method,reference_zero:evt.access_ref_be32===0}];
         return [];
     });
     return {format:decoded.format,type:decoded.type,
@@ -323,6 +347,8 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
     }
     const type=clear[3], aux=clear[4];
     const body=clear.subarray(7,declared);
+    const trialEvents=modelId==='gfj5esbz'&&fmt===0x05&&[0x18,0x19,0x1a,0x30,0x31,0x36,0x37].includes(type)?
+        (decodeMfr7000(Buffer.concat([Buffer.from([data[0]]),clear])).decoded?.events??[]):[];
     const enrollment=modelId!=='gfj5esbz' && type === 0x36 && body.length >= 9;
     const volumeReported=body.length===1 &&
         (modelId==='gfj5esbz' ? fmt===0x05 && type===0x13 && aux===4 && body[0]<=3 : type===0xd3 && body[0]<=5)
@@ -381,7 +407,7 @@ function decodeInboundDiagnostic({ieeeAddr, modelId, data}) {
         userPolicyEcho: userPolicyReply ? body.subarray(1).toString('hex') : null,
         userCreateEcho: userCreatedId !== null ? body.subarray(1).toString('hex') : null,
         temporaryResult,
-    }, reason:'ok', ...(modelId==='gfj5esbz'?{diagnostic:{clear_bytes:clear.length,header_candidate:fmt,
+    }, reason:'ok', ...(modelId==='gfj5esbz'?{trialEvents,diagnostic:{clear_bytes:clear.length,header_candidate:fmt,
         frame_shape:{format:fmt,type,aux,body_bytes:body.length},
         ...(familyObservation?{family_candidate:familyObservation}:{})}}:{})};
 }

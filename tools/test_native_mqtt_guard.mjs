@@ -515,3 +515,186 @@ test('MFR1001 local administration diagnostics retain shapes, not credential ide
     assertNoTx(f);
     assert.ok(!f.publications.some(x=>x.topic.endsWith('/credential_confirmation')));
 });
+
+// Compatibility trials are opt-in, owner-present, model-specific and cannot
+// dispatch arbitrary frames. Every identity here is synthetic.
+const compatArgs=request=>({ieeeAddr,networkAddress,request});
+const beginTrial={action:'BEGIN',confirm:'OWNER_PRESENT_TEST_ONLY'};
+const remoteRegister={action:'REGISTER_REMOTE',confirm:'OWNER_VERIFIED_REMOTE_TEST_ALLOWED'};
+const enrollStart={action:'START_PIN',group:17,confirm:'OWNER_VERIFIED_UNUSED_TEST_GROUP'};
+const deleteTestPin={action:'DELETE_PIN',confirm:'OWNER_VERIFIED_DISPOSABLE_PIN'};
+const tempCreate={action:'CREATE_TEMP',category:0,reference:19,pin:'135792',confirm:'OWNER_VERIFIED_UNUSED_TEST_REFERENCE'};
+const scheduledCreate={...tempCreate,category:32};
+const tempDelete={action:'DELETE_TEMP',confirm:'OWNER_VERIFIED_DISPOSABLE_TEMP_PIN'};
+const sendTrial=(f,request,flags=normal)=>f.packet('mfr1001Compatibility',compatArgs(request),flags);
+const waitProbe=f=>{f.ext.mfr1001ProbeAt=Date.now()-46000;};
+function clockTrialObservation(f){
+    const b=Buffer.from('23000d00000000000202000400000000','hex');
+    b.writeUInt32BE(Math.floor(Date.now()/1000),4);
+    f.ext.emitDecodedRx('test',networkAddress,syntheticInbound('gfj5esbz',b));
+}
+async function beginCompatibility(t,model='gfj5esbz'){
+    const f=await fixture(t,model);
+    f.entity.options.mfr1001_compatibility_trial=true;
+    assert.deepEqual(await sendTrial(f,beginTrial),{localAccepted:true});
+    clockTrialObservation(f);
+    return f;
+}
+function lastClear(f){return clear1001(f.adapter.frames.at(-1).data);}
+function applicationConfirm(f,endpoint=0,status=0){
+    const txId=f.adapter.frames.at(-1).transid;
+    f.adapter.znp.emit('received',{subsystem:4,command:{name:'dataConfirm'},payload:{endpoint,transid:txId,status}});
+}
+test('MFR1001 compatibility rejects wrong model, missing permission and unsafe MQTT delivery',async t=>{
+    const f=await fixture(t,'gfj5esbz');
+    await assert.rejects(sendTrial(f,beginTrial),/opt-in/);
+    f.entity.options.mfr1001_compatibility_trial=true;
+    await assert.rejects(sendTrial(f,beginTrial,{...normal,retain:true}),/fresh MQTT/);
+    await assert.rejects(sendTrial(f,beginTrial,{...normal,dup:true}),/fresh MQTT/);
+    await assert.rejects(f.missing('mfr1001Compatibility',compatArgs(beginTrial)),/fresh MQTT/);
+    await assert.rejects(f.mqtt.onMessage('test/lock/set',Buffer.from(JSON.stringify({method:'mfr1001Compatibility',args:compatArgs(beginTrial)}))),/fresh MQTT/);
+    await assert.rejects(sendTrial(f,{action:'BEGIN',confirm:'no'}),/owner confirmation/);
+    assertNoTx(f);
+    await sendTrial(f,beginTrial);
+    await assert.rejects(sendTrial(f,{action:'START_PIN',group:17,confirm:'OWNER_VERIFIED_UNUSED_TEST_GROUP',extra:1}),/invalid compatibility/);
+    await assert.rejects(sendTrial(f,{action:'DELETE_GROUP',group:17}),/invalid compatibility/);
+    await assert.rejects(f.native(state('UNLOCK')));
+    assertNoTx(f);
+});
+test('compatibility never transmits to MFR3000V',async t=>{
+    const f=await fixture(t);f.entity.options.mfr1001_compatibility_trial=true;
+    await assert.rejects(sendTrial(f,beginTrial),/opt-in/);assertNoTx(f);
+});
+test('MFR1001 authorized remote tests require fresh clock and exact registration reply',async t=>{
+    const f=await beginCompatibility(t);
+    await assert.rejects(sendTrial(f,{action:'UNLOCK'}),/locally registered/);
+    f.ext.mfr1001ClockObserved=null;
+    await assert.rejects(sendTrial(f,remoteRegister),/valid RTC/);
+    clockTrialObservation(f);
+    assertAccepted(await sendTrial(f,remoteRegister));
+    const registration=lastClear(f);
+    assert.equal(registration[3],0x30);
+    const remoteCode=registration.subarray(-8).toString();
+    assert.match(remoteCode,/^\d{8}$/);
+    waitProbe(f);
+    applicationConfirm(f,1,0);
+    await assert.rejects(sendTrial(f,{action:'UNLOCK'}),/outcome uncertain/);
+    emit1001(f,'05000730000003000001');
+    assertAccepted(await sendTrial(f,{action:'LOCK'}));
+    assert.equal(lastClear(f)[3],0x31);
+    assert.equal(lastClear(f)[7],0);
+    assert.equal(lastClear(f).subarray(10,18).toString(),remoteCode);
+    emit1001(f,'05000731000003000001');
+    waitProbe(f);
+    assertAccepted(await sendTrial(f,{action:'UNLOCK'}));
+    assert.equal(lastClear(f)[7],1);
+    emit1001(f,'05000731000003000001');
+    assert.equal(f.adapter.frames.length,3);
+    assert.ok(f.logs.some(x=>x.includes('registration_reply_observed')));
+    assert.ok(f.logs.every(x=>!x.includes(remoteCode)));
+    assert.ok(!JSON.stringify(f.publications).includes(remoteCode));
+});
+test('MFR1001 failed authorization reply or explicit EP0 failure cannot enable remote tests',async t=>{
+    const f=await beginCompatibility(t);
+    await sendTrial(f,remoteRegister);
+    emit1001(f,'05000730000003030001');
+    waitProbe(f);
+    await assert.rejects(sendTrial(f,{action:'LOCK'}),/locally registered/);
+    assert.equal(f.adapter.frames.length,1);
+});
+test('MFR1001 EP0 failure blocks session even if application reply arrived first',async t=>{
+    const f=await beginCompatibility(t);
+    await sendTrial(f,remoteRegister);
+    emit1001(f,'05000730000003000001');
+    applicationConfirm(f,0,0xf0);
+    waitProbe(f);
+    await assert.rejects(sendTrial(f,{action:'UNLOCK'}),/delivery uncertain/);
+    assert.equal(f.adapter.frames.length,1);
+});
+test('MFR1001 enrollment cancel is permitted during the window, with no arbitrary group',async t=>{
+    const f=await beginCompatibility(t);
+    assertAccepted(await sendTrial(f,enrollStart));
+    assert.equal(lastClear(f)[3],0x36);
+    await assert.rejects(sendTrial(f,{action:'CANCEL_PIN',group:18}),/invalid compatibility/);
+    emit1001(f,'05000d36000009010001001100050200');
+    assertAccepted(await sendTrial(f,{action:'CANCEL_PIN'}));
+    assert.equal(lastClear(f)[8],0xfe);
+    emit1001(f,'05000d3600000901fe01001103e70001');
+    assert.equal(f.ext.mfr1001Compat.enroll,null);
+    await assert.rejects(sendTrial(f,{action:'CANCEL_PIN'}),/matching started/);
+    assert.equal(f.adapter.frames.length,2);
+});
+test('MFR1001 only deletes observed newly enrolled PIN, rejects terminal-only or foreign slot',async t=>{
+    const f=await beginCompatibility(t);
+    await assert.rejects(sendTrial(f,deleteTestPin),/newly observed/);
+    await sendTrial(f,enrollStart);
+    emit1001(f,'05000d3600000901ff01001100050200');
+    assert.equal(f.ext.mfr1001Compat.credential,null);
+    emit1001(f,'05000d36000009010001001100050200');
+    emit1001(f,'05000d3600000901ff01001200050200');
+    emit1001(f,'05000d3600000901ff01001100060200');
+    assert.equal(f.ext.mfr1001Compat.credential,null);
+    emit1001(f,'05000d3600000901ff01001100050200');
+    assert.deepEqual(f.ext.mfr1001Compat.credential,{group:17,slot:5});
+    waitProbe(f);
+    await assert.rejects(sendTrial(f,{...deleteTestPin,slot:6}),/invalid compatibility/);
+    assertAccepted(await sendTrial(f,deleteTestPin));
+    assert.equal(lastClear(f)[3],0x37);
+    assert.equal(lastClear(f).readUInt16BE(12),5);
+    emit1001(f,'05000d370000090100010011000601ff');
+    assert.ok(f.ext.mfr1001Compat.credential);
+    emit1001(f,'05000d370000090100010011000501ff');
+    assert.equal(f.ext.mfr1001Compat.credential,null);
+    waitProbe(f);
+    await assert.rejects(sendTrial(f,deleteTestPin),/newly observed/);
+    assert.equal(f.adapter.frames.length,2);
+});
+test('MFR1001 one-time PIN trial checks reference and deletes only observed slot; no PIN in extension logs',async t=>{
+    const f=await beginCompatibility(t);
+    assertAccepted(await sendTrial(f,tempCreate));
+    assert.equal(lastClear(f)[3],0x18);
+    assert.equal(lastClear(f).subarray(-6).toString(),tempCreate.pin);
+    emit1001(f,'05000b1800000700140001000701');
+    assert.equal(f.ext.mfr1001Compat.temp.status,'pending');
+    emit1001(f,'05000b1800000700130001000701');
+    assert.equal(f.ext.mfr1001Compat.temp.status,'observed');
+    waitProbe(f);
+    assertAccepted(await sendTrial(f,tempDelete));
+    assert.equal(lastClear(f)[3],0x19);
+    emit1001(f,'05000b1900000700130001000701');
+    assert.equal(f.ext.mfr1001Compat.temp,null);
+    assert.ok(f.logs.every(x=>!x.includes(tempCreate.pin)));
+    assert.ok(!JSON.stringify(f.publications).includes(tempCreate.pin));
+});
+test('MFR1001 scheduled PIN can be edited only to shorten and deleted by correlated slot',async t=>{
+    const f=await beginCompatibility(t);
+    await sendTrial(f,scheduledCreate);
+    emit1001(f,'05000b1800000720130001000701');
+    waitProbe(f);
+    const end=f.ext.mfr1001Compat.temp.profile.end;
+    assertAccepted(await sendTrial(f,{action:'EDIT_TEMP',confirm:'OWNER_VERIFIED_DISPOSABLE_TEMP_PIN'}));
+    assert.equal(lastClear(f)[3],0x1a);
+    assert.equal(f.ext.mfr1001Compat.temp.profile.end,end-120);
+    emit1001(f,'05000b1a00000720130001000701');
+    waitProbe(f);
+    await sendTrial(f,tempDelete);
+    emit1001(f,'05000b1900000720130001000701');
+    assert.equal(f.ext.mfr1001Compat.temp,null);
+});
+test('MFR1001 compatibility revocation and target changes while queued send nothing',async t=>{
+    const f=await beginCompatibility(t);
+    f.adapter.pause();
+    const work=sendTrial(f,enrollStart);
+    const rejection=assert.rejects(work,/permission, target or deadline changed/);
+    await Promise.resolve();
+    f.entity.options.mfr1001_compatibility_trial=false;f.adapter.resume();
+    await rejection;assertNoTx(f);
+});
+test('MFR1001 session expiration, reset and local end never send commands',async t=>{
+    const f=await beginCompatibility(t);
+    f.ext.mfr1001Compat.expires=Date.now()-1;
+    await assert.rejects(sendTrial(f,enrollStart),/expired/);
+    assert.deepEqual(await sendTrial(f,{action:'END',confirm:'OWNER_VERIFIED_TEST_CLEANUP'}),{localAccepted:true});
+    await assert.rejects(sendTrial(f,enrollStart),/begin/);
+    assertNoTx(f);
+});
